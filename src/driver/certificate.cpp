@@ -22,7 +22,8 @@ namespace hs::driver {
 
 namespace {
 
-/// Converged found pair (the deflation criterion of definite.cpp's reruns, keep_converged).
+/// Converged found pair (the deflation criterion of definite.cpp's reruns, converged_columns; the
+/// nearest reruns take the selected pairs only within tol, in their corrected version).
 constexpr double kConvergedFactor = 10.0;
 /// Relative tolerance of "copies of one multiple eigenvalue" for the fault injection (as in
 /// bench/certfast_measure.cpp).

@@ -1,0 +1,602 @@
+{
+ "schema_version": 1,
+ "scenario": {
+  "id": "waveguide-slab",
+  "group": "indefinite-b",
+  "title": "半填充介质波导（εr = 2.25）：28 个传播模",
+  "case": "wg-halfslab-1e5",
+  "source": "wg-halfslab-1e5",
+  "why": "不定 B，消逝谱中有复共轭特征值对，LSE/LSM 模混合",
+  "target": {
+   "mode": "nearest",
+   "sigma": -1.144438215129414,
+   "k": 28
+  },
+  "hsolve": {},
+  "reference": "source",
+  "derived": false,
+  "reps": 3,
+  "timeout_s": 900,
+  "group_label": "不定 B 的广义问题",
+  "target_info": {},
+  "override": false,
+  "hsolve_config": {},
+  "n": 99225,
+  "problem": "GHIEP",
+  "dtype": "float64",
+  "nnz_a": 371616,
+  "nnz_b": 1052701,
+  "source_path": "~/os2026/data/cases/wg-halfslab-1e5",
+  "reference_info": {
+   "schema_version": 1,
+   "kind": "solver",
+   "note": "ARPACK shift-invert (scipy_eigs_shift_invert_operator) sigma=-1.14444, 28 pairs, tol=1e-14, max backward error 3.70e-16 (norms: eigsh/eigsh); 56 pairs did not converge within 100 restarts; fell back to k=28",
+   "count": 28,
+   "complete": false,
+   "window": [
+    -2.287186936218297,
+    -0.001689494040530981
+   ]
+  }
+ },
+ "started": "2026-12-13T23:43:07",
+ "finished": "2026-12-14T00:14:16",
+ "conditions": {
+  "host": "gpu01",
+  "cpu": "Intel(R) Xeon(R) Silver 4314 CPU @ 2.40GHz",
+  "os": "Linux-3.10.0-1160.el7.x86_64-x86_64-with-glibc2.17",
+  "python": "3.11.17",
+  "git_commit": "7ef65621afee442a0fc6d490f6b45467ee1e3d81",
+  "source_commit": "5e2933179ff1bdb19013177cf41a081718ad7a96",
+  "hsolve_binary": "build/release/hsolve",
+  "hsolve_md5": "f81eedd4a2a8a3c07c6da5d2ff934d3b",
+  "hsolve_build": "hsolve 1.0.0, gcc 13.4, flags: Release -pipe -O3 -DNDEBUG native=OFF mumps=mumps-5.8.2-b38160120a523f5e mumps_blocking=p9, openmp 201511",
+  "cores": "16-31",
+  "ncores": 16,
+  "mem_gb": 32.0,
+  "reps": 3,
+  "solvers": [
+   "hsolve"
+  ],
+  "slepc_version": null,
+  "slepc_env": "~/envs/os2026-ref",
+  "tuned_profiles": "results/showcase/slepc_tuned_profiles.json"
+ },
+ "norms": {
+  "norm2_a": 2995.1321197486404,
+  "norm2_b": 8.997376215050135,
+  "scale": 332.88950558037226,
+  "method": [
+   "eigsh",
+   "eigsh"
+  ],
+  "seconds": 2.607497690245509
+ },
+ "reference": {
+  "kind": "solver",
+  "complete": false,
+  "window": [
+   -2.287186936218297,
+   -0.001689494040530981
+  ],
+  "eigenvalues": [
+   -2.287186936218297,
+   -2.1859351809464713,
+   -2.087215749640807,
+   -1.991098162123441,
+   -1.791019964692055,
+   -1.6426228729724748,
+   -1.4976652387864338,
+   -1.390902677950666,
+   -1.3464533047528455,
+   -1.297235315840186,
+   -1.2921139369810835,
+   -0.9956890513726577,
+   -0.9698132340466987,
+   -0.852933986906069,
+   -0.8069607051234493,
+   -0.7377819876855177,
+   -0.6737299036317335,
+   -0.6648203387619918,
+   -0.6389966587568805,
+   -0.6056741537458767,
+   -0.5014519238281263,
+   -0.3687707925169036,
+   -0.34257201067913345,
+   -0.1803276434203266,
+   -0.16220940743326584,
+   -0.10963212593484917,
+   -0.013793335520192018,
+   -0.009566372182982175
+  ],
+  "truncated": false,
+  "levels": [
+   [
+    -2.287186936218297,
+    1
+   ],
+   [
+    -2.1859351809464713,
+    1
+   ],
+   [
+    -2.087215749640807,
+    1
+   ],
+   [
+    -1.991098162123441,
+    1
+   ],
+   [
+    -1.791019964692055,
+    1
+   ],
+   [
+    -1.6426228729724748,
+    1
+   ],
+   [
+    -1.4976652387864338,
+    1
+   ],
+   [
+    -1.390902677950666,
+    1
+   ],
+   [
+    -1.3464533047528455,
+    1
+   ],
+   [
+    -1.297235315840186,
+    1
+   ],
+   [
+    -1.2921139369810835,
+    1
+   ],
+   [
+    -0.9956890513726577,
+    1
+   ],
+   [
+    -0.9698132340466987,
+    1
+   ],
+   [
+    -0.852933986906069,
+    1
+   ],
+   [
+    -0.8069607051234493,
+    1
+   ],
+   [
+    -0.7377819876855177,
+    1
+   ],
+   [
+    -0.6737299036317335,
+    1
+   ],
+   [
+    -0.6648203387619918,
+    1
+   ],
+   [
+    -0.6389966587568805,
+    1
+   ],
+   [
+    -0.6056741537458767,
+    1
+   ],
+   [
+    -0.5014519238281263,
+    1
+   ],
+   [
+    -0.3687707925169036,
+    1
+   ],
+   [
+    -0.34257201067913345,
+    1
+   ],
+   [
+    -0.1803276434203266,
+    1
+   ],
+   [
+    -0.16220940743326584,
+    1
+   ],
+   [
+    -0.10963212593484917,
+    1
+   ],
+   [
+    -0.013793335520192018,
+    1
+   ],
+   [
+    -0.009566372182982175,
+    1
+   ]
+  ]
+ },
+ "runs": [
+  {
+   "solver": "hsolve",
+   "wall_s": 0.97,
+   "peak_rss_gib": 0.252,
+   "rc": 0,
+   "killed": null,
+   "claimed_success": true,
+   "success": true,
+   "solver_max_eta": 4.028454071886042e-13,
+   "max_eta": 4.0224119866754385e-13,
+   "pairs": 28,
+   "eigenvalues": [
+    -1.2921139369810923,
+    -0.995689051372654,
+    -1.2972353158402126,
+    -0.9698132340466941,
+    -1.3464533047528495,
+    -1.3909026779506763,
+    -0.8529339869060673,
+    -0.8069607051234504,
+    -1.4976652387864302,
+    -0.7377819876855115,
+    -0.673729903631731,
+    -0.6648203387620026,
+    -1.6426228729724819,
+    -0.6389966587568922,
+    -0.6056741537457865,
+    -0.5014519238280976,
+    -1.7910199646920852,
+    -0.36877079251694495,
+    -0.34257201067918647,
+    -1.9910981621234427,
+    -2.087215749640817,
+    -0.18032764342033408,
+    -0.1622094074332574,
+    -0.10963212593485179,
+    -2.185935180946472,
+    -0.013793335520219076,
+    -0.009566372183668988,
+    -2.2871869362182986
+   ],
+   "solver_peak_bytes": 271048704,
+   "verdict": "pass",
+   "eval_reasons": [],
+   "completeness": "consistent",
+   "certified": false,
+   "valid": true,
+   "why": [],
+   "solver_s": 0.702825868,
+   "solver_s_scope": "report time_total_s",
+   "phases": {
+    "analysis_s": 0.052964871,
+    "numeric_s": 0.063940347,
+    "factorizations": 1,
+    "solves": 96,
+    "solve_s": 0.281711388,
+    "ortho_s": null,
+    "iterate_s": 0.485989731,
+    "verify_s": 0.07845662700000003
+   },
+   "evaluation": {
+    "verdict": "pass",
+    "reasons": [],
+    "status": "consistent",
+    "certified": false,
+    "expected": 28,
+    "found": 28,
+    "missing": [],
+    "boundary_deficit": 0,
+    "spurious": 0,
+    "unmatched": 0,
+    "distinct_returned": 28,
+    "duplicates": 0,
+    "rejected_pairs": 0,
+    "max_backward_error": 4.0224119866754385e-13,
+    "max_eig_scaled_error": 2.0631281706609806e-15,
+    "max_subspace_angle": 5.751857529973534e-10
+   },
+   "outcome": [],
+   "report": {
+    "version": "1.0.0",
+    "method": "shift_invert_krylov_schur",
+    "candidate_source": "iterative",
+    "problem": "generalized_indefinite",
+    "sigma_used": -1.144438215129414,
+    "block_size": 2,
+    "zero_cluster_dim": -1,
+    "zero_modes_filtered": 0,
+    "time_total_s": 0.702825868,
+    "time_setup_s": 0.01850959900000005,
+    "time_factor_s": 0.119869911,
+    "time_iterate_s": 0.485989731,
+    "time_verify_s": 0.07845662700000003,
+    "time_certificate_s": 0.0,
+    "warnings": [],
+    "certificate": {
+     "count_found": -1,
+     "count_inertia": -1,
+     "endpoint_moves": 0,
+     "failure_probability": 1.0,
+     "lower": 0.0,
+     "method": "none",
+     "note": "not available for indefinite B (Sylvester inertia does not count eigenvalues)",
+     "passed": false,
+     "performed": false,
+     "rigorous": false,
+     "seconds": 0.0,
+     "solves": 0,
+     "statement": "",
+     "upper": 0.0
+    },
+    "subspace": {
+     "performed": false,
+     "rigorous": false,
+     "max_sin_bound": null,
+     "b_min_source": "",
+     "seconds": 8.901e-06
+    },
+    "slices": 0,
+    "factorizations": 1
+   },
+   "rep": 0,
+   "position": 0
+  },
+  {
+   "solver": "hsolve",
+   "wall_s": 0.969,
+   "peak_rss_gib": 0.252,
+   "rc": 0,
+   "killed": null,
+   "claimed_success": true,
+   "success": true,
+   "solver_max_eta": 7.634732087084492e-14,
+   "max_eta": 7.623244507374457e-14,
+   "pairs": 28,
+   "eigenvalues": [
+    -1.2921139369810972,
+    -0.9956890513726508,
+    -1.297235315840212,
+    -0.96981323404669,
+    -1.346453304752846,
+    -1.3909026779506777,
+    -0.8529339869060698,
+    -0.8069607051234512,
+    -1.4976652387864233,
+    -0.7377819876855115,
+    -0.6737299036317315,
+    -0.6648203387620061,
+    -1.6426228729724774,
+    -0.6389966587568945,
+    -0.6056741537457971,
+    -0.501451923828107,
+    -1.7910199646920775,
+    -0.36877079251693967,
+    -0.34257201067919607,
+    -1.9910981621234458,
+    -2.087215749640829,
+    -0.18032764342033455,
+    -0.16220940743325235,
+    -0.10963212593485253,
+    -2.1859351809464935,
+    -0.013793335520252189,
+    -0.00956637218391028,
+    -2.287186936218303
+   ],
+   "solver_peak_bytes": 270708736,
+   "verdict": "pass",
+   "eval_reasons": [],
+   "completeness": "consistent",
+   "certified": false,
+   "valid": true,
+   "why": [],
+   "solver_s": 0.7162731210000001,
+   "solver_s_scope": "report time_total_s",
+   "phases": {
+    "analysis_s": 0.052615507,
+    "numeric_s": 0.063438691,
+    "factorizations": 1,
+    "solves": 98,
+    "solve_s": 0.287243614,
+    "ortho_s": null,
+    "iterate_s": 0.49621358700000007,
+    "verify_s": 0.07834992199999999
+   },
+   "evaluation": {
+    "verdict": "pass",
+    "reasons": [],
+    "status": "consistent",
+    "certified": false,
+    "expected": 28,
+    "found": 28,
+    "missing": [],
+    "boundary_deficit": 0,
+    "spurious": 0,
+    "unmatched": 0,
+    "distinct_returned": 28,
+    "duplicates": 0,
+    "rejected_pairs": 0,
+    "max_backward_error": 7.623244507374457e-14,
+    "max_eig_scaled_error": 2.787946538209277e-15,
+    "max_subspace_angle": 9.161455818534467e-10
+   },
+   "outcome": [],
+   "report": {
+    "version": "1.0.0",
+    "method": "shift_invert_krylov_schur",
+    "candidate_source": "iterative",
+    "problem": "generalized_indefinite",
+    "sigma_used": -1.144438215129414,
+    "block_size": 2,
+    "zero_cluster_dim": -1,
+    "zero_modes_filtered": 0,
+    "time_total_s": 0.7162731210000001,
+    "time_setup_s": 0.02260291699999993,
+    "time_factor_s": 0.119106695,
+    "time_iterate_s": 0.49621358700000007,
+    "time_verify_s": 0.07834992199999999,
+    "time_certificate_s": 0.0,
+    "warnings": [],
+    "certificate": {
+     "count_found": -1,
+     "count_inertia": -1,
+     "endpoint_moves": 0,
+     "failure_probability": 1.0,
+     "lower": 0.0,
+     "method": "none",
+     "note": "not available for indefinite B (Sylvester inertia does not count eigenvalues)",
+     "passed": false,
+     "performed": false,
+     "rigorous": false,
+     "seconds": 0.0,
+     "solves": 0,
+     "statement": "",
+     "upper": 0.0
+    },
+    "subspace": {
+     "performed": false,
+     "rigorous": false,
+     "max_sin_bound": null,
+     "b_min_source": "",
+     "seconds": 8.979e-06
+    },
+    "slices": 0,
+    "factorizations": 1
+   },
+   "rep": 1,
+   "position": 0
+  },
+  {
+   "solver": "hsolve",
+   "wall_s": 0.868,
+   "peak_rss_gib": 0.252,
+   "rc": 0,
+   "killed": null,
+   "claimed_success": true,
+   "success": true,
+   "solver_max_eta": 8.560382775816434e-13,
+   "max_eta": 8.547536792002921e-13,
+   "pairs": 28,
+   "eigenvalues": [
+    -1.292113936981097,
+    -0.995689051372649,
+    -1.29723531584021,
+    -0.9698132340466952,
+    -1.346453304752843,
+    -1.3909026779506701,
+    -0.8529339869060688,
+    -0.8069607051234498,
+    -1.4976652387864293,
+    -0.7377819876855133,
+    -0.6737299036317322,
+    -0.664820338762008,
+    -1.6426228729724768,
+    -0.6389966587568939,
+    -0.6056741537457703,
+    -0.5014519238281121,
+    -1.7910199646920755,
+    -0.3687707925169479,
+    -0.3425720106791908,
+    -1.9910981621234398,
+    -2.087215749640826,
+    -0.1803276434203308,
+    -0.1622094074332587,
+    -0.10963212593485006,
+    -2.1859351809464767,
+    -0.01379333552020872,
+    -0.009566372183187096,
+    -2.2871869362182946
+   ],
+   "solver_peak_bytes": 270766080,
+   "verdict": "pass",
+   "eval_reasons": [],
+   "completeness": "consistent",
+   "certified": false,
+   "valid": true,
+   "why": [],
+   "solver_s": 0.663617356,
+   "solver_s_scope": "report time_total_s",
+   "phases": {
+    "analysis_s": 0.053022367,
+    "numeric_s": 0.064366601,
+    "factorizations": 1,
+    "solves": 88,
+    "solve_s": 0.25824674599999997,
+    "ortho_s": null,
+    "iterate_s": 0.44522242999999995,
+    "verify_s": 0.07921598499999997
+   },
+   "evaluation": {
+    "verdict": "pass",
+    "reasons": [],
+    "status": "consistent",
+    "certified": false,
+    "expected": 28,
+    "found": 28,
+    "missing": [],
+    "boundary_deficit": 0,
+    "spurious": 0,
+    "unmatched": 0,
+    "distinct_returned": 28,
+    "duplicates": 0,
+    "rejected_pairs": 0,
+    "max_backward_error": 8.547536792002921e-13,
+    "max_eig_scaled_error": 6.155653973191899e-16,
+    "max_subspace_angle": 2.4123763262899674e-09
+   },
+   "outcome": [],
+   "report": {
+    "version": "1.0.0",
+    "method": "shift_invert_krylov_schur",
+    "candidate_source": "iterative",
+    "problem": "generalized_indefinite",
+    "sigma_used": -1.144438215129414,
+    "block_size": 2,
+    "zero_cluster_dim": -1,
+    "zero_modes_filtered": 0,
+    "time_total_s": 0.663617356,
+    "time_setup_s": 0.018825024000000128,
+    "time_factor_s": 0.120353917,
+    "time_iterate_s": 0.44522242999999995,
+    "time_verify_s": 0.07921598499999997,
+    "time_certificate_s": 0.0,
+    "warnings": [],
+    "certificate": {
+     "count_found": -1,
+     "count_inertia": -1,
+     "endpoint_moves": 0,
+     "failure_probability": 1.0,
+     "lower": 0.0,
+     "method": "none",
+     "note": "not available for indefinite B (Sylvester inertia does not count eigenvalues)",
+     "passed": false,
+     "performed": false,
+     "rigorous": false,
+     "seconds": 0.0,
+     "solves": 0,
+     "statement": "",
+     "upper": 0.0
+    },
+    "subspace": {
+     "performed": false,
+     "rigorous": false,
+     "max_sin_bound": null,
+     "b_min_source": "",
+     "seconds": 8.477e-06
+    },
+    "slices": 0,
+    "factorizations": 1
+   },
+   "rep": 2,
+   "position": 0
+  }
+ ]
+}

@@ -1,0 +1,2152 @@
+{
+ "schema_version": 1,
+ "note": "written by tools/showcase/recheck.py from the raw records; do not edit",
+ "new_dir": "results/showcase/recheck-1.1",
+ "base_dir": "results/showcase/recheck-1.1-base",
+ "slower_threshold": 0.05,
+ "slepc_summary": null,
+ "conditions": {
+  "host": "gpu01",
+  "cpu": "Intel(R) Xeon(R) Silver 4314 CPU @ 2.40GHz",
+  "cores": "16-31",
+  "ncores": 16,
+  "mem_gb": 32.0,
+  "reps": 3,
+  "solvers": [
+   "hsolve"
+  ],
+  "source_commit": "0b89ddb7b359d91bfaa0c0cb4d5de18064f0bc39",
+  "git_commit": "0b89ddb7b359d91bfaa0c0cb4d5de18064f0bc39",
+  "hsolve_binary": "build/release/hsolve",
+  "hsolve_md5": "72ec112b4e8b5b28a57772564d3c1234",
+  "hsolve_build": "hsolve 1.0.0, gcc 13.4, flags: Release -pipe -O3 -DNDEBUG native=OFF mumps=mumps-5.8.2-b38160120a523f5e mumps_blocking=p9, openmp 201511",
+  "started": "2026-12-13T23:49:57",
+  "finished": "2026-12-14T00:28:51"
+ },
+ "base_conditions": {
+  "host": "gpu01",
+  "cpu": "Intel(R) Xeon(R) Silver 4314 CPU @ 2.40GHz",
+  "cores": "16-31",
+  "ncores": 16,
+  "mem_gb": 32.0,
+  "reps": 3,
+  "solvers": [
+   "hsolve"
+  ],
+  "source_commit": "5e2933179ff1bdb19013177cf41a081718ad7a96",
+  "git_commit": "7ef65621afee442a0fc6d490f6b45467ee1e3d81",
+  "hsolve_binary": "build/release/hsolve",
+  "hsolve_md5": "f81eedd4a2a8a3c07c6da5d2ff934d3b",
+  "hsolve_build": "hsolve 1.0.0, gcc 13.4, flags: Release -pipe -O3 -DNDEBUG native=OFF mumps=mumps-5.8.2-b38160120a523f5e mumps_blocking=p9, openmp 201511",
+  "started": "2026-12-13T23:42:16",
+  "finished": "2026-12-14T00:21:04"
+ },
+ "not_remeasured": [],
+ "summary": {
+  "scenarios": 18,
+  "valid_every_rep": 18,
+  "runs": 54,
+  "valid_runs": 54,
+  "slower": [],
+  "faster": [],
+  "certificate_changed": [],
+  "scenario_changed": [],
+  "other_host": [],
+  "fast_path_used": [],
+  "max_backward_error": 7.411384096274362e-11,
+  "ratio_min": 0.9538960849250789,
+  "ratio_max": 1.0109968214646303,
+  "ratio_median": 0.9998360051519761,
+  "slepc": {}
+ },
+ "rows": [
+  {
+   "scenario": "bloch-1e4",
+   "title": "Bloch 周期单元（复厄密）σ 附近 10 个",
+   "case": "yee-bloch-1e4",
+   "n": 10080,
+   "problem": "HEP",
+   "dtype": "complex128",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    0.8831132160000001,
+    0.871240255,
+    0.867537546
+   ],
+   "base_times": [
+    0.8497375450000001,
+    0.873073205,
+    0.8620815229999998
+   ],
+   "time_s": 0.871240255,
+   "base_time_s": 0.8620815229999998,
+   "ratio": 1.0106239743639653,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 0.34965890399999977,
+     "new": 0.35969906900000004,
+     "delta": 0.010040165000000267
+    },
+    "iterate_s": {
+     "base": 0.202990085,
+     "new": 0.20249961800000005,
+     "delta": -0.0004904669999999389
+    },
+    "verify_s": {
+     "base": 0.006641527000000036,
+     "new": 0.0066266770000001085,
+     "delta": -1.4849999999927421e-05
+    },
+    "certificate_s": {
+     "base": 0.30335975400000004,
+     "new": 0.30241489099999985,
+     "delta": -0.0009448630000001845
+    },
+    "analysis_s": {
+     "base": 0.093763851,
+     "new": 0.096073158,
+     "delta": 0.0023093070000000104
+    },
+    "numeric_s": {
+     "base": 0.44212537900000004,
+     "new": 0.44273717300000004,
+     "delta": 0.0006117939999999988
+    },
+    "factorizations": {
+     "base": 3.0,
+     "new": 3.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 104.0,
+     "new": 104.0,
+     "delta": 0.0
+    },
+    "subspace_s": {
+     "base": 0.002254098,
+     "new": 0.002234676,
+     "delta": -1.9421999999999842e-05
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 3.869187601214574e-11,
+   "peak_gib": 0.22586822509765625,
+   "base_peak_gib": 0.22552871704101562,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "bloch-1e5",
+   "title": "Bloch 周期单元（复厄密，n ≈ 1e5）",
+   "case": "sc-bloch-1e5",
+   "n": 98304,
+   "problem": "HEP",
+   "dtype": "complex128",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    23.667780508,
+    23.729928649,
+    23.705000838
+   ],
+   "base_times": [
+    23.672749895,
+    23.587815748,
+    23.662339349
+   ],
+   "time_s": 23.705000838,
+   "base_time_s": 23.662339349,
+   "ratio": 1.0018029277820244,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 7.53892418,
+     "new": 7.5585337860000035,
+     "delta": 0.019609606000003055
+    },
+    "iterate_s": {
+     "base": 2.706637076,
+     "new": 2.7143359929999997,
+     "delta": 0.007698916999999916
+    },
+    "verify_s": {
+     "base": 0.08228046899999897,
+     "new": 0.07629474100000222,
+     "delta": -0.005985727999996748
+    },
+    "certificate_s": {
+     "base": 13.323919409,
+     "new": 13.339938711000004,
+     "delta": 0.016019302000003677
+    },
+    "analysis_s": {
+     "base": 0.624473007,
+     "new": 0.625231664,
+     "delta": 0.0007586569999999959
+    },
+    "numeric_s": {
+     "base": 19.612987321,
+     "new": 19.62304588,
+     "delta": 0.010058559000000855
+    },
+    "factorizations": {
+     "base": 3.0,
+     "new": 3.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 104.0,
+     "new": 104.0,
+     "delta": 0.0
+    },
+    "subspace_s": {
+     "base": 0.031241615,
+     "new": 0.025247983,
+     "delta": -0.005993631999999999
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 3.112686191214322e-11,
+   "peak_gib": 4.151340484619141,
+   "base_peak_gib": 4.147712707519531,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "bloch-interval",
+   "title": "Bloch 周期单元：区间内全部特征值（复厄密）",
+   "case": "yee-bloch-1e4",
+   "n": 10080,
+   "problem": "HEP",
+   "dtype": "complex128",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    1.195207211,
+    1.173980596,
+    1.173177949
+   ],
+   "base_times": [
+    1.266505769,
+    1.168986156,
+    1.230721684
+   ],
+   "time_s": 1.173980596,
+   "base_time_s": 1.230721684,
+   "ratio": 0.9538960849250789,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 0.37595531999999965,
+     "new": 0.3699621330000001,
+     "delta": -0.005993186999999567
+    },
+    "iterate_s": {
+     "base": 0.45455655399999995,
+     "new": 0.451221891,
+     "delta": -0.00333466299999996
+    },
+    "verify_s": {
+     "base": 0.04575564800000001,
+     "new": 0.04538153600000014,
+     "delta": -0.000374111999999871
+    },
+    "certificate_s": {
+     "base": 0.309359479,
+     "new": 0.30788500799999996,
+     "delta": -0.0014744710000000327
+    },
+    "analysis_s": {
+     "base": 0.093147924,
+     "new": 0.112789427,
+     "delta": 0.01964150299999999
+    },
+    "numeric_s": {
+     "base": 0.46545620099999996,
+     "new": 0.46483164200000004,
+     "delta": -0.0006245589999999135
+    },
+    "factorizations": {
+     "base": 3.0,
+     "new": 3.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 136.0,
+     "new": 136.0,
+     "delta": 0.0
+    },
+    "subspace_s": {
+     "base": 0.007735181,
+     "new": 0.007576038,
+     "delta": -0.0001591429999999996
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 40,
+      "count_found": 40,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 40 = found 40)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 40,
+      "count_found": 40,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 40 = found 40)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 1.4856351767252416e-11,
+   "peak_gib": 0.32802581787109375,
+   "base_peak_gib": 0.3265953063964844,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "interval-box",
+   "title": "PEC 长方腔区间 [40, 200] 内全部特征值（约 500 个，二重）",
+   "case": "yee-pec-box-1e5",
+   "n": 109744,
+   "problem": "GHEP",
+   "dtype": "float64",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    3.403749309,
+    3.384509387,
+    3.3821337299999996
+   ],
+   "base_times": [
+    3.384806548,
+    3.4091964289999996,
+    3.371628424
+   ],
+   "time_s": 3.384509387,
+   "base_time_s": 3.384806548,
+   "ratio": 0.9999122073903528,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 0.8982164969999997,
+     "new": 0.9057435039999997,
+     "delta": 0.0075270069999999745
+    },
+    "iterate_s": {
+     "base": 1.4167702990000002,
+     "new": 1.4009206980000002,
+     "delta": -0.01584960099999999
+    },
+    "verify_s": {
+     "base": 0.16010780099999927,
+     "new": 0.1606246209999998,
+     "delta": 0.0005168200000005285
+    },
+    "certificate_s": {
+     "base": 0.9160005700000001,
+     "new": 0.9188090820000001,
+     "delta": 0.0028085119999999852
+    },
+    "analysis_s": {
+     "base": 0.273960666,
+     "new": 0.273970367,
+     "delta": 9.700999999973092e-06
+    },
+    "numeric_s": {
+     "base": 1.365402204,
+     "new": 1.368712899,
+     "delta": 0.003310694999999919
+    },
+    "factorizations": {
+     "base": 3.0,
+     "new": 3.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 144.0,
+     "new": 144.0,
+     "delta": 0.0
+    },
+    "subspace_s": {
+     "base": 0.054185411,
+     "new": 0.054860708,
+     "delta": 0.0006752969999999983
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 37,
+      "count_found": 37,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 37 = found 37)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 37,
+      "count_found": 37,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 37 = found 37)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 4.053845510250842e-12,
+   "peak_gib": 1.1925544738769531,
+   "base_peak_gib": 1.190399169921875,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "lowfreq-null-space",
+   "title": "PEC 腔 σ = 0：最低 k 个物理谐振（梯度零空间 35475 维）",
+   "case": "sc-pec-box-1e5-physical",
+   "n": 109744,
+   "problem": "GHEP",
+   "dtype": "float64",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    20.729527916000002,
+    21.068901213,
+    20.626604584
+   ],
+   "base_times": [
+    20.838267626000004,
+    20.865094857,
+    20.859277335999998
+   ],
+   "time_s": 20.729527916000002,
+   "base_time_s": 20.859277335999998,
+   "ratio": 0.993779773962923,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 1.482305280999995,
+     "new": 1.4982420999999988,
+     "delta": 0.015936819000003766
+    },
+    "iterate_s": {
+     "base": 2.2701335999999994,
+     "new": 2.2077428030000004,
+     "delta": -0.062390796999999054
+    },
+    "verify_s": {
+     "base": 0.06134530500000296,
+     "new": 0.06253488599999063,
+     "delta": 0.0011895809999876716
+    },
+    "certificate_s": {
+     "base": 17.024396484,
+     "new": 16.96100812700001,
+     "delta": -0.06338835699999024
+    },
+    "analysis_s": {
+     "base": 0.274562009,
+     "new": 0.273090077,
+     "delta": -0.0014719320000000091
+    },
+    "numeric_s": {
+     "base": 18.064381415,
+     "new": 18.012542942000003,
+     "delta": -0.051838472999996554
+    },
+    "factorizations": {
+     "base": 40.0,
+     "new": 40.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 256.0,
+     "new": 248.0,
+     "delta": -8.0
+    },
+    "subspace_s": {
+     "base": 0.022324959,
+     "new": 0.022465947,
+     "delta": 0.0001409880000000016
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 16,
+      "count_found": 16,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 16 = found 16)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 16,
+      "count_found": 16,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 16 = found 16)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 1.2250047447149084e-12,
+   "peak_gib": 0.9931526184082031,
+   "base_peak_gib": 0.9920921325683594,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "multiplet-cube",
+   "title": "PEC 立方腔：目标集含 3、6、12 重特征值",
+   "case": "yee-pec-cube-32",
+   "n": 92256,
+   "problem": "HEP",
+   "dtype": "float64",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    4.023349554,
+    3.980052678,
+    2.7259327950000003
+   ],
+   "base_times": [
+    2.7655736090000005,
+    3.972496662,
+    3.970571799
+   ],
+   "time_s": 3.980052678,
+   "base_time_s": 3.970571799,
+   "ratio": 1.0023877868176034,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 1.129414465,
+     "new": 1.117015309,
+     "delta": -0.012399156000000078
+    },
+    "iterate_s": {
+     "base": 1.2838526220000002,
+     "new": 1.276062615,
+     "delta": -0.007790007000000099
+    },
+    "verify_s": {
+     "base": 0.1394372909999988,
+     "new": 0.1707666229999999,
+     "delta": 0.0313293320000011
+    },
+    "certificate_s": {
+     "base": 1.3941318210000007,
+     "new": 1.3961620460000002,
+     "delta": 0.002030224999999497
+    },
+    "analysis_s": {
+     "base": 0.245646217,
+     "new": 0.241979925,
+     "delta": -0.0036662919999999877
+    },
+    "numeric_s": {
+     "base": 2.071140844,
+     "new": 2.0787876020000002,
+     "delta": 0.007646758000000364
+    },
+    "factorizations": {
+     "base": 6.0,
+     "new": 6.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 208.0,
+     "new": 212.0,
+     "delta": 4.0
+    },
+    "subspace_s": {
+     "base": 0.022435645,
+     "new": 0.023786056,
+     "delta": 0.0013504109999999993
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 21,
+      "count_found": 21,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 21 = found 21)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 21,
+      "count_found": 21,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 21 = found 21)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 3.081061343049821e-11,
+   "peak_gib": 1.0324554443359375,
+   "base_peak_gib": 1.0238113403320312,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "pec-box-1e6",
+   "title": "PEC 长方腔 n = 1027733（广义问题）",
+   "case": "yee-pec-box-1e6",
+   "n": 1027733,
+   "problem": "GHEP",
+   "dtype": "float64",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    70.54047504300001,
+    70.451032206,
+    70.456653813
+   ],
+   "base_times": [
+    70.47961404900002,
+    70.390145822,
+    70.398611635
+   ],
+   "time_s": 70.456653813,
+   "base_time_s": 70.398611635,
+   "ratio": 1.0008244790153098,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 23.00070137000001,
+     "new": 22.937067819,
+     "delta": -0.06363355100000945
+    },
+    "iterate_s": {
+     "base": 11.401828961999996,
+     "new": 11.445106083000002,
+     "delta": 0.04327712100000625
+    },
+    "verify_s": {
+     "base": 0.4943947670000153,
+     "new": 0.49430613799998824,
+     "delta": -8.862900002704066e-05
+    },
+    "certificate_s": {
+     "base": 35.51534198699999,
+     "new": 35.573402224000006,
+     "delta": 0.058060237000013615
+    },
+    "analysis_s": {
+     "base": 2.959146161,
+     "new": 2.975638562,
+     "delta": 0.016492400999999823
+    },
+    "numeric_s": {
+     "base": 53.319416433,
+     "new": 53.283231591,
+     "delta": -0.036184841999997275
+    },
+    "factorizations": {
+     "base": 3.0,
+     "new": 3.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 120.0,
+     "new": 120.0,
+     "delta": 0.0
+    },
+    "subspace_s": {
+     "base": 0.287328326,
+     "new": 0.286986731,
+     "delta": -0.00034159500000002785
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 4.206811455337683e-11,
+   "peak_gib": 11.364883422851562,
+   "base_peak_gib": 11.364299774169922,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "sigma-1e-13",
+   "title": "位移 σ 距特征值 1e-13（相对）",
+   "case": "sc-pec-box-1e5-sigma-1e-13",
+   "n": 109744,
+   "problem": "GHEP",
+   "dtype": "float64",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    2.9365909400000003,
+    3.0120770610000003,
+    2.879634271
+   ],
+   "base_times": [
+    2.913247632,
+    2.990621822,
+    2.9826309639999997
+   ],
+   "time_s": 2.9365909400000003,
+   "base_time_s": 2.9826309639999997,
+   "ratio": 0.984563955596352,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 1.3515624410000004,
+     "new": 1.329770684,
+     "delta": -0.021791757000000356
+    },
+    "iterate_s": {
+     "base": 0.781258529,
+     "new": 0.7820981149999999,
+     "delta": 0.0008395859999998923
+    },
+    "verify_s": {
+     "base": 0.03009037499999978,
+     "new": 0.026380769000000137,
+     "delta": -0.0037096059999996434
+    },
+    "certificate_s": {
+     "base": 0.7960088090000004,
+     "new": 0.7948901660000001,
+     "delta": -0.0011186430000003078
+    },
+    "analysis_s": {
+     "base": 0.274933623,
+     "new": 0.273542375,
+     "delta": -0.0013912480000000116
+    },
+    "numeric_s": {
+     "base": 1.691691333,
+     "new": 1.704076708,
+     "delta": 0.012385375000000032
+    },
+    "factorizations": {
+     "base": 4.0,
+     "new": 4.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 88.0,
+     "new": 88.0,
+     "delta": 0.0
+    },
+    "subspace_s": {
+     "base": 0.02017161,
+     "new": 0.017181812,
+     "delta": -0.0029897979999999984
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 7.411384096274362e-11,
+   "peak_gib": 0.8979225158691406,
+   "base_peak_gib": 0.8993263244628906,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "sigma-on-eigenvalue",
+   "title": "位移 σ 恰为特征值（K = A − σB 奇异）",
+   "case": "sc-pec-box-1e5-sigma-on",
+   "n": 109744,
+   "problem": "GHEP",
+   "dtype": "float64",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    2.983706341,
+    2.84722887,
+    2.844350507
+   ],
+   "base_times": [
+    2.862075349,
+    2.8750085100000002,
+    2.902757483
+   ],
+   "time_s": 2.84722887,
+   "base_time_s": 2.8750085100000002,
+   "ratio": 0.9903375451226054,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 1.3454574429999995,
+     "new": 1.3307669329999996,
+     "delta": -0.014690509999999879
+    },
+    "iterate_s": {
+     "base": 0.7153720640000001,
+     "new": 0.7082035050000002,
+     "delta": -0.007168558999999908
+    },
+    "verify_s": {
+     "base": 0.025802462000000415,
+     "new": 0.02648270399999958,
+     "delta": 0.0006802419999991649
+    },
+    "certificate_s": {
+     "base": 0.7860019970000001,
+     "new": 0.7931843240000003,
+     "delta": 0.00718232700000021
+    },
+    "analysis_s": {
+     "base": 0.273540917,
+     "new": 0.274747661,
+     "delta": 0.0012067439999999818
+    },
+    "numeric_s": {
+     "base": 1.681586234,
+     "new": 1.689063088,
+     "delta": 0.007476853999999866
+    },
+    "factorizations": {
+     "base": 4.0,
+     "new": 4.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 80.0,
+     "new": 80.0,
+     "delta": 0.0
+    },
+    "subspace_s": {
+     "base": 0.016821329,
+     "new": 0.01745984,
+     "delta": 0.0006385110000000013
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 5.43986548109989e-11,
+   "peak_gib": 0.8972396850585938,
+   "base_peak_gib": 0.9003677368164062,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "ss-2cubes-sphere",
+   "title": "2cubes_sphere（电磁有限元，n = 101492）",
+   "case": "ss-2cubes_sphere",
+   "n": 101492,
+   "problem": "HEP",
+   "dtype": "float64",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    2.297655614,
+    2.285288911,
+    2.244877025
+   ],
+   "base_times": [
+    2.247881236,
+    2.302799632,
+    2.260431351
+   ],
+   "time_s": 2.285288911,
+   "base_time_s": 2.260431351,
+   "ratio": 1.0109968214646303,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 0.8924574700000001,
+     "new": 0.8819348220000003,
+     "delta": -0.010522647999999801
+    },
+    "iterate_s": {
+     "base": 0.659944257,
+     "new": 0.658750597,
+     "delta": -0.0011936599999999853
+    },
+    "verify_s": {
+     "base": 0.02927281299999973,
+     "new": 0.02939470600000016,
+     "delta": 0.00012189300000042813
+    },
+    "certificate_s": {
+     "base": 0.675322891,
+     "new": 0.6811291109999997,
+     "delta": 0.005806219999999751
+    },
+    "analysis_s": {
+     "base": 0.343269843,
+     "new": 0.340867409,
+     "delta": -0.002402434000000009
+    },
+    "numeric_s": {
+     "base": 1.040068738,
+     "new": 1.043505946,
+     "delta": 0.003437208000000025
+    },
+    "factorizations": {
+     "base": 3.0,
+     "new": 3.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 88.0,
+     "new": 88.0,
+     "delta": 0.0
+    },
+    "subspace_s": {
+     "base": 0.013546334,
+     "new": 0.013448573,
+     "delta": -9.776100000000003e-05
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 1.6788264612416366e-12,
+   "peak_gib": 0.6516075134277344,
+   "base_peak_gib": 0.6508407592773438,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "ss-qa8fk",
+   "title": "qa8fk/qa8fm（三维声学刚度/质量，GHEP）",
+   "case": "ss-qa8fk-qa8fm",
+   "n": 66127,
+   "problem": "GHEP",
+   "dtype": "float64",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    1.428377495,
+    1.447549302,
+    1.443642879
+   ],
+   "base_times": [
+    1.4420110719999997,
+    1.435100449,
+    1.456639683
+   ],
+   "time_s": 1.443642879,
+   "base_time_s": 1.4420110719999997,
+   "ratio": 1.0011316189117307,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 0.6177140509999995,
+     "new": 0.6125732800000001,
+     "delta": -0.005140770999999433
+    },
+    "iterate_s": {
+     "base": 0.4518374810000001,
+     "new": 0.442641509,
+     "delta": -0.009195972000000108
+    },
+    "verify_s": {
+     "base": 0.03754445099999981,
+     "new": 0.037341042000000046,
+     "delta": -0.0002034089999997657
+    },
+    "certificate_s": {
+     "base": 0.33538008799999997,
+     "new": 0.3357740649999996,
+     "delta": 0.00039397699999965674
+    },
+    "analysis_s": {
+     "base": 0.208710992,
+     "new": 0.207753796,
+     "delta": -0.0009571960000000213
+    },
+    "numeric_s": {
+     "base": 0.526198862,
+     "new": 0.526233281,
+     "delta": 3.441900000000775e-05
+    },
+    "factorizations": {
+     "base": 3.0,
+     "new": 3.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 84.0,
+     "new": 84.0,
+     "delta": 0.0
+    },
+    "subspace_s": {
+     "base": 0.030290384,
+     "new": 0.030109888,
+     "delta": -0.00018049599999999874
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 2.726675171595854e-11,
+   "peak_gib": 0.429779052734375,
+   "base_peak_gib": 0.4311103820800781,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "ss-tem152078",
+   "title": "TEM152078（Nédélec 旋度-旋度/质量，n = 152078）",
+   "case": "ss-tem152078",
+   "n": 152078,
+   "problem": "GHEP",
+   "dtype": "float64",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    4.163289496000001,
+    4.357930517,
+    4.152306571
+   ],
+   "base_times": [
+    4.150100661,
+    4.166192557,
+    4.150894497
+   ],
+   "time_s": 4.163289496000001,
+   "base_time_s": 4.150894497,
+   "ratio": 1.0029861031180047,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 2.0799246719999993,
+     "new": 2.0760539699999994,
+     "delta": -0.003870701999999948
+    },
+    "iterate_s": {
+     "base": 0.8630045120000003,
+     "new": 0.8654032980000004,
+     "delta": 0.002398786000000097
+    },
+    "verify_s": {
+     "base": 0.19599816299999961,
+     "new": 0.19636141600000023,
+     "delta": 0.00036325300000061844
+    },
+    "certificate_s": {
+     "base": 1.01569406,
+     "new": 1.021007907,
+     "delta": 0.005313847000000038
+    },
+    "analysis_s": {
+     "base": 0.434760204,
+     "new": 0.434324468,
+     "delta": -0.0004357359999999644
+    },
+    "numeric_s": {
+     "base": 2.162812938,
+     "new": 2.167525274,
+     "delta": 0.004712335999999873
+    },
+    "factorizations": {
+     "base": 4.0,
+     "new": 4.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 60.0,
+     "new": 60.0,
+     "delta": 0.0
+    },
+    "subspace_s": {
+     "base": 0.177555734,
+     "new": 0.177865958,
+     "delta": 0.00031022399999999783
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 1.4479223186572884e-15,
+   "peak_gib": 1.1278152465820312,
+   "base_peak_gib": 1.1268653869628906,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "ss-tem27623",
+   "title": "TEM27623（Nédélec 旋度-旋度/质量，GHEP）",
+   "case": "ss-tem27623",
+   "n": 27623,
+   "problem": "GHEP",
+   "dtype": "float64",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    0.5060907000000001,
+    0.49495728600000005,
+    0.5171990530000001
+   ],
+   "base_times": [
+    0.49859357699999995,
+    0.5390757309999998,
+    0.5208547
+   ],
+   "time_s": 0.5060907000000001,
+   "base_time_s": 0.5208547,
+   "ratio": 0.9716542828547003,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 0.30360548499999995,
+     "new": 0.2846833300000001,
+     "delta": -0.01892215499999983
+    },
+    "iterate_s": {
+     "base": 0.10991105900000003,
+     "new": 0.11022601300000001,
+     "delta": 0.0003149539999999784
+    },
+    "verify_s": {
+     "base": 0.012789182999999843,
+     "new": 0.01278472600000008,
+     "delta": -4.456999999763456e-06
+    },
+    "certificate_s": {
+     "base": 0.09750096799999997,
+     "new": 0.09840504,
+     "delta": 0.0009040720000000335
+    },
+    "analysis_s": {
+     "base": 0.083086943,
+     "new": 0.083015623,
+     "delta": -7.131999999999972e-05
+    },
+    "numeric_s": {
+     "base": 0.236270842,
+     "new": 0.21029553199999998,
+     "delta": -0.02597531000000003
+    },
+    "factorizations": {
+     "base": 4.0,
+     "new": 4.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 64.0,
+     "new": 64.0,
+     "delta": 0.0
+    },
+    "subspace_s": {
+     "base": 0.009487928,
+     "new": 0.009518896,
+     "delta": 3.096800000000101e-05
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 4.862467462645389e-15,
+   "peak_gib": 0.15883255004882812,
+   "base_peak_gib": 0.15757369995117188,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "te-tm-pairs-box",
+   "title": "PEC 长方腔：TE/TM 二重简并（广义问题）",
+   "case": "yee-pec-box-1e5",
+   "n": 109744,
+   "problem": "GHEP",
+   "dtype": "float64",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    2.352170367,
+    2.3809585649999994,
+    2.4108656789999996
+   ],
+   "base_times": [
+    2.471749878,
+    2.392065212,
+    2.385229515
+   ],
+   "time_s": 2.3809585649999994,
+   "base_time_s": 2.392065212,
+   "ratio": 0.9953568795096877,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 0.8422230470000003,
+     "new": 0.8494704299999998,
+     "delta": 0.0072473829999994965
+    },
+    "iterate_s": {
+     "base": 0.7283841289999999,
+     "new": 0.6871390020000001,
+     "delta": -0.041245126999999826
+    },
+    "verify_s": {
+     "base": 0.024563483999999358,
+     "new": 0.02424582799999997,
+     "delta": -0.00031765599999938887
+    },
+    "certificate_s": {
+     "base": 0.8035382120000003,
+     "new": 0.8006897879999997,
+     "delta": -0.0028484240000006267
+    },
+    "analysis_s": {
+     "base": 0.275428564,
+     "new": 0.273888856,
+     "delta": -0.001539707999999973
+    },
+    "numeric_s": {
+     "base": 1.217671864,
+     "new": 1.2124647880000001,
+     "delta": -0.005207075999999811
+    },
+    "factorizations": {
+     "base": 3.0,
+     "new": 3.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 80.0,
+     "new": 76.0,
+     "delta": -4.0
+    },
+    "subspace_s": {
+     "base": 0.014342857,
+     "new": 0.014122007,
+     "delta": -0.00022084999999999987
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 10,
+      "count_found": 10,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 10 = found 10)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 3.8587815328819414e-11,
+   "peak_gib": 0.6844940185546875,
+   "base_peak_gib": 0.6873321533203125,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "waveguide-1e6",
+   "title": "方波导 n = 998001（不定 B）",
+   "case": "wg-square-1e6",
+   "n": 998001,
+   "problem": "GHIEP",
+   "dtype": "float64",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    5.892288756,
+    5.882592168000001,
+    5.868659764
+   ],
+   "base_times": [
+    5.84896257,
+    5.875676142999999,
+    5.829179933
+   ],
+   "time_s": 5.882592168000001,
+   "base_time_s": 5.84896257,
+   "ratio": 1.0057496688682008,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 1.6837962250000003,
+     "new": 1.6883814840000002,
+     "delta": 0.004585258999999953
+    },
+    "iterate_s": {
+     "base": 3.2904718739999996,
+     "new": 3.310929667,
+     "delta": 0.02045779300000028
+    },
+    "verify_s": {
+     "base": 0.8746944710000004,
+     "new": 0.8802210719999999,
+     "delta": 0.005526600999999465
+    },
+    "certificate_s": {
+     "base": 0.0,
+     "new": 0.0,
+     "delta": 0.0
+    },
+    "analysis_s": {
+     "base": 0.606397559,
+     "new": 0.614497147,
+     "delta": 0.008099587999999991
+    },
+    "numeric_s": {
+     "base": 0.724324103,
+     "new": 0.720111201,
+     "delta": -0.004212902000000018
+    },
+    "factorizations": {
+     "base": 1.0,
+     "new": 1.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 64.0,
+     "new": 64.0,
+     "delta": 0.0
+    },
+    "subspace_s": {
+     "base": 9.478e-06,
+     "new": 1.1459e-05,
+     "delta": 1.981e-06
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 0,
+    "passed": 0,
+    "outcomes": [],
+    "notes": [
+     "not available for indefinite B (Sylvester inertia does not count eigenvalues)"
+    ],
+    "text": "not performed: not available for indefinite B (Sylvester inertia does not count eigenvalues)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 0,
+    "passed": 0,
+    "outcomes": [],
+    "notes": [
+     "not available for indefinite B (Sylvester inertia does not count eigenvalues)"
+    ],
+    "text": "not performed: not available for indefinite B (Sylvester inertia does not count eigenvalues)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 2.2271467311316794e-13,
+   "peak_gib": 1.837615966796875,
+   "base_peak_gib": 1.8383102416992188,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "waveguide-slab",
+   "title": "半填充介质波导（εr = 2.25）：28 个传播模",
+   "case": "wg-halfslab-1e5",
+   "n": 99225,
+   "problem": "GHIEP",
+   "dtype": "float64",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    0.699980377,
+    0.667327046,
+    0.7027440709999999
+   ],
+   "base_times": [
+    0.702825868,
+    0.7162731210000001,
+    0.663617356
+   ],
+   "time_s": 0.699980377,
+   "base_time_s": 0.702825868,
+   "ratio": 0.9959513570436768,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 0.1391789410000001,
+     "new": 0.13922651900000005,
+     "delta": 4.757799999993706e-05
+    },
+    "iterate_s": {
+     "base": 0.485989731,
+     "new": 0.480640446,
+     "delta": -0.005349284999999981
+    },
+    "verify_s": {
+     "base": 0.07845662700000003,
+     "new": 0.07911769300000003,
+     "delta": 0.0006610660000000018
+    },
+    "certificate_s": {
+     "base": 0.0,
+     "new": 0.0,
+     "delta": 0.0
+    },
+    "analysis_s": {
+     "base": 0.052964871,
+     "new": 0.053278062,
+     "delta": 0.0003131910000000043
+    },
+    "numeric_s": {
+     "base": 0.063940347,
+     "new": 0.064274156,
+     "delta": 0.00033380900000000435
+    },
+    "factorizations": {
+     "base": 1.0,
+     "new": 1.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 96.0,
+     "new": 94.0,
+     "delta": -2.0
+    },
+    "subspace_s": {
+     "base": 8.901e-06,
+     "new": 1.1475e-05,
+     "delta": 2.5739999999999994e-06
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 0,
+    "passed": 0,
+    "outcomes": [],
+    "notes": [
+     "not available for indefinite B (Sylvester inertia does not count eigenvalues)"
+    ],
+    "text": "not performed: not available for indefinite B (Sylvester inertia does not count eigenvalues)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 0,
+    "passed": 0,
+    "outcomes": [],
+    "notes": [
+     "not available for indefinite B (Sylvester inertia does not count eigenvalues)"
+    ],
+    "text": "not performed: not available for indefinite B (Sylvester inertia does not count eigenvalues)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 1.038071394836743e-12,
+   "peak_gib": 0.25205230712890625,
+   "base_peak_gib": 0.2521705627441406,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "waveguide-square",
+   "title": "方波导 10 × 10 mm、50 GHz：18 个传播模",
+   "case": "wg-square-1e5",
+   "n": 99225,
+   "problem": "GHIEP",
+   "dtype": "float64",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    0.45610390799999995,
+    0.456402157,
+    0.455629645
+   ],
+   "base_times": [
+    0.4633771,
+    0.456588049,
+    0.46376791700000003
+   ],
+   "time_s": 0.45610390799999995,
+   "base_time_s": 0.4633771,
+   "ratio": 0.9843039459653918,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 0.14215392300000002,
+     "new": 0.13469132999999994,
+     "delta": -0.007462593000000073
+    },
+    "iterate_s": {
+     "base": 0.276280771,
+     "new": 0.276070484,
+     "delta": -0.0002102869999999757
+    },
+    "verify_s": {
+     "base": 0.04474416599999996,
+     "new": 0.045052066000000016,
+     "delta": 0.00030790000000005535
+    },
+    "certificate_s": {
+     "base": 0.0,
+     "new": 0.0,
+     "delta": 0.0
+    },
+    "analysis_s": {
+     "base": 0.051944974,
+     "new": 0.051463041,
+     "delta": -0.0004819329999999969
+    },
+    "numeric_s": {
+     "base": 0.061779419,
+     "new": 0.061675158,
+     "delta": -0.00010426100000000132
+    },
+    "factorizations": {
+     "base": 1.0,
+     "new": 1.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 62.0,
+     "new": 62.0,
+     "delta": 0.0
+    },
+    "subspace_s": {
+     "base": 8.358e-06,
+     "new": 1.1449e-05,
+     "delta": 3.0909999999999997e-06
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 0,
+    "passed": 0,
+    "outcomes": [],
+    "notes": [
+     "not available for indefinite B (Sylvester inertia does not count eigenvalues)"
+    ],
+    "text": "not performed: not available for indefinite B (Sylvester inertia does not count eigenvalues)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 0,
+    "passed": 0,
+    "outcomes": [],
+    "notes": [
+     "not available for indefinite B (Sylvester inertia does not count eigenvalues)"
+    ],
+    "text": "not performed: not available for indefinite B (Sylvester inertia does not count eigenvalues)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 3.9451133485358726e-13,
+   "peak_gib": 0.22488784790039062,
+   "base_peak_gib": 0.22509002685546875,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  },
+  {
+   "scenario": "zero-cluster",
+   "title": "零附近 1e4 个特征值挤在 [−1e−5, 1e−5]",
+   "case": "syn-zero-cluster-real-1e5",
+   "n": 100000,
+   "problem": "HEP",
+   "dtype": "float64",
+   "same_scenario": true,
+   "runs": 3,
+   "valid": 3,
+   "invalid": [],
+   "base_runs": 3,
+   "base_valid": 3,
+   "times": [
+    0.86929795,
+    0.8886836679999999,
+    0.879187448
+   ],
+   "base_times": [
+    0.8754978539999999,
+    0.8793986770000001,
+    0.879420706
+   ],
+   "time_s": 0.879187448,
+   "base_time_s": 0.8793986770000001,
+   "ratio": 0.9997598029135993,
+   "speed": "same",
+   "grown_phase": null,
+   "phases": {
+    "setup_factor_s": {
+     "base": 0.3309854869999999,
+     "new": 0.32678570100000015,
+     "delta": -0.004199785999999761
+    },
+    "iterate_s": {
+     "base": 0.33401733799999994,
+     "new": 0.33113395000000007,
+     "delta": -0.0028833879999998757
+    },
+    "verify_s": {
+     "base": 0.07478353899999995,
+     "new": 0.07469265099999983,
+     "delta": -9.08880000001222e-05
+    },
+    "certificate_s": {
+     "base": 0.13871682600000013,
+     "new": 0.1375361570000001,
+     "delta": -0.001180669000000023
+    },
+    "analysis_s": {
+     "base": 0.123633654,
+     "new": 0.122300781,
+     "delta": -0.0013328729999999983
+    },
+    "numeric_s": {
+     "base": 0.22586246399999999,
+     "new": 0.22431758699999998,
+     "delta": -0.001544877
+    },
+    "factorizations": {
+     "base": 6.0,
+     "new": 6.0,
+     "delta": 0.0
+    },
+    "solves": {
+     "base": 104.0,
+     "new": 104.0,
+     "delta": 0.0
+    },
+    "subspace_s": {
+     "base": 0.035191736,
+     "new": 0.035234848,
+     "delta": 4.311199999999793e-05
+    }
+   },
+   "certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 21,
+      "count_found": 21,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 21 = found 21)"
+   },
+   "base_certificate": {
+    "runs": 3,
+    "performed": 3,
+    "passed": 3,
+    "outcomes": [
+     {
+      "method": "exact",
+      "count_inertia": 21,
+      "count_found": 21,
+      "passed": true,
+      "rigorous": true
+     }
+    ],
+    "notes": [],
+    "text": "3/3 passed (exact: inertia 21 = found 21)"
+   },
+   "certificate_same": true,
+   "fast_path_off": true,
+   "max_backward_error": 4.799808504814227e-13,
+   "peak_gib": 0.24022674560546875,
+   "base_peak_gib": 0.24034500122070312,
+   "version": "1.0.0",
+   "base_version": "1.0.0",
+   "host": "gpu01",
+   "base_host": "gpu01",
+   "slepc": {}
+  }
+ ]
+}
