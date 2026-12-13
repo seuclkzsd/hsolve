@@ -9,6 +9,12 @@
 
 ## [未发布]
 
+## [1.1.0] - 2026-12-14
+
+路线图 1.1：极端压力输入上的残差修正。本版唯一改变数值结果的修复是下文「修复」的第一条：它只改变 B 正定问题
+（HEP、GHEP）中残差修正与收缩重跑的做法，触发这两步的求解返回的特征向量、后向误差与重跑次数可能与 1.0.0 不同。
+命令行选项、`config.json` 的键、`report.json` 的字段与 Python 接口没有变化；事件日志新增的事件与字段见下。
+
 ### 新增
 
 - 事件日志的 `problem` 事件记录诊断各部分的耗时：`input_s`（A、B 的输入检查）、`norm_a_s`、`norm_b_s`（两次范数
@@ -18,6 +24,11 @@
   谱切片上的行为差异，以及 slepc4py 与 hsolve 的代码对照。
 - `tools/bench/stress_rescue.py`：重新生成 P33 / P34 的 60 个残差修正压力输入（重根、2⁻²²–2⁻³² 的近位移间隔、
   2^±16 的尺度），并逐文件核对 P34 记录的 SHA-256。
+- 扩展性测量工具（`tools/bench/`）：`thread_scaling.py` 可只在指定线程数上运行测例的默认配置
+  （`--variant default@T`），并以同样核数上的 SLEPc 常规用法与逐例调优作对照，表中给出分解速率；
+  `mpi_layouts.py` 增加单线程布局 `1x1` 与只替换某个布局配置的 `--set`；`gpu_e2e.py` 的阶段表把分解阶段与
+  其余部分分开，可按固定间隔采样 nvidia-smi；`tools/gen` 增加测例预设 `yee-pec-box-3e5`、`yee-pec-box-5e5`、
+  `yee-pec-box-1p5e6` 与 `syn-mem27-108`。
 
 ### 修复
 
@@ -28,6 +39,8 @@
   目录的 42 个测例全部通过独立评测；困难场景对比的 18 个场景结论不变，与此前版本在同一节点上交错测量的中位时间
   之比为 0.954–1.011（`results/showcase/recheck-1.1.md`）。事件日志新增 `certificate_window_tightened`、
   `rerun_deflation`，`rescue` 事件每轮一条。
+- GitHub Release 的发布说明中，CHANGELOG 的相对链接改为指向该版本 tag 下的文件（此前在发布页上按
+  `.../releases/tag/` 解析而失效）。
 
 ### 变更
 
@@ -194,7 +207,8 @@ P11–P29 的集成线（源码于 2026-10-22 入库）。
 - 测例生成器：波导（Lee–Sun–Cendes 混合公式）、Yee 网格谐振腔、合成谱、SuiteSparse 下载。
 - driver 与命令行 `hsolve`：σ 附近最近 k 个、B 正定时的 Sylvester 惯性证书与收缩重跑、`report.json`（P2）。
 
-[未发布]: https://github.com/seuclkzsd/hsolve/compare/v1.0.0...HEAD
+[未发布]: https://github.com/seuclkzsd/hsolve/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/seuclkzsd/hsolve/releases/tag/v1.1.0
 [1.0.0]: https://github.com/seuclkzsd/hsolve/releases/tag/v1.0.0
 [0.9.0]: docs/guide/history.md
 [0.8.0]: docs/guide/history.md

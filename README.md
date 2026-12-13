@@ -44,14 +44,14 @@ PEC 立方腔（n = 92,256）求 21 个特征值、目标集里有 3、6、12 �
 用容器镜像，不需要编译（内置样例：求解 → 独立评测 → 打印结果表）：
 
 ```bash
-docker run --rm ghcr.io/seuclkzsd/hsolve:1.0.0 demo
+docker run --rm ghcr.io/seuclkzsd/hsolve:1.1.0 demo
 ```
 
 或者下载可移植的二进制包，求解自己的矩阵：
 
 ```bash
-curl -LO https://github.com/seuclkzsd/hsolve/releases/download/v1.0.0/hsolve-1.0.0-linux-x86_64.tar.gz
-tar -xzf hsolve-1.0.0-linux-x86_64.tar.gz && cd hsolve-1.0.0-linux-x86_64
+curl -LO https://github.com/seuclkzsd/hsolve/releases/download/v1.1.0/hsolve-1.1.0-linux-x86_64.tar.gz
+tar -xzf hsolve-1.1.0-linux-x86_64.tar.gz && cd hsolve-1.1.0-linux-x86_64
 ./bin/hsolve --A A.npz --B B.npz --sigma 0.5 --k 10 --out out/     # σ = 0.5 附近最近的 10 个特征对
 ```
 
@@ -185,7 +185,7 @@ V100 与 16 核，两个百万阶测例各 5 次运行，[P10 GPU 记录](result
   author  = {Lin, Zihan},
   title   = {hsolve: a certified shift-invert eigensolver for large sparse Hermitian (indefinite) eigenproblems from electromagnetic simulation},
   year    = {2026},
-  version = {1.0.0},
+  version = {1.1.0},
   url     = {https://github.com/seuclkzsd/hsolve},
   license = {Apache-2.0}
 }
