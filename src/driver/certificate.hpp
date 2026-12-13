@@ -137,12 +137,13 @@ struct NearestWindow {
   double lower = 0.0, upper = 0.0;  ///< window ends a < target - r, b > target + r (mid-gap)
 };
 
-/// The found pairs of a round. `all`: every computed pair as the Krylov runs left them
-/// (B-orthonormal X with A X, B X in sync; definite.cpp's run.all). `selected`: the selected pairs
-/// after residual correction and Rayleigh-Ritz (definite.cpp's sel), taken from the columns
-/// `selected_columns` of `all`; nullptr: those columns of `all` as they are. The randomized check
-/// deflates the corrected selected pairs and the other converged pairs of `all` in the window -
-/// the uncorrected copies in `all` may miss the convergence test (a near-singular shift).
+/// The found pairs of a round. `all`: every computed pair (B-orthonormal X with A X, B X in sync;
+/// definite.cpp's run.all: the Krylov runs' pairs, after a rerun together with the deflated ones -
+/// the earlier rounds' corrected selected pairs, mixed with the rest by Rayleigh-Ritz). `selected`:
+/// the selected pairs after residual correction and Rayleigh-Ritz (definite.cpp's sel), taken from
+/// the columns `selected_columns` of `all`; nullptr: those columns of `all` as they are. The
+/// randomized check deflates the corrected selected pairs and the other converged pairs of `all` in
+/// the window - the uncorrected copies in `all` may miss the convergence test (a near-singular shift).
 template <class T>
 struct RoundPairs {
   RoundPairs(const Block<T>& all_pairs, const Block<T>* selected_pairs = nullptr,

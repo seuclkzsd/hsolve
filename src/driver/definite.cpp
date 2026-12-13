@@ -345,19 +345,25 @@ void lanczos_run(Ctx& c, SparseFactorization<T>& fac, const ShiftedPencil<T>& pe
   if (r < m0) event(c, "dependent_dropped", {{"columns", static_cast<std::int64_t>(m0 - r)}});
 }
 
-/// Keeps the converged pairs of run.all (backward error <= 10 tol, finite): the deflation block of
-/// a rerun. Unconverged Ritz vectors are not invariant and would cut away part of a missing
-/// eigenvector; after Rayleigh-Ritz the kept ones are B-orthonormal, as deflation requires.
+/// The converged columns of blk: finite lambda and backward error <= 10 tol (the deflation criterion
+/// of the reruns; certificate.cpp's randomized check deflates by the same rule).
+template <class T>
+std::vector<index_t> converged_columns(const Block<T>& blk, double n2a, double n2b, double tol) {
+  const index_t n = blk.x.rows();
+  std::vector<index_t> conv;
+  for (index_t j = 0; j < blk.size(); ++j) {
+    const auto pm = driver::pair_metrics(blk.ax.col(j), blk.bx.col(j), blk.x.col(j), n, blk.lambda[j], n2a, n2b);
+    if (std::isfinite(blk.lambda[j]) && pm.backward_error <= 10.0 * tol) conv.push_back(j);
+  }
+  return conv;
+}
+
+/// Keeps the converged pairs of run.all (converged_columns): the deflation block of a rerun.
+/// Unconverged Ritz vectors are not invariant and would cut away part of a missing eigenvector;
+/// after Rayleigh-Ritz the kept ones are B-orthonormal, as deflation requires.
 template <class T>
 void keep_converged(DefiniteRun<T>& run, double n2a, double n2b, double tol) {
-  const index_t n = run.all.x.rows();
-  std::vector<index_t> conv;
-  for (index_t j = 0; j < run.all.size(); ++j) {
-    const auto pm =
-        driver::pair_metrics(run.all.ax.col(j), run.all.bx.col(j), run.all.x.col(j), n, run.all.lambda[j], n2a, n2b);
-    if (std::isfinite(run.all.lambda[j]) && pm.backward_error <= 10.0 * tol) conv.push_back(j);
-  }
-  run.all = take_columns(run.all, conv);
+  run.all = take_columns(run.all, converged_columns(run.all, n2a, n2b, tol));
 }
 
 // Residual metrics of every column (DESIGN §4.5). Columns in parallel; each column's sums run in
@@ -738,23 +744,27 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     double a_end = push_out(t.sigma - r, -1.0);
     double b_end = push_out(t.sigma + r, +1.0);
     if (zero_tol >= 0 && a_end <= zero_tol && b_end >= -zero_tol) return hand_over();  // window meets the band
-    index_t missing = 0;
+    index_t missing = 0;         // pairs the rerun has to find
+    index_t window_missing = 0;  // eigenvalues the check finds missing in the window
+    std::string rerun_warning;   // issued once the round is not redone on a tightened window
     index_t zd = 0;
     // Fewer than k selected pairs (fault injection, pairs left unconverged, a rescue merging
     // columns): every check covers only the found pairs' window / disc, which may end before the
     // k-th nearest eigenvalue - a passed check then still reruns for the pairs short. Selected
     // pairs above tol after the rescue are short as well: a count that matches does not make them
-    // accurate, and the rerun (whose deflation basis leaves them out, below) recomputes them.
+    // accurate. The checks count them as found, but the rerun's deflation basis leaves them out
+    // (below): the rerun recomputes them besides the missing ones.
     const index_t accepted_pairs = static_cast<index_t>(std::count_if(metrics.begin(), metrics.end(),
         [&](const PairMetrics& pm) { return std::isfinite(pm.backward_error) && pm.backward_error <= cfg.tol; }));
     const index_t short_by = std::min<index_t>(k, n) - accepted_pairs;
+    const index_t unaccepted = sel.size() - accepted_pairs;
     auto rerun_short = [&]() {
       if (sel.size() < std::min<index_t>(k, n))
-        warn(c, "certificate: only " + std::to_string(sel.size()) + " of " + std::to_string(k) +
-                    " pairs selected; deflated rerun for the nearest ones beyond");
+        rerun_warning = "certificate: only " + std::to_string(sel.size()) + " of " + std::to_string(k) +
+                        " pairs selected; deflated rerun for the nearest ones beyond";
       else
-        warn(c, "certificate: only " + std::to_string(accepted_pairs) + " of " + std::to_string(k) +
-                    " pairs meet the original residual tolerance; deflated rerun for the unaccepted pairs");
+        rerun_warning = "certificate: only " + std::to_string(accepted_pairs) + " of " + std::to_string(k) +
+                        " pairs meet the original residual tolerance; deflated rerun for the unaccepted pairs";
       return short_by;
     };
     const RoundPairs<T> pairs{run.all, &sel, select_nearest(run.all.lambda, t.sigma, k, zero_tol, zd)};
@@ -764,9 +774,10 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       missing = rerun_short();
     } else if (quick.verdict == CheckOutcome::Verdict::Missing && round < 2) {
       // Still missing after the last rerun: the exact counts give the final verdict (below).
-      missing = std::max(quick.missing, short_by);
-      warn(c, "certificate: the " + cert.method + " check finds " + std::to_string(quick.missing) +
-                  " eigenvalue(s) missing near sigma; deflated rerun");
+      window_missing = quick.missing;
+      missing = std::max(window_missing + unaccepted, short_by);
+      rerun_warning = "certificate: the " + cert.method + " check finds " + std::to_string(quick.missing) +
+                      " eigenvalue(s) missing near sigma; deflated rerun";
     } else {
       // Exact counts: on the certifier's InertiaCounter when its single counts built one (no
       // second analysis; a window it counted to check single counts is not counted again).
@@ -821,42 +832,55 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
         if (short_by == 0) break;
         missing = rerun_short();
       } else {
-        missing = std::max(cert.count_inertia - cert.count_found, short_by);
-        warn(c, "certificate: " + std::to_string(cert.count_inertia - cert.count_found) +
-                    " eigenvalue(s) missing in the window; deflated rerun");
+        window_missing = cert.count_inertia - cert.count_found;
+        missing = std::max(window_missing + unaccepted, short_by);
+        rerun_warning = "certificate: " + std::to_string(window_missing) +
+                        " eigenvalue(s) missing in the window; deflated rerun";
       }
     }
-    // More missing than another k pairs: the window, not the solve, is the likely cause. Redo the
-    // round once on the tightened window (above); no vector changes and no rerun is spent.
-    if (!tighten_window && missing > std::max<index_t>(k, 1)) {
+    // More eigenvalues missing in the window than another k: the window, not the solve, is the
+    // likely cause. Redo the round on the tightened window (above; it stays tightened for the
+    // rounds after); no vector changes and no rerun is spent.
+    if (!tighten_window && window_missing > std::max<index_t>(k, 1)) {
       tighten_window = true;
       event(c, "certificate_window_tightened", {{"round", static_cast<std::int64_t>(round)},
-                                                {"missing", static_cast<std::int64_t>(missing)},
+                                                {"missing", static_cast<std::int64_t>(window_missing)},
                                                 {"requested", static_cast<std::int64_t>(k)}});
       --round;
       continue;
     }
-    // Deflation basis of the rerun: run.all with its selected columns replaced by sel. The rescue
-    // corrected sel, not run.all, and the rerun must not deflate the uncorrected copies. Of these
-    // only the pairs within tol are kept (keep_converged's cutoff is 10 x its argument): a pair
-    // above tol is left for the rerun to recompute, not deflated as if it were an eigenvector.
+    if (!rerun_warning.empty()) warn(c, rerun_warning);
+    // Deflation basis of the rerun: the converged pairs of run.all (converged_columns, as before)
+    // with its selected columns replaced by sel - the rescue corrected sel, not run.all, and the
+    // rerun must not deflate the uncorrected copies - of which only the pairs within tol: a selected
+    // pair above tol is left for the rerun to recompute (counted in `missing`). Rayleigh-Ritz makes
+    // the union B-orthonormal again; a column it leaves unconverged is dropped.
+    index_t kept_selected = 0;
     {
       std::vector<char> selected(static_cast<std::size_t>(run.all.size()), 0);
       for (index_t q : pairs.selected_columns) selected[static_cast<std::size_t>(q)] = 1;
       std::vector<index_t> rest;
-      for (index_t q = 0; q < run.all.size(); ++q)
+      for (index_t q : converged_columns(run.all, n2a, n2b, cfg.tol))
         if (!selected[static_cast<std::size_t>(q)]) rest.push_back(q);
+      std::vector<index_t> within;
+      for (index_t j = 0; j < sel.size(); ++j)
+        if (std::isfinite(sel.lambda[j]) && std::isfinite(metrics[j].backward_error) &&
+            metrics[j].backward_error <= cfg.tol)
+          within.push_back(j);
+      kept_selected = static_cast<index_t>(within.size());
+      const Block<T> corrected = take_columns(sel, within);
       run.all = take_columns(run.all, rest);
-      append_columns(run.all.x, sel.x);
-      append_columns(run.all.ax, sel.ax);
-      append_columns(run.all.bx, sel.bx);
-      run.all.lambda.insert(run.all.lambda.end(), sel.lambda.begin(), sel.lambda.end());
+      append_columns(run.all.x, corrected.x);
+      append_columns(run.all.ax, corrected.ax);
+      append_columns(run.all.bx, corrected.bx);
+      run.all.lambda.insert(run.all.lambda.end(), corrected.lambda.begin(), corrected.lambda.end());
       driver::rayleigh_ritz_definite(run.all.x, run.all.ax, run.all.bx, run.all.lambda, kDependentGram);
     }
-    keep_converged(run, n2a, n2b, cfg.tol / 10.0);
+    keep_converged(run, n2a, n2b, cfg.tol);
     event(c, "rerun_deflation", {{"round", static_cast<std::int64_t>(round)},
                                  {"columns", static_cast<std::int64_t>(run.all.size())},
-                                 {"selected", static_cast<std::int64_t>(sel.size())}});
+                                 {"selected", static_cast<std::int64_t>(sel.size())},
+                                 {"selected_kept", static_cast<std::int64_t>(kept_selected)}});
     // The missing pairs are the nearest sigma beyond the deflated ones: the rerun asks for two
     // more, which shape its basis and are kept when they converge, but it ends once the missing
     // ones have (lead; the next round checks the window again). A pair beyond them may lie in a
