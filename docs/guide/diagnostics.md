@@ -77,8 +77,9 @@ EOF
 | `memory_plan`、`memory_replan`、`precision_choice` | 内存规划与精度选择 |
 | `krylov_schur`、`lanczos`、`block_size_fit` | 每次 Krylov 运行的块宽、重启与收敛 |
 | `certificate_choice`、`certificate`、`count`、`randomized_check` | 证书方法的选择、每一轮的计数与结论 |
+| `certificate_window_tightened`、`rerun_deflation` | 缺数远超 k 时窗口收窄后重做该轮；收缩重跑所用的基（列数、其中选中的对数） |
 | `slicing_model`、`slice`、`slices` | 谱切片的规划与每一片 |
-| `rescue`、`singular_shift`、`zero_cluster` | 残差修正、奇异位移与零簇处理 |
+| `rescue`、`singular_shift`、`zero_cluster` | 残差修正（每轮一条：修正的对数、接受与拒绝的步数、本轮前后的最大后向误差）、奇异位移与零簇处理 |
 
 ## 独立复核
 
