@@ -15,6 +15,7 @@
 | `physics/cavity.json` | 矩形谐振腔：hsolve 频率对离散精确值与解析解 | `tools/showcase/physics.py` |
 | `physics/waveguide.json` | 方波导 n ≈ 1e5 / 1e6：传播常数对分族参考与解析解 | `tools/showcase/physics.py` |
 | `physics/*_modes.npz` | 模式场采样（中截面 / 横截面的像素网格），作图用 | `tools/showcase/physics.py` |
+| `recheck-1.1/`、`recheck-1.1-base/`、`recheck-1.1.md` / `.json` | 1.1（残差修正）与 `main` 的 A/B 重测：同一节点、同样 16 核，18 个场景各 3 次，两者按 A B B A A B 交错各跑一遍（`recheck-1.1-ab.sh`，合并 `recheck-1.1-merge.py`）；比较由 `recheck.py --new recheck-1.1 --base recheck-1.1-base` 写出，报告中的 committed 一侧即 `main` | `tools/showcase/campaign.py`、`tools/showcase/recheck.py` |
 
 `python -m tools.showcase.tables --check` 检查汇总、页面与本文件中的生成区块是否与原始记录一致（测试套件
 `tests/py/test_showcase_tables.py` 每次都运行这项检查）。

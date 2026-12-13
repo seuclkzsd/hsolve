@@ -1,0 +1,660 @@
+{
+ "schema_version": 1,
+ "scenario": {
+  "id": "interval-box",
+  "group": "interval",
+  "title": "PEC 长方腔区间 [40, 200] 内全部特征值（约 500 个，二重）",
+  "case": "yee-pec-box-1e5",
+  "source": "yee-pec-box-1e5",
+  "why": "区间内数百个二重特征值，须一个不漏",
+  "target": {
+   "mode": "interval",
+   "lower": 40.0,
+   "upper": 200.0
+  },
+  "hsolve": {},
+  "reference": "source",
+  "derived": false,
+  "reps": 3,
+  "timeout_s": 900,
+  "group_label": "区间内全部特征值",
+  "target_info": {},
+  "override": true,
+  "hsolve_config": {
+   "method": "shift_invert_lanczos"
+  },
+  "n": 109744,
+  "problem": "GHEP",
+  "dtype": "float64",
+  "nnz_a": 1386440,
+  "nnz_b": 109744,
+  "source_path": "~/os2026/data/cases/yee-pec-box-1e5",
+  "reference_info": {
+   "schema_version": 1,
+   "kind": "discrete-exact",
+   "note": "discrete Yee/FIT spectrum: sum_d (2/h_d sin(theta_d))^2 with TE/TM multiplicities and the gradient null space; exact up to assembly rounding",
+   "count": 109744,
+   "complete": true,
+   "window": null
+  }
+ },
+ "started": "2026-12-13T23:43:09",
+ "finished": "2026-12-14T00:14:21",
+ "conditions": {
+  "host": "gpu01",
+  "cpu": "Intel(R) Xeon(R) Silver 4314 CPU @ 2.40GHz",
+  "os": "Linux-3.10.0-1160.el7.x86_64-x86_64-with-glibc2.17",
+  "python": "3.11.17",
+  "git_commit": "7ef65621afee442a0fc6d490f6b45467ee1e3d81",
+  "source_commit": "5e2933179ff1bdb19013177cf41a081718ad7a96",
+  "hsolve_binary": "build/release/hsolve",
+  "hsolve_md5": "f81eedd4a2a8a3c07c6da5d2ff934d3b",
+  "hsolve_build": "hsolve 1.0.0, gcc 13.4, flags: Release -pipe -O3 -DNDEBUG native=OFF mumps=mumps-5.8.2-b38160120a523f5e mumps_blocking=p9, openmp 201511",
+  "cores": "16-31",
+  "ncores": 16,
+  "mem_gb": 32.0,
+  "reps": 3,
+  "solvers": [
+   "hsolve"
+  ],
+  "slepc_version": null,
+  "slepc_env": "~/envs/os2026-ref",
+  "tuned_profiles": "results/showcase/slepc_tuned_profiles.json"
+ },
+ "norms": {
+  "norm2_a": 568.3983920770473,
+  "norm2_b": 0.023699562469615958,
+  "scale": 23983.49728210227,
+  "method": [
+   "eigsh",
+   "eigsh"
+  ],
+  "seconds": 0.6249946970492601
+ },
+ "reference": {
+  "kind": "discrete-exact",
+  "complete": true,
+  "window": null,
+  "eigenvalues": [
+   27.39889561732972,
+   42.452527004076806,
+   50.12059816320995,
+   56.94486042525989,
+   59.98601039230824,
+   59.98601039230824,
+   71.99849181200698,
+   79.84975628388776,
+   89.5319752002384,
+   89.5319752002384,
+   102.57145882976799,
+   106.02081834790174,
+   109.39572109181793,
+   112.43687105886627,
+   112.43687105886627,
+   121.07444973464882,
+   138.60793312288024,
+   138.60793312288024,
+   139.73867781580128,
+   141.98283586679645,
+   141.98283586679645,
+   147.40674897493443,
+   157.2721612040327,
+   157.2721612040327,
+   158.47167901445977,
+   166.77050197921793,
+   169.28464262373143,
+   174.37668955289755,
+   186.81812601196287,
+   186.81812601196287,
+   189.43032093964462,
+   189.49220452509815,
+   191.0587937894383,
+   191.0587937894383,
+   196.3164667871481,
+   199.35761675419644,
+   199.35761675419644,
+   199.85760964149245,
+   206.96380432787606,
+   206.96380432787606,
+   209.72302187059074,
+   209.72302187059074
+  ],
+  "truncated": false,
+  "levels": [
+   [
+    27.39889561732972,
+    1
+   ],
+   [
+    42.452527004076806,
+    1
+   ],
+   [
+    50.12059816320995,
+    1
+   ],
+   [
+    56.94486042525989,
+    1
+   ],
+   [
+    59.98601039230824,
+    2
+   ],
+   [
+    71.99849181200698,
+    1
+   ],
+   [
+    79.84975628388776,
+    1
+   ],
+   [
+    89.5319752002384,
+    2
+   ],
+   [
+    102.57145882976799,
+    1
+   ],
+   [
+    106.02081834790174,
+    1
+   ],
+   [
+    109.39572109181793,
+    1
+   ],
+   [
+    112.43687105886627,
+    2
+   ],
+   [
+    121.07444973464882,
+    1
+   ],
+   [
+    138.60793312288024,
+    2
+   ],
+   [
+    139.73867781580128,
+    1
+   ],
+   [
+    141.98283586679645,
+    2
+   ],
+   [
+    147.40674897493443,
+    1
+   ],
+   [
+    157.2721612040327,
+    2
+   ],
+   [
+    158.47167901445977,
+    1
+   ],
+   [
+    166.77050197921793,
+    1
+   ],
+   [
+    169.28464262373143,
+    1
+   ],
+   [
+    174.37668955289755,
+    1
+   ],
+   [
+    186.81812601196287,
+    2
+   ],
+   [
+    189.43032093964462,
+    1
+   ],
+   [
+    189.49220452509815,
+    1
+   ],
+   [
+    191.0587937894383,
+    2
+   ],
+   [
+    196.3164667871481,
+    1
+   ],
+   [
+    199.35761675419644,
+    2
+   ],
+   [
+    199.85760964149245,
+    1
+   ],
+   [
+    206.96380432787606,
+    2
+   ],
+   [
+    209.72302187059074,
+    2
+   ]
+  ]
+ },
+ "runs": [
+  {
+   "solver": "hsolve",
+   "wall_s": 3.619,
+   "peak_rss_gib": 1.19,
+   "rc": 0,
+   "killed": null,
+   "claimed_success": true,
+   "success": true,
+   "solver_max_eta": 2.621304512145083e-12,
+   "max_eta": 2.612183087804488e-12,
+   "pairs": 37,
+   "eigenvalues": [
+    42.452527004077396,
+    50.12059816320991,
+    56.94486042525933,
+    59.98601039230815,
+    59.986010392308636,
+    71.99849181200766,
+    79.8497562838871,
+    89.53197520023808,
+    89.53197520023896,
+    102.57145882976818,
+    106.02081834790131,
+    109.39572109181738,
+    112.43687105886595,
+    112.43687105886639,
+    121.07444973464946,
+    138.6079331228799,
+    138.607933122881,
+    139.73867781580205,
+    141.98283586679608,
+    141.98283586679673,
+    147.40674897493446,
+    157.27216120403236,
+    157.272161204033,
+    158.47167901445903,
+    166.77050197921727,
+    169.284642623732,
+    174.37668955289686,
+    186.81812601196256,
+    186.81812601196347,
+    189.4303209396452,
+    189.49220452509832,
+    191.05879378943808,
+    191.0587937894388,
+    196.31646678714745,
+    199.35761675419582,
+    199.35761675419653,
+    199.85760964149267
+   ],
+   "solver_peak_bytes": 1277468672,
+   "verdict": "pass",
+   "eval_reasons": [],
+   "completeness": "complete",
+   "certified": true,
+   "valid": true,
+   "why": [],
+   "solver_s": 3.384806548,
+   "solver_s_scope": "report time_total_s",
+   "phases": {
+    "analysis_s": 0.273960666,
+    "numeric_s": 1.365402204,
+    "factorizations": 3,
+    "solves": 144,
+    "solve_s": 1.1181378860000002,
+    "ortho_s": null,
+    "iterate_s": 1.4167702990000002,
+    "verify_s": 0.16010780099999927
+   },
+   "evaluation": {
+    "verdict": "pass",
+    "reasons": [],
+    "status": "complete",
+    "certified": true,
+    "expected": [
+     37,
+     37
+    ],
+    "found": 37,
+    "missing": [],
+    "boundary_deficit": 0,
+    "spurious": 0,
+    "unmatched": 0,
+    "distinct_returned": 37,
+    "duplicates": 0,
+    "rejected_pairs": 0,
+    "max_backward_error": 2.612183087804488e-12,
+    "max_eig_scaled_error": 3.18125697477083e-17,
+    "max_subspace_angle": null
+   },
+   "outcome": [],
+   "report": {
+    "version": "1.0.0",
+    "method": "shift_invert_lanczos",
+    "candidate_source": "iterative",
+    "problem": "generalized_definite",
+    "sigma_used": 120.0,
+    "block_size": 4,
+    "zero_cluster_dim": -1,
+    "zero_modes_filtered": 0,
+    "time_total_s": 3.384806548,
+    "time_setup_s": 0.07773845300000015,
+    "time_factor_s": 0.8141894250000001,
+    "time_iterate_s": 1.4167702990000002,
+    "time_verify_s": 0.16010780099999927,
+    "time_certificate_s": 0.9160005700000001,
+    "warnings": [],
+    "certificate": {
+     "count_found": 37,
+     "count_inertia": 37,
+     "endpoint_moves": 0,
+     "failure_probability": 0.0,
+     "lower": 40.0,
+     "method": "exact",
+     "note": "",
+     "passed": true,
+     "performed": true,
+     "rigorous": true,
+     "seconds": 0.9160005700000001,
+     "solves": 0,
+     "statement": "double-precision Sylvester counts at every window end and slice cut: 37 eigenvalue(s) required, 37 distinct found pair(s): every required eigenvalue is found",
+     "upper": 200.0
+    },
+    "subspace": {
+     "performed": true,
+     "rigorous": true,
+     "max_sin_bound": 4.873071602201541e-07,
+     "b_min_source": "diagonal",
+     "seconds": 0.054185411
+    },
+    "slices": 1,
+    "factorizations": 3
+   },
+   "rep": 0,
+   "position": 0
+  },
+  {
+   "solver": "hsolve",
+   "wall_s": 3.647,
+   "peak_rss_gib": 1.19,
+   "rc": 0,
+   "killed": null,
+   "claimed_success": true,
+   "success": true,
+   "solver_max_eta": 2.419940339663221e-12,
+   "max_eta": 2.411467325905814e-12,
+   "pairs": 37,
+   "eigenvalues": [
+    42.45252700407745,
+    50.120598163209905,
+    56.94486042525927,
+    59.986010392308096,
+    59.98601039230865,
+    71.99849181200767,
+    79.84975628388719,
+    89.5319752002382,
+    89.53197520023897,
+    102.57145882976789,
+    106.02081834790117,
+    109.39572109181749,
+    112.436871058866,
+    112.43687105886636,
+    121.07444973464968,
+    138.60793312287998,
+    138.60793312288075,
+    139.73867781580196,
+    141.98283586679597,
+    141.98283586679696,
+    147.4067489749343,
+    157.27216120403273,
+    157.2721612040333,
+    158.47167901445934,
+    166.7705019792174,
+    169.28464262373217,
+    174.37668955289695,
+    186.81812601196273,
+    186.81812601196341,
+    189.43032093964544,
+    189.49220452509823,
+    191.058793789438,
+    191.05879378943916,
+    196.31646678714733,
+    199.35761675419593,
+    199.35761675419653,
+    199.85760964149267
+   ],
+   "solver_peak_bytes": 1278181376,
+   "verdict": "pass",
+   "eval_reasons": [],
+   "completeness": "complete",
+   "certified": true,
+   "valid": true,
+   "why": [],
+   "solver_s": 3.4091964289999996,
+   "solver_s_scope": "report time_total_s",
+   "phases": {
+    "analysis_s": 0.275396013,
+    "numeric_s": 1.380351088,
+    "factorizations": 3,
+    "solves": 144,
+    "solve_s": 1.1101507840000002,
+    "ortho_s": null,
+    "iterate_s": 1.4191607130000001,
+    "verify_s": 0.15998467799999994
+   },
+   "evaluation": {
+    "verdict": "pass",
+    "reasons": [],
+    "status": "complete",
+    "certified": true,
+    "expected": [
+     37,
+     37
+    ],
+    "found": 37,
+    "missing": [],
+    "boundary_deficit": 0,
+    "spurious": 0,
+    "unmatched": 0,
+    "distinct_returned": 37,
+    "duplicates": 0,
+    "rejected_pairs": 0,
+    "max_backward_error": 2.411467325905814e-12,
+    "max_eig_scaled_error": 3.5373011078473236e-17,
+    "max_subspace_angle": null
+   },
+   "outcome": [],
+   "report": {
+    "version": "1.0.0",
+    "method": "shift_invert_lanczos",
+    "candidate_source": "iterative",
+    "problem": "generalized_definite",
+    "sigma_used": 120.0,
+    "block_size": 4,
+    "zero_cluster_dim": -1,
+    "zero_modes_filtered": 0,
+    "time_total_s": 3.4091964289999996,
+    "time_setup_s": 0.08187902400000013,
+    "time_factor_s": 0.832048098,
+    "time_iterate_s": 1.4191607130000001,
+    "time_verify_s": 0.15998467799999994,
+    "time_certificate_s": 0.9161239159999999,
+    "warnings": [],
+    "certificate": {
+     "count_found": 37,
+     "count_inertia": 37,
+     "endpoint_moves": 0,
+     "failure_probability": 0.0,
+     "lower": 40.0,
+     "method": "exact",
+     "note": "",
+     "passed": true,
+     "performed": true,
+     "rigorous": true,
+     "seconds": 0.9161239159999999,
+     "solves": 0,
+     "statement": "double-precision Sylvester counts at every window end and slice cut: 37 eigenvalue(s) required, 37 distinct found pair(s): every required eigenvalue is found",
+     "upper": 200.0
+    },
+    "subspace": {
+     "performed": true,
+     "rigorous": true,
+     "max_sin_bound": 5.875849007846437e-07,
+     "b_min_source": "diagonal",
+     "seconds": 0.054285613
+    },
+    "slices": 1,
+    "factorizations": 3
+   },
+   "rep": 1,
+   "position": 0
+  },
+  {
+   "solver": "hsolve",
+   "wall_s": 3.682,
+   "peak_rss_gib": 1.192,
+   "rc": 0,
+   "killed": null,
+   "claimed_success": true,
+   "success": true,
+   "solver_max_eta": 2.0384773686272686e-12,
+   "max_eta": 2.0313841764400416e-12,
+   "pairs": 37,
+   "eigenvalues": [
+    42.45252700407746,
+    50.12059816320997,
+    56.94486042525933,
+    59.98601039230808,
+    59.986010392308636,
+    71.99849181200764,
+    79.84975628388715,
+    89.5319752002381,
+    89.53197520023878,
+    102.57145882976806,
+    106.02081834790111,
+    109.39572109181748,
+    112.436871058866,
+    112.43687105886643,
+    121.07444973464946,
+    138.60793312287984,
+    138.60793312288078,
+    139.738677815802,
+    141.98283586679617,
+    141.98283586679685,
+    147.40674897493443,
+    157.2721612040326,
+    157.27216120403313,
+    158.4716790144593,
+    166.77050197921739,
+    169.284642623732,
+    174.37668955289698,
+    186.81812601196265,
+    186.81812601196347,
+    189.43032093964533,
+    189.49220452509803,
+    191.058793789438,
+    191.05879378943877,
+    196.31646678714762,
+    199.35761675419585,
+    199.3576167541964,
+    199.85760964149236
+   ],
+   "solver_peak_bytes": 1279905792,
+   "verdict": "pass",
+   "eval_reasons": [],
+   "completeness": "complete",
+   "certified": true,
+   "valid": true,
+   "why": [],
+   "solver_s": 3.371628424,
+   "solver_s_scope": "report time_total_s",
+   "phases": {
+    "analysis_s": 0.272181727,
+    "numeric_s": 1.356612641,
+    "factorizations": 3,
+    "solves": 144,
+    "solve_s": 1.0985629620000001,
+    "ortho_s": null,
+    "iterate_s": 1.397489057,
+    "verify_s": 0.16449553700000002
+   },
+   "evaluation": {
+    "verdict": "pass",
+    "reasons": [],
+    "status": "complete",
+    "certified": true,
+    "expected": [
+     37,
+     37
+    ],
+    "found": 37,
+    "missing": [],
+    "boundary_deficit": 0,
+    "spurious": 0,
+    "unmatched": 0,
+    "distinct_returned": 37,
+    "duplicates": 0,
+    "rejected_pairs": 0,
+    "max_backward_error": 2.0313841764400416e-12,
+    "max_eig_scaled_error": 2.945470238489983e-17,
+    "max_subspace_angle": null
+   },
+   "outcome": [],
+   "report": {
+    "version": "1.0.0",
+    "method": "shift_invert_lanczos",
+    "candidate_source": "iterative",
+    "problem": "generalized_definite",
+    "sigma_used": 120.0,
+    "block_size": 4,
+    "zero_cluster_dim": -1,
+    "zero_modes_filtered": 0,
+    "time_total_s": 3.371628424,
+    "time_setup_s": 0.08879045199999969,
+    "time_factor_s": 0.8094260450000001,
+    "time_iterate_s": 1.397489057,
+    "time_verify_s": 0.16449553700000002,
+    "time_certificate_s": 0.911427333,
+    "warnings": [],
+    "certificate": {
+     "count_found": 37,
+     "count_inertia": 37,
+     "endpoint_moves": 0,
+     "failure_probability": 0.0,
+     "lower": 40.0,
+     "method": "exact",
+     "note": "",
+     "passed": true,
+     "performed": true,
+     "rigorous": true,
+     "seconds": 0.911427333,
+     "solves": 0,
+     "statement": "double-precision Sylvester counts at every window end and slice cut: 37 eigenvalue(s) required, 37 distinct found pair(s): every required eigenvalue is found",
+     "upper": 200.0
+    },
+    "subspace": {
+     "performed": true,
+     "rigorous": true,
+     "max_sin_bound": 3.886456335345039e-07,
+     "b_min_source": "diagonal",
+     "seconds": 0.054091947
+    },
+    "slices": 1,
+    "factorizations": 3
+   },
+   "rep": 2,
+   "position": 0
+  }
+ ]
+}
