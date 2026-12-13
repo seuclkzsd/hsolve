@@ -54,14 +54,14 @@ are 0.61–3.22 for tuned SLEPc and 1.30–4.19 for default SLEPc
 With the container image, nothing to compile (bundled samples: solve → independent evaluation → result table):
 
 ```bash
-docker run --rm ghcr.io/seuclkzsd/hsolve:1.0.0 demo
+docker run --rm ghcr.io/seuclkzsd/hsolve:1.1.0 demo
 ```
 
 Or download the portable binary package and solve your own matrices:
 
 ```bash
-curl -LO https://github.com/seuclkzsd/hsolve/releases/download/v1.0.0/hsolve-1.0.0-linux-x86_64.tar.gz
-tar -xzf hsolve-1.0.0-linux-x86_64.tar.gz && cd hsolve-1.0.0-linux-x86_64
+curl -LO https://github.com/seuclkzsd/hsolve/releases/download/v1.1.0/hsolve-1.1.0-linux-x86_64.tar.gz
+tar -xzf hsolve-1.1.0-linux-x86_64.tar.gz && cd hsolve-1.1.0-linux-x86_64
 ./bin/hsolve --A A.npz --B B.npz --sigma 0.5 --k 10 --out out/     # the 10 eigenpairs nearest to σ = 0.5
 ```
 
@@ -209,7 +209,7 @@ Please cite hsolve as described in [CITATION.cff](CITATION.cff) ("Cite this repo
   author  = {Lin, Zihan},
   title   = {hsolve: a certified shift-invert eigensolver for large sparse Hermitian (indefinite) eigenproblems from electromagnetic simulation},
   year    = {2026},
-  version = {1.0.0},
+  version = {1.1.0},
   url     = {https://github.com/seuclkzsd/hsolve},
   license = {Apache-2.0}
 }

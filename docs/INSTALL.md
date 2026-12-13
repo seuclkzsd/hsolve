@@ -37,9 +37,9 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/seuclkzsd/hsolve 
 ## 2. 二进制包
 
 ```bash
-curl -LO https://github.com/seuclkzsd/hsolve/releases/download/v1.0.0/hsolve-1.0.0-linux-x86_64.tar.gz
-tar -xzf hsolve-1.0.0-linux-x86_64.tar.gz
-hsolve-1.0.0-linux-x86_64/scripts/demo.sh --quick
+curl -LO https://github.com/seuclkzsd/hsolve/releases/download/v1.1.0/hsolve-1.1.0-linux-x86_64.tar.gz
+tar -xzf hsolve-1.1.0-linux-x86_64.tar.gz
+hsolve-1.1.0-linux-x86_64/scripts/demo.sh --quick
 ```
 
 版本号以 [Releases](https://github.com/seuclkzsd/hsolve/releases) 页为准；同页的 `SHA256SUMS` 用

@@ -55,7 +55,7 @@
 | P30–P32 | 2026-10-16 | 原生窄带 LDLᴴ、带状 LU、AVX-512 多右端回代 | 未合入 | [p30](../../results/p30_measurements.md)、[p31](../../results/p31_measurements.md)、[p32](../../results/p32_measurements.md) |
 | P33–P35 | 2026-10-16 之后 | 原位移探测与回退；残差修正、补算基与证书窗口；存储复用与限量追加求解；重根与尺度的压力测试 | 残差修正与证书窗口 1.1 起合入（见本表末行），其余未合入；压力测试的发现见下 | [p33](../../results/p33_measurements.md)、[p34](../../results/p34_measurements.md)、[p35](../../results/p35_measurements.md) |
 | P36–P40 | 2026-10-16 之后 | 右端打包与因子复用、扩展精度残差、部分 Bloch 分解、子问题直接调用、SIMD 残差误差界 | 未合入 | [p36](../../results/p36_measurements.md)、[p37](../../results/p37_measurements.md)、[p38](../../results/p38_measurements.md)、[p39](../../results/p39_measurements.md)、[p40](../../results/p40_measurements.md) |
-| 1.1 | 2026-12-13 | P34 的残差修正、补算基与证书窗口合入正式代码（按代码审阅改两处补算规则）；60 个压力输入与 18 个困难场景的重测 | 采用（1.1） | [stress-rescue](../../results/stress-rescue.md)、[recheck-1.1](../../results/showcase/recheck-1.1.md) |
+| 1.1 | 2026-12-13 | P34 的残差修正、补算基与证书窗口合入正式代码（按代码审阅改两处补算规则）；60 个压力输入与 18 个困难场景的重测 | 采用（1.1.0） | [stress-rescue](../../results/stress-rescue.md)、[recheck-1.1](../../results/showcase/recheck-1.1.md) |
 
 P33 及以后的报告正文没有注明日期，它们与其余记录一起于 2026-10-22 入库。
 
