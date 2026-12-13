@@ -47,45 +47,46 @@ RECORD_ROOTS = {"original": "/tmp/os2026-p33/accepted-data", "holdout": "/tmp/os
 REF_NOTE = "Prescribed full spectrum; floating-point congruence/similarity assembly error for coupled cases."
 
 
-def original_cases(root: Path) -> list[str]:
-    """P33's four nonsingular original-shift inputs: 8 exact complex 2 x 2 blocks."""
-    names = []
-    for ix, (general, power) in enumerate([(False, -12), (False, 12), (True, -12), (True, 12)]):
-        name = f'accepted-{"ghep" if general else "hep"}-{"small" if power < 0 else "large"}'
-        n = 4096
-        sigma = .25 if general else 0.
-        delta = 2. ** -28
-        scale = 2. ** power
-        w = np.r_[np.tile([sigma + delta, sigma + 2 - delta], 8), sigma - np.linspace(.04, 2., (n - 16) // 2),
-                  sigma + np.linspace(.05, 2.1, (n - 16) // 2)]
-        bd = 2. ** ((np.arange(n) % 9) - 4) if general else np.ones(n)
-        for j in range(8):
-            bd[2 * j + 1] = bd[2 * j]
-        a = sp.diags(w * bd, dtype=np.complex128, format='lil')
-        for j in range(8):
-            i = 2 * j
-            mass = bd[i]
-            a[i, i] = a[i + 1, i + 1] = (sigma + 1) * mass
-            a[i, i + 1] = 1j * (1 - delta) * mass
-            a[i + 1, i] = -1j * (1 - delta) * mass
-        perm = np.random.default_rng(3340 + ix).permutation(n)
-        a = a.tocsr()[perm, :][:, perm] * scale
-        b = sp.diags(bd[perm] * scale, dtype=np.complex128, format='csr') if general else None
-        w = w[perm] if general else w[perm] * scale
-        write_case(name, a, b,
-                   meta={'family': 'synthetic', 'problem': 'GHEP' if general else 'HEP',
-                         'description': 'P33 nonsingular original-shift acceptance; exact binary 2x2 blocks',
-                         'params': {'scale_power': power, 'delta': delta, 'permutation_seed': 3340 + ix}},
-                   targets=[target_at(w, sigma, 12, 'weak null-pivot rejection, original-shift acceptance branch',
-                                      cond_b=256 if general else 1)],
-                   root=root, eigenvalues=w,
-                   ref_note='Exact eigenvalues of binary-valued complex 2x2 blocks and diagonal remainder. '
-                            'Matrix and B scaled together for GHEP.')
-        names.append(name)
-    return names
+ORIGINAL = [(False, -12), (False, 12), (True, -12), (True, 12)]  # (GHEP, scale power) of P33's four
 
 
-# The three P34 groups: one generator with the scripts' parameters. coupled(ix) None: bit 8 of ix.
+def original_case(ix: int, root: Path) -> str:
+    """P33's nonsingular original-shift input ix (0-3): 8 exact complex 2 x 2 blocks."""
+    general, power = ORIGINAL[ix]
+    name = f'accepted-{"ghep" if general else "hep"}-{"small" if power < 0 else "large"}'
+    n = 4096
+    sigma = .25 if general else 0.
+    delta = 2. ** -28
+    scale = 2. ** power
+    w = np.r_[np.tile([sigma + delta, sigma + 2 - delta], 8), sigma - np.linspace(.04, 2., (n - 16) // 2),
+              sigma + np.linspace(.05, 2.1, (n - 16) // 2)]
+    bd = 2. ** ((np.arange(n) % 9) - 4) if general else np.ones(n)
+    for j in range(8):
+        bd[2 * j + 1] = bd[2 * j]
+    a = sp.diags(w * bd, dtype=np.complex128, format='lil')
+    for j in range(8):
+        i = 2 * j
+        mass = bd[i]
+        a[i, i] = a[i + 1, i + 1] = (sigma + 1) * mass
+        a[i, i + 1] = 1j * (1 - delta) * mass
+        a[i + 1, i] = -1j * (1 - delta) * mass
+    perm = np.random.default_rng(3340 + ix).permutation(n)
+    a = a.tocsr()[perm, :][:, perm] * scale
+    b = sp.diags(bd[perm] * scale, dtype=np.complex128, format='csr') if general else None
+    w = w[perm] if general else w[perm] * scale
+    write_case(name, a, b,
+               meta={'family': 'synthetic', 'problem': 'GHEP' if general else 'HEP',
+                     'description': 'P33 nonsingular original-shift acceptance; exact binary 2x2 blocks',
+                     'params': {'scale_power': power, 'delta': delta, 'permutation_seed': 3340 + ix}},
+               targets=[target_at(w, sigma, 12, 'weak null-pivot rejection, original-shift acceptance branch',
+                                  cond_b=256 if general else 1)],
+               root=root, eigenvalues=w,
+               ref_note='Exact eigenvalues of binary-valued complex 2x2 blocks and diagonal remainder. '
+                        'Matrix and B scaled together for GHEP.')
+    return name
+
+
+# The three P34 groups: one generator, the scripts' parameters (coupled blocks: always, or where bit 8 of ix is set).
 P34_GROUPS: dict[str, dict[str, Any]] = {
     "holdout": dict(count=16, seed=3400, sizes=(2048, 4096, 6144), mults=(4, 8, 12, 16), always_coupled=False,
                     complex_bit=4, general_bit=2, power=lambda ix: 12 if ix & 1 else -12,
@@ -102,75 +103,73 @@ P34_GROUPS: dict[str, dict[str, Any]] = {
 }
 
 
-def p34_cases(group: str, root: Path) -> list[str]:
+def p34_case(group: str, ix: int, root: Path) -> str:
+    """Input ix of a P34 group."""
     g = P34_GROUPS[group]
-    names = []
-    for ix in range(g["count"]):
-        coupled = True if g["always_coupled"] else bool(ix & 8)
-        complex_ = bool(ix & g["complex_bit"])
-        general = bool(ix & g["general_bit"])
-        power = g["power"](ix)
-        n = g["sizes"][ix % 3]
-        mult = g["mults"][ix % 4]
-        sigma = g["sigma"](general)
-        delta = g["delta"](ix)
-        scale = 2. ** power
-        neg = (n - 2 * mult) // 2
-        pos = n - 2 * mult - neg
-        w = np.r_[np.tile([sigma + delta, sigma + 2 - delta], mult), sigma - np.linspace(.04, 2., neg),
-                  sigma + np.linspace(.05, 2.1, pos)]
-        seed = g["seed"] + ix
-        name = (f'{group}-{ix:02d}-{"coupled" if coupled else "blocks"}-{"complex" if complex_ else "real"}-'
-                f'{"ghep" if general else "hep"}')
-        if coupled:
-            if general:
-                a, b = congruence_pair(w, b_cond=g["b_cond"], bandwidth=2, block=4, complex_=complex_, seed=seed,
-                                       grouping='random')
-                cond = congruence_cond_bound(g["b_cond"])
-            else:
-                a = prescribed_hermitian(w, block=4, complex_=complex_, seed=seed, grouping='random')
-                b = None
-                cond = 1.
-        else:
-            bd = 2. ** ((np.arange(n) % 7) - 3) if general else np.ones(n)
-            for j in range(mult):
-                bd[2 * j + 1] = bd[2 * j]
-            a = sp.diags(w * bd, dtype=np.complex128 if complex_ else np.float64, format='lil')
-            for j in range(mult):
-                i = 2 * j
-                mass = bd[i]
-                a[i, i] = a[i + 1, i + 1] = (sigma + 1) * mass
-                z = (1j if complex_ else 1.) * (1 - delta) * mass
-                a[i, i + 1] = z
-                a[i + 1, i] = np.conj(z)
-            perm = np.random.default_rng(seed).permutation(n)
-            a = a.tocsr()[perm, :][:, perm]
-            b = sp.diags(bd[perm], format='csr') if general else None
-            w = w[perm]
-            cond = 64. if general else 1.
-        a = a * scale
+    coupled = True if g["always_coupled"] else bool(ix & 8)
+    complex_ = bool(ix & g["complex_bit"])
+    general = bool(ix & g["general_bit"])
+    power = g["power"](ix)
+    n = g["sizes"][ix % 3]
+    mult = g["mults"][ix % 4]
+    sigma = g["sigma"](general)
+    delta = g["delta"](ix)
+    scale = 2. ** power
+    neg = (n - 2 * mult) // 2
+    pos = n - 2 * mult - neg
+    w = np.r_[np.tile([sigma + delta, sigma + 2 - delta], mult), sigma - np.linspace(.04, 2., neg),
+              sigma + np.linspace(.05, 2.1, pos)]
+    seed = g["seed"] + ix
+    name = (f'{group}-{ix:02d}-{"coupled" if coupled else "blocks"}-{"complex" if complex_ else "real"}-'
+            f'{"ghep" if general else "hep"}')
+    if coupled:
         if general:
-            b = b * scale
+            a, b = congruence_pair(w, b_cond=g["b_cond"], bandwidth=2, block=4, complex_=complex_, seed=seed,
+                                   grouping='random')
+            cond = congruence_cond_bound(g["b_cond"])
         else:
-            w = w * scale
-            if g["scale_sigma"]:
-                sigma *= scale
-        write_case(name, a, b,
-                   meta={'family': 'synthetic', 'problem': 'GHEP' if general else 'HEP',
-                         'description': 'P34 independent residual-rescue stress input',
-                         'params': {'seed': seed, 'coupled': coupled, 'multiplicity': mult, 'delta': delta,
-                                    'scale_power': power}},
-                   targets=[target_at(w, sigma, mult + g["extra"], 'near multiplet plus separated additional eigenpairs',
-                                      cond_b=cond)],
-                   root=root, eigenvalues=w, ref_note=REF_NOTE)
-        names.append(name)
-    return names
+            a = prescribed_hermitian(w, block=4, complex_=complex_, seed=seed, grouping='random')
+            b = None
+            cond = 1.
+    else:
+        bd = 2. ** ((np.arange(n) % 7) - 3) if general else np.ones(n)
+        for j in range(mult):
+            bd[2 * j + 1] = bd[2 * j]
+        a = sp.diags(w * bd, dtype=np.complex128 if complex_ else np.float64, format='lil')
+        for j in range(mult):
+            i = 2 * j
+            mass = bd[i]
+            a[i, i] = a[i + 1, i + 1] = (sigma + 1) * mass
+            z = (1j if complex_ else 1.) * (1 - delta) * mass
+            a[i, i + 1] = z
+            a[i + 1, i] = np.conj(z)
+        perm = np.random.default_rng(seed).permutation(n)
+        a = a.tocsr()[perm, :][:, perm]
+        b = sp.diags(bd[perm], format='csr') if general else None
+        w = w[perm]
+        cond = 64. if general else 1.
+    a = a * scale
+    if general:
+        b = b * scale
+    else:
+        w = w * scale
+        if g["scale_sigma"]:
+            sigma *= scale
+    write_case(name, a, b,
+               meta={'family': 'synthetic', 'problem': 'GHEP' if general else 'HEP',
+                     'description': 'P34 independent residual-rescue stress input',
+                     'params': {'seed': seed, 'coupled': coupled, 'multiplicity': mult, 'delta': delta,
+                                'scale_power': power}},
+               targets=[target_at(w, sigma, mult + g["extra"], 'near multiplet plus separated additional eigenpairs',
+                                  cond_b=cond)],
+               root=root, eigenvalues=w, ref_note=REF_NOTE)
+    return name
 
 
 def prepare(root: Path) -> dict[str, list[str]]:
-    groups = {"original": original_cases(root)}
-    for group in P34_GROUPS:
-        groups[group] = p34_cases(group, root)
+    groups = {"original": [original_case(ix, root) for ix in range(len(ORIGINAL))]}
+    for group, g in P34_GROUPS.items():
+        groups[group] = [p34_case(group, ix, root) for ix in range(g["count"])]
     (root / INPUTS_FILE).write_text(json.dumps(groups, indent=2) + "\n")
     return groups
 
@@ -183,14 +182,18 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def verify(root: Path, record: Path = RECORD) -> tuple[int, list[str]]:
-    """Files compared with the record, and the differences (missing files, other hashes)."""
+def verify(root: Path, record: Path = RECORD, groups: set[str] | None = None,
+           skip_suffixes: tuple[str, ...] = ()) -> tuple[int, list[str]]:
+    """Files compared with the record, and the differences (missing files, other hashes). groups:
+    only these groups' files; skip_suffixes: not the files with these endings."""
     hashes = json.loads(record.read_text())["input_hashes"]
     checked, diffs = 0, []
     for recorded, entry in sorted(hashes.items()):
         group = next((g for g, prefix in RECORD_ROOTS.items() if recorded.startswith(prefix + "/")), None)
         if group is None:
             continue  # the record's other inputs (the regular cases of ~/os2026/data)
+        if (groups is not None and group not in groups) or recorded.endswith(skip_suffixes):
+            continue
         rel = recorded[len(RECORD_ROOTS[group]) + 1:]
         path = root / rel
         checked += 1
