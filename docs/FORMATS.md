@@ -540,7 +540,7 @@ hsolve 不在内部平移或缩放矩阵（S 是 MUMPS 的缩放，已写在文�
 **大小、内存与时间**：每端为因子条目 × 8 字节的 1.13–1.15 倍（条目按实数计；对角块存满方阵，另加索引）。写文件不
 复制因子，缓冲约 41 字节 × N 加因子大小的一小部分，规划内存时先从因子上限中扣除；`DIR` 在 tmpfs（如 `/dev/shm`）上时文件
 本身占内存，也一并扣除；双精度因子在预算内放不进内存时，求解以 `out_of_memory_budget` 拒绝。写文件并行进行，时间计入
-`time_certificate_s`。
+`time_certificate_s`；实测的开销见 `results/certificate_export.md`。
 
 **对 MUMPS 的要求**：读因子要用 `patches/mumps-5.8.2-factor-view.patch` 增加的入口和 5.8.2 的内部布局（版本、整数宽度、
 前沿头部、KEEP 值逐项核对）。`HS_MUMPS=env` 的构建没有这个入口，拒绝此选项；遇到未知的布局（二型前沿、ScaLAPACK 根、
