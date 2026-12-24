@@ -108,7 +108,8 @@ struct SolverConfig {
                                     ///< most this many eigenvalues per shift; 0 = auto (cost model)
   index_t max_restarts = 1000;
   std::uint64_t seed = 2026;
-  int threads = 0;                  ///< 0 = OMP_NUM_THREADS / all available
+  int threads = 0;                  ///< 0 = OMP_NUM_THREADS; without it all available cores, at
+                                    ///< most 8 for a small problem (n < 30000, complex n < 10000)
   /// Memory the solve plans with, GiB (DESIGN §3.6-3): factors in core if their estimate fits,
   /// else out of core, else OutOfMemoryBudget (nothing allocated); Krylov block widths and slice
   /// sizes fit into what is left. 0 (kMemoryBudgetAuto, the default) = auto: a share of the

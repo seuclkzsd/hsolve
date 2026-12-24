@@ -269,7 +269,9 @@ int hs::cli::run(int argc, char** argv, hs::Transport* peers) {
   auto* o_small = app.add_option("--smallest", smallest, "k algebraically smallest");
   auto* o_large = app.add_option("--largest", largest, "k algebraically largest");
   auto* o_tol = app.add_option("--tol", tol, "backward-error tolerance");
-  auto* o_threads = app.add_option("--threads", threads, "threads (0 = all available)");
+  auto* o_threads = app.add_option(
+      "--threads", threads,
+      "threads (0 = OMP_NUM_THREADS; if unset all available, at most 8 for small problems)");
   auto* o_budget = app.add_option("--memory-budget-gb", budget,
                                   "memory budget in GiB, or auto (default: a share of the smallest memory limit of "
                                   "the process - cgroup, HSOLVE_MEMORY_LIMIT_GB, rlimit, MemTotal)");

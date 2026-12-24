@@ -770,7 +770,10 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
    - ‖A‖₂/‖B‖₂ 估计（~30 步 Lanczos 的最大 |Ritz 值|：它是 ‖·‖₂ 的**下界**，从而 η 是真实后向误差的
      **上界**，验收偏保守）、scale = ‖A‖₂/‖B‖₂。
    - `threads > 0` 时把调用线程的 OpenMP 线程数设为 threads，`hs::solve` 返回或抛出时恢复原值
-     （`OmpThreadsScope`，P5：库调用不改变宿主进程的设置）。
+     （`OmpThreadsScope`，P5：库调用不改变宿主进程的设置）。`threads = 0` 时用当前的线程数；只有这个线程数是
+     “全部可用核”（没有设 `OMP_NUM_THREADS`，调用者也没有改过）且问题小（n < 30000，复数 n < 10000）时降到至多 8
+     （`team_size`，事件 `threads`；多进程运行不降）：8 线程在这些规模上的速度是安静的 16 线程的 0.98–1.20 倍，机器上有别的
+     进程占核时快得多（`results/slices_small_windows.md`）。显式的 `threads` 与 `OMP_NUM_THREADS` 一律照用。
    - **B 的正定性**（`problem = auto` 且给了 B；显式给定的类型不检验）：
      (a) **分析之前的廉价检验**（`test_b_definiteness`，O(nnz(B))，setup 阶段），依次：对角 B 看对角的符号；
          每行严格对角占优且对角为正 ⇒ HPD（Gershgorin）；任一对角元 ≤ 0（eᵢᴴBeᵢ ≤ 0）⇒ 非 HPD；B 的范数

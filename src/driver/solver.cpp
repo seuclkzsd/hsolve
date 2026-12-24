@@ -36,8 +36,9 @@ namespace {
 using driver::Ctx;
 using driver::event;
 
-/// hs::solve sets the calling thread's OpenMP thread count when cfg.threads > 0 (MUMPS and every
-/// parallel loop of the solve follow it). A library call must not leave its host process changed:
+/// hs::solve sets the calling thread's OpenMP thread count when cfg.threads > 0, or to fewer than
+/// all cores for a small problem when nothing sets it (driver::team_size); MUMPS and every
+/// parallel loop of the solve follow it. A library call must not leave its host process changed:
 /// the previous value is restored when the solve returns or throws.
 class OmpThreadsScope {
  public:
@@ -62,6 +63,19 @@ class OmpThreadsScope {
  private:
   int previous_ = 0;  ///< 0: nothing to restore
 };
+
+/// The OpenMP thread count of a solve of order n that OmpThreadsScope sets (0: none). A solve with
+/// helper processes keeps every core: hsolve-mpirun laid the processes out for that.
+int solve_threads(const SolverConfig& cfg, index_t n, bool complex_scalars, bool helpers) {
+#ifdef _OPENMP
+  if (cfg.threads > 0 || helpers) return cfg.threads;
+  return driver::team_size(cfg.threads, std::getenv("OMP_NUM_THREADS"), omp_get_max_threads(),
+                           omp_get_num_procs(), n, complex_scalars);
+#else
+  (void)n, (void)complex_scalars, (void)helpers;
+  return cfg.threads;
+#endif
+}
 
 // Every stored value finite (hs::load_matrix rejects non-finite values too; the scaled defect
 // below requires it), and at least one nonzero: the zero matrix has no eigenproblem to solve
@@ -529,13 +543,17 @@ Solution<T> solve(const CsrMatrix<T>& a_in, const non_deduced_t<CsrMatrix<T>>* b
 template <class T>
 Solution<T> driver::solve_with_helpers(const CsrMatrix<T>& a_in, const CsrMatrix<T>* b_in, const SolverConfig& cfg_in,
                                        Logger* log, HelpersOf<T>* helpers) {
-  const OmpThreadsScope omp_threads(cfg_in.threads);
+  const int threads = solve_threads(cfg_in, a_in.nrows, is_complex_v<T>, helpers != nullptr);
+  const OmpThreadsScope omp_threads(threads);
   driver::PhaseClock clock;  // starts in Phase::Setup
   SolveReport rep;
   SolverConfig cfg = cfg_in;  // memory_budget_gb: resolved after the diagnosis
   rep.precision.requested = cfg_in.factor_precision;
   Ctx c{cfg, log, rep, clock};
   c.helpers = helpers;
+  if (threads > 0 && cfg_in.threads == 0)
+    event(c, "threads",
+          {{"used", static_cast<std::int64_t>(threads)}, {"why", std::string("small problem")}});
   rep.parallel.processes = helpers ? helpers->size() + 1 : 1;
 
   // 1. Diagnosis: exact Hermitian inputs, norms, scale.

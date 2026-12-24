@@ -1231,6 +1231,26 @@ std::unique_ptr<SparseFactorization<T>> adaptive_analysis(Ctx& c, const FactorOp
 HS_FOR_EACH_SCALAR(HS_INSTANTIATE_DRIVER_STEPS)
 #undef HS_INSTANTIATE_DRIVER_STEPS
 
+// ------------------------------------------------------------------------------ threads
+
+// Calibration (results/slices_small_windows.md; 2x Xeon Silver 4314, one socket, medians of 5
+// alternating runs, nearest targets and windows): time at 15 threads over time at 8 threads
+//   real, n = 2e3..2.9e4: 0.98 .. 1.54 (18 targets); n = 3.8e4: 1.04 .. 1.10; 4.3e4: 1.00;
+//   6.1e4: 0.98;
+//   complex, n = 4e3: 1.06 .. 1.13; 7.6e3: 1.00 .. 1.03; 1.0e4: 1.00 .. 1.02; 1.1e4: 0.94.
+// On quiet cores 16 threads over 8: 0.98 .. 1.20 (n = 2e3..2.9e4, 13 targets). With 16 threads on
+// 16 cores of which another process takes one, 8 threads are up to 2.7x faster: every parallel
+// region waits for the thread that shares its core.
+int team_size(int configured, const char* omp_num_threads, int max_threads, int procs, index_t n,
+              bool complex_scalars) {
+  if (configured > 0) return configured;
+  if (omp_num_threads != nullptr && *omp_num_threads != '\0') return 0;
+  if (max_threads != procs || procs <= kSmallProblemThreads) return 0;
+  const index_t limit =
+      complex_scalars ? kSmallProblemOrder / kComplexOrderWeight : kSmallProblemOrder;
+  return n < limit ? kSmallProblemThreads : 0;
+}
+
 // ------------------------------------------------------------------------------ block Krylov
 
 index_t lanczos_basis_columns(index_t n, index_t d, index_t nev, index_t ncv, index_t p) {

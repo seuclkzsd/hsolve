@@ -387,7 +387,8 @@ def solve(
              result.report["subspace"]["note"] says why) or "off".
              config["structure_candidates"]: "off" (default) or "auto" (the optional
              structure-recognition path, docs/FORMATS.md section 2).
-    threads  OpenMP threads (0 = OMP_NUM_THREADS / all available).
+    threads  OpenMP threads (0 = OMP_NUM_THREADS; without it all available cores, at most 8
+             for a small problem: n < 30000, complex n < 10000).
     verbose  0 quiet, 1 progress events, 2 debug (written to the process's stderr).
     storage  'auto' (a matrix with one empty strict triangle is mirrored, as the CLI does),
              'full', 'upper' or 'lower' (only that triangle is stored).

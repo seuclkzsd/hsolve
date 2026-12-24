@@ -45,7 +45,7 @@ hsolve --A A.npz --B B.npz --config config.json --out out/         # 目标与�
 | 选项 | 默认 | 作用 |
 |---|---|---|
 | `--tol T` | 1e-10 | 验收阈值：每个特征对的后向误差 η ≤ T |
-| `--threads N` | 0 | OpenMP 线程数，0 = `OMP_NUM_THREADS` 或进程可用的全部核 |
+| `--threads N` | 0 | OpenMP 线程数，0 = `OMP_NUM_THREADS`；没有设置时用进程可用的全部核，小问题（n < 30000，复数 n < 10000）至多 8 个 |
 | `--memory-budget-gb G\|auto` | auto | 内存预算（GiB）。auto 取 cgroup、`HSOLVE_MEMORY_LIMIT_GB`、ulimit 与物理内存中最小上限的约 85%；放不下时改用外存分解，仍放不下则在分配前拒绝并报告估计值 |
 | `--precision double\|single\|auto` | double | 分解精度。single 的因子内存约为双精度的 0.5–0.7 倍、更慢，每次作用都受检查，未达标时自动以双精度重解；auto 只在双精度放不进内存时用单精度 |
 | `--certificate exact\|randomized\|auto\|off` | exact | nearest 目标（B 正定或 B = I）的完备性检验，见[算法原理](algorithms.md#完备性证书怎样知道没有漏) |

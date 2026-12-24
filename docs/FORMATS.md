@@ -176,7 +176,7 @@ data/refs/<name>/ref.json        {"kind","note","count","complete","window"}
 
 **CLI 覆盖参数**（`hsolve --A A.npz [--B B.npz] [--config config.json] --out DIR [...]`，覆盖配置文件
 中的对应键，合并后整体再校验）：`--sigma S`（nearest）、`--k K`、`--interval LO HI`、
-`--smallest K`、`--largest K`、`--tol`、`--threads`（0 = 全部）、`--memory-budget-gb GiB|auto`、
+`--smallest K`、`--largest K`、`--tol`、`--threads`（0 = `OMP_NUM_THREADS`，没有设置时全部核、小问题至多 8 个）、`--memory-budget-gb GiB|auto`、
 `--precision double|single|auto`、`--slice-size N`（→ `slice_size`）、`--block-size N`（→ `block_size`，
 0 = 自动，1 = 单向量；HEP/GHEP 的 Lanczos 与 GHIEP 的 Krylov-Schur 都用）、`--zero-filter-tol TOL`
 （→ `zero_filter_tol`，< 0 关闭）、`--certificate exact|randomized|auto|off`（P5，→ `certificate`）、

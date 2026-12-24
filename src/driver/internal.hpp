@@ -718,6 +718,25 @@ struct CostModel {
 
 CostModel make_cost_model(const FactorEstimate& est, index_t n, int threads, bool complex_scalars);
 
+// ------------------------------------------------------------------------------ threads
+
+/// Most threads of a small problem under the automatic thread count (team_size), and the order
+/// below which a problem is small; a complex row counts as kComplexOrderWeight real ones (a complex
+/// multiply-add is four real ones, and the operations of a 3-D factorization grow with n^2).
+/// Measurements: steps.cpp.
+constexpr int kSmallProblemThreads = 8;
+constexpr index_t kSmallProblemOrder = 30000;
+constexpr index_t kComplexOrderWeight = 3;
+
+/// OpenMP threads that a solve of order n sets for itself; 0 = the count in force stays. A
+/// configured count (cfg.threads > 0) is returned as it is. Automatic (configured = 0) means every
+/// core that the process may use, and only then a small problem takes kSmallProblemThreads at
+/// most: a count from OMP_NUM_THREADS (`omp_num_threads`: its value, nullptr if unset) or from
+/// omp_set_num_threads (max_threads = omp_get_max_threads() differs from procs =
+/// omp_get_num_procs()) is the user's and stays.
+int team_size(int configured, const char* omp_num_threads, int max_threads, int procs, index_t n,
+              bool complex_scalars);
+
 // ------------------------------------------------------------------------------ block Krylov
 
 /// Columns of n-vectors a shift-invert lanczos_krylov_schur run holds (driver use: no store_bv):
