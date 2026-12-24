@@ -405,8 +405,6 @@ TEST(DriverTargets, ThinZeroBandKeepsItsSides) {
     cn.target.k = 5;
     for (auto cfg : {end_cfg(hs::TargetMode::Smallest, 5), ci, cn}) {
       cfg.zero_filter_tol = zft;
-      // Nearest doubles its radius from the band's width: from nothing that takes too many counts.
-      if (zft == 0.0 && cfg.target.mode == hs::TargetMode::Nearest) continue;
       auto s = hs::solve(a, nullptr, cfg);
       expect_window_ok(s);
       expect_same_set(s.eigenvalues, want, 1e-10);

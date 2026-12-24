@@ -240,7 +240,8 @@ seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[
   个数加仍需的副本数）；`count_found` 是窗口内不同 B-正交向量数。窗口目标的端点上（离端点 δ =
   1e-9·max(scale, |端点|) 以内）的特征值按端点的计数归属：计数把它算进窗口时，它的值可能在 [lower, upper]
   外至多 δ，仍计入 `count_found` 并返回——前提是端点外 2δ 处的确认计数表明那里没有别的特征值；计数把它留在
-  窗口外时，值落在端点内侧的对既不计入也不返回（DESIGN §3.6-8b）。GHIEP：`performed = false`，
+  窗口外时，值落在端点内侧的对既不计入也不返回（DESIGN §3.6-8b）。转交窗口的 nearest 有时不在窗口端点上
+  分解：端点两侧已知的计数相等时，端点的计数由 ν 的单调性推得，`note` 逐个写明（DESIGN §3.6-9）。GHIEP：`performed = false`，
   note 说明不可用；关闭证书的 nearest：`performed = false`，note 为 "disabled by configuration"。
   `passed`：计数时 count_inertia == count_found；随机检验时检验通过（声称半径内没有未找到的特征值，κ 有
   证明）。`passed` 总是证明：筛查结果从不作为结论报告（DESIGN §3.6-8）。P5 新增（最后下结论的检验）：

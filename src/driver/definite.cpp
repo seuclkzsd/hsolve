@@ -28,8 +28,10 @@
 //     reruns find new ones, with its own shift on a multiple eigenvalue among the found pairs
 //     (single-vector Krylov sees further copies only where the multiplet dominates).
 // A nearest target whose selection or certificate window reaches the zero band is handed to the
-// windows as [sigma - r, sigma + r] minus the band, r grown from the plain run's Ritz hints until
-// the counts hold k eigenvalues outside the band (a single shift there converges null-space copies).
+// windows as [sigma - r, sigma + r] minus the band (a single shift there converges null-space
+// copies); with sigma in the band there is no plain run at all, and close to it a rough run for one
+// eigenvalue decides whether it is worth making. r is searched by inertia counts
+// (radius_search.hpp) from the Ritz values of the plain run or of short runs at the band's edges.
 // Counts that no source can make (CountFailure, P8; DESIGN §3.6-8): the nearest certificate returns
 // its converged pairs uncertified; a window target ends with the error while it counts its window
 // ends and cuts (nothing is solved yet), and from its first slice on loses only the slice whose
@@ -50,6 +52,7 @@
 #include "driver/helpers.hpp"
 #include "driver/internal.hpp"
 #include "driver/projection.hpp"
+#include "driver/radius_search.hpp"
 #include "eigen/block_lanczos.hpp"
 #include "eigen/separable_curl.hpp"
 #include "hsolve/eigen.hpp"
@@ -246,11 +249,12 @@ const char* which_name(Which w) {
 // with Krylov blocks of p vectors (KrylovSchurOptions::block_size; p = 1: single vector).
 // theta = 1/(lambda - sigma): LargestMagnitude = nearest sigma, SmallestAlgebraic = the eigenvalues
 // just below sigma, LargestAlgebraic = just above. lead > 0: the run may end once the lead best
-// ranked of the nev pairs have converged (KrylovSchurOptions::lead_nev).
+// ranked of the nev pairs have converged (KrylovSchurOptions::lead_nev). start: first block.
 template <class T>
-void lanczos_run(Ctx& c, SparseFactorization<T>& fac, const ShiftedPencil<T>& pencil, double sigma, Which which,
-                 index_t nev, index_t p, const DenseMatrix<T>* deflation, DefiniteRun<T>& out, index_t lead = 0,
-                 bool test_original_residual = false) {
+void lanczos_run(Ctx& c, SparseFactorization<T>& fac, const ShiftedPencil<T>& pencil, double sigma,
+                 Which which, index_t nev, index_t p, const DenseMatrix<T>* deflation,
+                 DefiniteRun<T>& out, index_t lead = 0, bool test_original_residual = false,
+                 const DenseMatrix<T>* start = nullptr) {
   const CsrMatrix<T>& a = pencil.a();
   const CsrMatrix<T>* b = pencil.b();
   DriverShiftInvert<T> op(c.cfg, fac, pencil, sigma);  // inexact factors: refined and checked
@@ -265,6 +269,7 @@ void lanczos_run(Ctx& c, SparseFactorization<T>& fac, const ShiftedPencil<T>& pe
   ko.deflation = deflation;
   ko.block_size = std::max<index_t>(p, 1);
   ko.lead_nev = lead < nev ? lead : 0;
+  ko.initial = start;
   HermitianEigResult<T> res;
   // Shift-invert residuals can be much stricter than the requested backward error of
   // (A, B). Test the actual Ritz vectors before spending further solves on that gap.
@@ -491,36 +496,56 @@ void add_pair_reports(SolveReport& rep, const std::vector<double>& lambda, const
 
 // =============================================================================== nearest k
 
-// First radius of the windowed nearest solve, from the distances of the hints (Ritz values of the
-// plain run, converged or not) outside the band: mid-way between the k-th nearest and the next
-// distinct one, so that the window ends - which may become one-sided shifts - keep half that gap
-// from the hinted eigenvalues (a radius just beyond the k-th left the shift 1e-6 relative from
-// it: far pairs at eta ~7e-11 on yee-pec-box-1e4, sigma = 1, k = 6); 1.25 times the k-th without
-// a further hint, twice the farthest if there are fewer than k.
-double radius_from_hints(std::vector<double> hints, double sigma, index_t k, double band) {
-  std::vector<double> d;
-  for (double h : hints)
-    if (std::isfinite(h) && std::abs(h) > band) d.push_back(std::abs(h - sigma));
-  std::sort(d.begin(), d.end());
-  const double floor_r = std::max(std::abs(sigma) + 2.0 * band, 4.0 * band);
-  if (static_cast<index_t>(d.size()) < k) return std::max(d.empty() ? 0.0 : 2.0 * d.back(), floor_r);
-  const double dk = d[static_cast<std::size_t>(k - 1)];
-  double r = 1.25 * dk;
-  for (std::size_t j = static_cast<std::size_t>(k); j < d.size(); ++j)
-    if (d[j] > dk * (1.0 + 1e-6)) {
-      r = 0.5 * (dk + d[j]);
-      break;
-    }
-  return std::max(r, floor_r);
+/// Short run at an edge of the zero band (WindowSolver::edge_run).
+template <class T>
+struct EdgeRun {
+  double s = 0.0, dir = 0.0;  ///< the edge; -1: eigenvalues below it, +1: above
+  std::vector<double> ritz;   ///< Ritz values of those eigenvalues
+  DenseMatrix<T> start;       ///< start block for the slice that ends at the edge
+};
+
+/// What a plain nearest run that met the zero band leaves to the windowed solve.
+struct BandHandOver {
+  bool taken = false;        ///< the windows solve the target; the plain run's pairs are discarded
+  std::vector<double> ritz;  ///< the Ritz values of its final bases
+  std::vector<double> computed;  ///< the eigenvalues of its pairs, the band's included
+};
+
+/// A nearest target with sigma within this many half-widths of the zero band looks for a null space
+/// first: a run for the one eigenvalue nearest sigma, to this relative residual, in one cycle or
+/// two. Rounding spreads the copies of a null space next to the shift, so k of them converge slowly
+/// (k = 10, sigma 2.4 half-widths away on bloch-cell-complex: 3416 applications, all of them
+/// discarded).
+constexpr double kNearBand = 100.0;
+constexpr double kNearBandTol = 1e-3;
+
+// Short shift-invert run whose Ritz values and vectors are only a help: at the shift the
+// factorization holds, nev pairs to the relative residual tol in at most max_restarts restarts.
+template <class T>
+HermitianEigResult<T> rough_run(Ctx& c, SparseFactorization<T>& fac, const ShiftedPencil<T>& pencil,
+                                double sigma, Which which, index_t nev, index_t p, double tol,
+                                index_t max_restarts) {
+  PhaseScope phase(c.clock, Phase::Iterate);
+  DriverShiftInvert<T> op(c.cfg, fac, pencil, sigma);
+  std::unique_ptr<CsrOperator<T>> b_op;
+  if (pencil.b()) b_op = std::make_unique<CsrOperator<T>>(*pencil.b());
+  KrylovSchurOptions<T> ko;
+  ko.nev = nev;
+  ko.ncv = c.cfg.ncv;
+  ko.tol = tol;
+  ko.max_restarts = std::min(max_restarts, c.cfg.max_restarts);
+  ko.seed = c.cfg.seed;
+  ko.block_size = p;
+  return lanczos_krylov_schur<T>(op, b_op.get(), which, ko);
 }
 
 // Nearest k with one shift at sigma. With a zero band (zero_filter_tol) that reaches the selection
 // or the certificate window, the band's cluster competes for the run's pairs (a null space of
-// dimension d supplies copy after copy) and inertia counts in the window include it: then
-// *band_radius receives a first radius for the windowed solve and the result is discarded.
+// dimension d supplies copy after copy) and inertia counts in the window include it: then the
+// target is handed over to the windows (over.taken) and the result is discarded.
 template <class T>
-Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac, double n2a, double n2b,
-                          double scale, double* band_radius) {
+Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac,
+                          double n2a, double n2b, double scale, BandHandOver& over) {
   const SolverConfig& cfg = c.cfg;
   SolveReport& rep = c.rep;
   const index_t n = pencil.order();
@@ -534,6 +559,13 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
   const index_t nev = std::min<index_t>(n, k);
   index_t p = 1;
   DefiniteRun<T> run;
+  const double zero_tol = cfg.zero_filter_tol >= 0 ? cfg.zero_filter_tol * scale : -1.0;
+  auto hand_over = [&]() {
+    over = BandHandOver{true, run.ritz_hints, run.all.lambda};
+    rep.restarts = run.restarts;
+    rep.op_applies = run.applies;
+    return Solution<T>{};
+  };
   bool structured = false;
   // The optional structure-recognition path (SolverConfig::structure_candidates, off by default):
   // with it off the solve below is exactly the general one.
@@ -618,9 +650,32 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     p = fit_block_size<T>(c, n, nev, 0, 4 * nev, p_rule,
                                         c.cfg.block_size > 0 ? p_rule : std::min(p_rule, reserved_block_size(c.cfg)));
     rep.block_size = p;
+    index_t probe_restarts = 0, probe_applies = 0;
+    if (zero_tol >= 0 && std::abs(t.sigma) <= kNearBand * zero_tol) {
+      const HermitianEigResult<T> probe =
+          rough_run(c, fac, pencil, sigma, Which::LargestMagnitude, 1, p, kNearBandTol, 1);
+      // Op has an eigenvalue within estimate[0] of theta[0]: is it in the band wherever it lies?
+      const double th = probe.theta.front(), err = probe.estimate.front();
+      auto in_band = [&](double x) { return x != 0.0 && std::abs(sigma + 1.0 / x) <= zero_tol; };
+      const bool null_space = std::abs(th) > err && in_band(th - err) && in_band(th + err);
+      event(c, "null_space_probe",
+            {{"sigma", sigma},
+             {"nearest", sigma + 1.0 / th},
+             {"in_band", null_space},
+             {"op_applies", static_cast<std::int64_t>(probe.op_applies)}});
+      probe_restarts = probe.restarts;
+      probe_applies = probe.op_applies;
+      if (null_space) {  // the nearest pair of all: the selection below would drop it and hand over
+        run.restarts = probe_restarts;
+        run.applies = probe_applies;
+        return hand_over();
+      }
+    }
     const FactorStats before_run = fac.stats();
     lanczos_run(c, fac, pencil, sigma, Which::LargestMagnitude, nev, p, static_cast<const DenseMatrix<T>*>(nullptr),
                 run, 0, true);
+    run.restarts += probe_restarts;
+    run.applies += probe_applies;
     if (fac.stats().solves > before_run.solves) {
       const auto calls = static_cast<double>(fac.stats().solves - before_run.solves);
       timings.solve_call_s = (fac.stats().solve_s - before_run.solve_s) / calls;
@@ -633,7 +688,6 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     rep.block_size = 0;
   }
 
-  const double zero_tol = cfg.zero_filter_tol >= 0 ? cfg.zero_filter_tol * scale : -1.0;
   Block<T> sel;
   std::vector<PairMetrics> metrics;
   bool working_shift_initialized = !structured;
@@ -673,14 +727,6 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     metrics = std::move(m2);
   };
   select_and_verify();
-  auto hand_over = [&]() {
-    std::vector<double> hints = run.ritz_hints;
-    hints.insert(hints.end(), run.all.lambda.begin(), run.all.lambda.end());
-    *band_radius = radius_from_hints(hints, t.sigma, k, zero_tol);
-    rep.restarts = run.restarts;
-    rep.op_applies = run.applies;
-    return Solution<T>{};
-  };
   if (zero_tol >= 0) {
     double r = 0.0;
     for (double l : sel.lambda) r = std::max(r, std::abs(l - t.sigma));
@@ -981,6 +1027,7 @@ struct CountPoint {
   bool detection_off = false;  ///< counted without null-pivot detection (dense cluster)
   bool near = false;           ///< K(s) was singular before s moved off an eigenvalue (or s hugs an
                                ///< unsplittable cluster): a valid count, but no place for a shift
+  bool inferred = false;       ///< not counted: known counts on both sides of s agree
 };
 
 /// Part of a target window with exact counts at both ends. want >= 0: the slice is a cluster of
@@ -1031,6 +1078,16 @@ constexpr int kMaxRerunRounds = 32;
 constexpr int kStallRounds = 2;
 /// Rerun shift of a multiple eigenvalue: this fraction of the gap to its nearest neighbour away.
 constexpr double kMultipletOffset = 0.01;
+/// The short run at an edge of the zero band (edge_run): pairs to this relative residual, in at
+/// most this many restarts. Its Ritz values only place the first radius (a residual of 5% leaves an
+/// error well below that in theta), and its vectors start the run of the slice. Where k takes
+/// several slices they help none of them: the run then finds only this many pairs, for the radius.
+constexpr index_t kEdgeRunPairs = 32;
+constexpr double kEdgeRunTol = 0.05;
+constexpr index_t kEdgeRunRestarts = 3;
+/// Random part of the start block made from an edge run's vectors: eigenvectors that run missed
+/// must not have to grow from rounding.
+constexpr double kStartNoise = 0.05;
 /// Multi-process solves: the smallest slice a window is cut into so that every helper gets one
 /// (the cost model's own minimum, steps.cpp kMinSlice).
 constexpr index_t kHelperMinSlice = 16;
@@ -1067,8 +1124,8 @@ class WindowSolver {
 
   Solution<T> solve();
   /// Nearest target with a zero band: the k nearest sigma outside the band, from windows
-  /// [sigma - r, sigma + r] minus the band; r0 (> 0) is the first radius tried.
-  void set_nearest_radius(double r0) { nearest_r0_ = r0; }
+  /// [sigma - r, sigma + r] minus the band. plain: what the plain run found, if there was one.
+  void set_nearest(const BandHandOver& plain) { plain_ = plain; }
   /// Helper process side (slice_on_helper, DESIGN §3.9): one slice the leader planned, solved on
   /// this object's factorization by run_slice; its pairs, report and warnings.
   SliceReply<T> run_remote(const SliceTask& t);
@@ -1077,6 +1134,8 @@ class WindowSolver {
   // ---- counts and cuts
   /// max_step bounds the first moves of a point where K is singular (count_below).
   CountPoint count(double s, double outward, double max_step = kInf);
+  /// count(), but without a factorization where known counts on both sides of s agree.
+  CountPoint count_or_infer(double s, double outward);
   void remember(const CountPoint& p);
   CountPoint minus_inf() const { return {-kInf, 0, false, false}; }
   CountPoint plus_inf() const { return {kInf, n_, false, false}; }
@@ -1088,6 +1147,9 @@ class WindowSolver {
                     Side side, double guess = std::numeric_limits<double>::quiet_NaN());
   CountPoint gap_point(const CountPoint& p, double dir, const CountPoint& limit);
   std::vector<Slice> plan(const Window& w);
+  /// The nearest target's window ends sigma -+ r around the zero band [neg, pos] (both counted).
+  std::pair<CountPoint, CountPoint> nearest_ends(const CountPoint& neg, const CountPoint& pos);
+  void edge_run(const CountPoint& edge, double dir, index_t beyond);
   Anchor anchor_of(const Slice& s) const;
   // ---- runs
   bool run_slice(const Slice& s, index_t id);
@@ -1137,7 +1199,8 @@ class WindowSolver {
   std::vector<SliceReport> reports_;  ///< per slice
   Pool<T> pool_;
   index_t restarts_ = 0, applies_ = 0;
-  double nearest_r0_ = -1.0;
+  BandHandOver plain_;                 ///< nearest target: see set_nearest()
+  std::vector<EdgeRun<T>> edge_runs_;  ///< nearest target: the runs at the band's edges
 };
 
 template <class T>
@@ -1160,6 +1223,25 @@ CountPoint WindowSolver<T>::count(double s, double outward, double max_step) {
   const CountPoint p{s, nu, off, near};
   remember(p);
   event(c_, "count", {{"s", s}, {"nu", static_cast<std::int64_t>(nu)}, {"near_eigenvalue", near}});
+  return p;
+}
+
+// nu does not decrease with s, so two known counts that agree fix it between them (0 and n beyond
+// the ends of the spectrum). A count is wrong only about eigenvalues within rounding of its point
+// (steps.cpp count_below), and the same holds for what follows from it. For a semidefinite A the
+// count below the band says that nothing is there: no second count further out is needed.
+template <class T>
+CountPoint WindowSolver<T>::count_or_infer(double s, double outward) {
+  index_t below = 0, above = n_;
+  for (const auto& p : known_) {
+    if (p.s == s) return p;
+    if (p.s < s) below = std::max(below, p.nu);
+    if (p.s > s) above = std::min(above, p.nu);
+  }
+  if (below != above) return count(s, outward);
+  const CountPoint p{s, below, false, false, true};
+  remember(p);
+  event(c_, "count_inferred", {{"s", s}, {"nu", static_cast<std::int64_t>(below)}});
   return p;
 }
 
@@ -1562,6 +1644,12 @@ bool WindowSolver<T>::run_slice(const Slice& s, index_t id) {
     return partial ? std::max<index_t>(0, s.want - inside) : count - inside - near_out;
   };
   sr.nev = std::min(n_, s.required());
+  const DenseMatrix<T>* start = nullptr;
+  index_t start_columns = 0;
+  for (const auto& e : edge_runs_) {
+    start_columns += e.start.cols();
+    if ((e.dir < 0 ? s.hi.s : s.lo.s) == e.s) start = &e.start;
+  }
   // Block width: the slice rule on the entries of this shift's factorization. As for nearest
   // targets, an automatic width beyond the reserved one is halved back to it without a warning.
   eigen_detail::ShiftInvertShape shape;
@@ -1572,10 +1660,11 @@ bool WindowSolver<T>::run_slice(const Slice& s, index_t id) {
   shape.complex_scalars = is_complex_v<T>;
   const index_t p_rule = slice_block_size_for(cfg, shape);
   const index_t p =
-      fit_block_size<T>(c_, n_, sr.nev, 0, 4 * sr.nev, p_rule,
+      fit_block_size<T>(c_, n_, sr.nev, 0, 4 * sr.nev + start_columns, p_rule,
                         cfg.block_size > 0 ? p_rule : std::min(p_rule, reserved_block_size(cfg)));
   if (id == 0) c_.rep.block_size = p;
-  lanczos_run(c_, fac_, pencil_, sigma, which, sr.nev, p, static_cast<const DenseMatrix<T>*>(nullptr), run);
+  lanczos_run(c_, fac_, pencil_, sigma, which, sr.nev, p,
+              static_cast<const DenseMatrix<T>*>(nullptr), run, 0, false, start);
   select();
   // Certificate of the slice: deflated reruns while pairs are missing and the reruns find new
   // ones. A multiple eigenvalue among the found pairs gets its own shift (multiplet_shift).
@@ -1970,6 +2059,164 @@ SliceReply<T> WindowSolver<T>::run_remote(const SliceTask& t) {
   return r;
 }
 
+// ---- nearest target beside the zero band
+
+/// Eigenvalues in [lo, hi] outside the band [neg, pos].
+index_t outside_band(const CountPoint& lo, const CountPoint& hi, const CountPoint& neg,
+                     const CountPoint& pos) {
+  const CountPoint& bl = lo.s > neg.s ? lo : neg;
+  const CountPoint& bh = hi.s < pos.s ? hi : pos;
+  return hi.nu - lo.nu - (bh.s > bl.s ? bh.nu - bl.nu : 0);
+}
+
+// Start block of q columns from the first nev vectors of a rough run: sums of them, each with a
+// random part of kStartNoise times its norm.
+template <class T>
+DenseMatrix<T> start_block(const DenseMatrix<T>& vectors, index_t nev, index_t q,
+                           std::uint64_t seed) {
+  const index_t n = vectors.rows();
+  DenseMatrix<T> start(n, q), random(n, q);  // allocated here: nothing may throw in the loop
+#pragma omp parallel for schedule(static)
+  for (index_t j = 0; j < q; ++j) {
+    T* x = start.col(j);
+    std::fill(x, x + n, T(0));
+    for (index_t i = j; i < nev; i += q)
+      for (index_t r = 0; r < n; ++r) x[r] += vectors(r, i);
+    // From the far end of the streams: a run replaces dependent columns by the vectors of the
+    // streams 0, 1, ..., and one that is already in its basis would leave nothing.
+    T* y = random.col(j);
+    linalg::fill_random(y, n, seed, ~static_cast<std::uint64_t>(j));
+    const double weight = kStartNoise * linalg::norm2(n, x) / linalg::norm2(n, y);
+    for (index_t r = 0; r < n; ++r) x[r] += weight * y[r];
+  }
+  return start;
+}
+
+// Ritz values and vectors of the eigenvalues beyond an edge of the band (dir = -1: below it, +1:
+// above), from a short run on the factorization the edge's count left. In exact arithmetic the j-th
+// nearest Ritz value beyond the edge is no nearer than the j-th nearest eigenvalue. The null space
+// lies on the other side of theta = 0: it costs the run basis vectors - rounding brings in copy
+// after copy - but cannot pass for an eigenvalue beyond the edge. The shift is too close to it for
+// accurate pairs, so the run ends early and the slice's own run, whose shift is at its far end,
+// starts from these vectors.
+template <class T>
+void WindowSolver<T>::edge_run(const CountPoint& edge, double dir, index_t beyond) {
+  const index_t k = c_.cfg.target.k;
+  const index_t nev = std::min(k <= c_target_ ? k : std::min(kEdgeRunPairs, c_target_), beyond);
+  if (nev < 1 || c_.held.shift != edge.s || inexact_factor(fac_.options())) return;
+  const index_t p = fit_block_size<T>(c_, n_, nev, 0, 2 * nev, block_size_for(c_.cfg, nev));
+  HermitianEigResult<T> res;
+  EdgeRun<T> run;
+  run.s = edge.s;
+  run.dir = dir;
+  std::string why;
+  try {
+    res = rough_run(c_, fac_, pencil_, edge.s,
+                    dir < 0 ? Which::SmallestAlgebraic : Which::LargestAlgebraic, nev, p,
+                    kEdgeRunTol, kEdgeRunRestarts);
+    PhaseScope phase(c_.clock, Phase::Iterate);
+    run.start = start_block(res.vectors, nev, std::min(p, nev), c_.cfg.seed);
+  } catch (const Error& e) {
+    why = e.what();
+  } catch (const std::bad_alloc&) {
+    why = "allocation failure (std::bad_alloc)";
+  }
+  if (!why.empty()) {  // only a help: the search does without
+    event(c_, "edge_run",
+          {{"edge", edge.s}, {"nev", static_cast<std::int64_t>(nev)}, {"failed", why}});
+    return;
+  }
+  restarts_ += res.restarts;
+  applies_ += res.op_applies;
+  for (double th : res.ritz_all)
+    if (dir * th > 0) run.ritz.push_back(edge.s + 1.0 / th);
+  std::sort(run.ritz.begin(), run.ritz.end(),
+            [&](double x, double y) { return dir * x < dir * y; });
+  // With fewer pairs than k asked for, the Ritz values behind them are far too large to stand for
+  // the k-th: the power law of first_radius does better.
+  const index_t keep = nev < k ? nev : beyond;
+  if (static_cast<index_t>(run.ritz.size()) > keep) run.ritz.resize(static_cast<std::size_t>(keep));
+  event(c_, "edge_run",
+        {{"edge", edge.s},
+         {"nev", static_cast<std::int64_t>(nev)},
+         {"nconv", static_cast<std::int64_t>(res.nconv)},
+         {"ritz", static_cast<std::int64_t>(run.ritz.size())},
+         {"block_size", static_cast<std::int64_t>(p)},
+         {"restarts", static_cast<std::int64_t>(res.restarts)},
+         {"op_applies", static_cast<std::int64_t>(res.op_applies)}});
+  edge_runs_.push_back(std::move(run));
+}
+
+// The search of radius_search.hpp on this problem's counts. Hints come from the plain run or from
+// the edges' runs, whichever puts its k-th nearer; never from both, which would list an eigenvalue
+// twice. More hints on a side of the band than the counts leave eigenvalues there are copies of the
+// null space.
+template <class T>
+std::pair<CountPoint, CountPoint> WindowSolver<T>::nearest_ends(const CountPoint& neg,
+                                                                const CountPoint& pos) {
+  const double sigma = c_.cfg.target.sigma;
+  RadiusProblem p;
+  p.k = c_.cfg.target.k;
+  p.total = neg.nu + (n_ - pos.nu);
+  // The disk reaches past the band on both sides of zero (also where the band is only {0}).
+  p.least = std::max({std::abs(sigma) + 2.0 * band_, 4.0 * band_, 1e-12 * scale_, 4.0 * neg.s,
+                      -4.0 * neg.s, 4.0 * pos.s, -4.0 * pos.s});
+  p.reach = std::abs(sigma) + scale_;  // scale_ is an estimate: may be too small or too large
+  const double sides = neg.nu > 0 && pos.nu < n_ ? 2.0 : 1.0;  // factorizations per radius
+  p.slack = std::max(1.0, sides * cost_.t_factor /
+                              std::max(cost_.marginal_pair(std::min(p.k, c_target_)), 1e-300));
+  const auto want = static_cast<std::size_t>(std::min(p.k, p.total));
+  auto distances = [&](const std::vector<double>& ritz) {
+    std::vector<double> below, above;
+    for (double l : ritz)
+      if (std::isfinite(l) && (l <= neg.s || l >= pos.s))
+        (l <= neg.s ? below : above).push_back(std::abs(l - sigma));
+    std::sort(below.begin(), below.end());
+    std::sort(above.begin(), above.end());
+    below.resize(std::min(below.size(), static_cast<std::size_t>(neg.nu)));
+    above.resize(std::min(above.size(), static_cast<std::size_t>(n_ - pos.nu)));
+    below.insert(below.end(), above.begin(), above.end());
+    std::sort(below.begin(), below.end());
+    return below;
+  };
+  std::vector<double> edge_ritz;
+  for (const auto& e : edge_runs_) edge_ritz.insert(edge_ritz.end(), e.ritz.begin(), e.ritz.end());
+  p.hints = distances(edge_ritz);
+  std::vector<double> plain = distances(plain_.ritz);
+  auto kth = [&](const std::vector<double>& d) {
+    return want > 0 && d.size() >= want ? d[want - 1] : kInf;
+  };
+  if (kth(plain) < kth(p.hints) || (!(kth(p.hints) < kInf) && plain.size() > p.hints.size()))
+    p.hints = std::move(plain);
+  struct Ends {
+    double r;
+    CountPoint lo, hi;
+  };
+  std::vector<Ends> tried;
+  auto ends = [&](double r) -> const Ends& {
+    for (const Ends& e : tried)
+      if (e.r == r) return e;
+    // The upper end last: its factorization is the one held afterwards and can serve as a shift.
+    const CountPoint lo = count_or_infer(sigma - r, -1.0);
+    tried.push_back({r, lo, count_or_infer(sigma + r, +1.0)});
+    return tried.back();
+  };
+  const RadiusChoice c = search_radius(p, [&](double r) {
+    const Ends& e = ends(r);
+    return outside_band(e.lo, e.hi, neg, pos);
+  });
+  event(c_, "radius_search",
+        {{"r", c.r},
+         {"inside", static_cast<std::int64_t>(c.inside)},
+         {"outside_band", static_cast<std::int64_t>(p.total)},
+         {"hints", static_cast<std::int64_t>(p.hints.size())},
+         {"first", first_radius(p)},
+         {"radii", static_cast<std::int64_t>(c.radii)},
+         {"slack", p.slack}});
+  const Ends& e = ends(c.r);
+  return {e.lo, e.hi};
+}
+
 template <class T>
 Solution<T> WindowSolver<T>::solve() {
   const SolverConfig& cfg = c_.cfg;
@@ -1994,11 +2241,15 @@ Solution<T> WindowSolver<T>::solve() {
   std::vector<Window> windows;
   const index_t k = t.k;
   bool short_warned = false;  // "fewer eigenvalues than k" already explained
-  auto band_edges = [&]() {
+  std::string inferred_note;  // nearest: window ends without a factorization of their own
+  // at_edge(p, dir): called right after each edge is counted; the eigenvalues in direction dir of p
+  // lie outside the band.
+  auto band_edges = [&](const std::function<void(const CountPoint&, double)>& at_edge = nullptr) {
     // Where K is singular an edge moves into the band, by a tenth of its half-width at most: a band
     // thinner than the usual step (few huge eigenvalues raise the scale) must not turn inside out.
     const double max_step = band_ > 0 ? band_ : kInf;
     CountPoint pos = count(band_, -1.0, max_step);
+    if (at_edge && pos.s >= 0) at_edge(pos, +1.0);
     CountPoint neg = count(-band_, +1.0, max_step);
     if (neg.s > pos.s) {
       // The band is {0}, or K stays singular across it: the two points now enclose what no count
@@ -2006,6 +2257,9 @@ Solution<T> WindowSolver<T>::solve() {
       std::swap(neg, pos);
       warn(c_, "A - sigma B is singular across the zero band |lambda| <= " + fmt(band_) +
                    ": the band is widened to (" + fmt(neg.s) + ", " + fmt(pos.s) + ")");
+      if (at_edge) at_edge(pos, +1.0);
+    } else if (at_edge) {
+      at_edge(neg, -1.0);
     }
     band_lo_ = neg.s;
     band_hi_ = pos.s;
@@ -2027,32 +2281,27 @@ Solution<T> WindowSolver<T>::solve() {
     rep.certificate.upper = hi.s;
   } else if (mode == TargetMode::Nearest) {
     // The k nearest sigma outside the band lie in [sigma - r, sigma + r] once that disk holds k
-    // eigenvalues outside the band: grow r from the hint until it does (two counts per radius).
-    if (!(band_ >= 0) || !(nearest_r0_ > 0)) HS_THROW(Internal, "windowed nearest needs a zero band and a radius");
-    const auto [neg, pos] = band_edges();
-    auto outside = [&](const CountPoint& lo, const CountPoint& hi) {
-      index_t tot = hi.nu - lo.nu;
-      const CountPoint& bl = lo.s > neg.s ? lo : neg;
-      const CountPoint& bh = hi.s < pos.s ? hi : pos;
-      if (bh.s > bl.s) tot -= bh.nu - bl.nu;
-      return tot;
-    };
-    double r = nearest_r0_;
-    CountPoint lo{}, hi{};
-    index_t tot = 0;
-    for (int it = 0; it < 40; ++it) {
-      lo = count(t.sigma - r, -1.0);
-      hi = count(t.sigma + r, +1.0);
-      tot = outside(lo, hi);
-      if (tot >= k || (lo.nu == 0 && hi.nu == n_)) break;
-      r *= 2.0;
-    }
+    // eigenvalues outside the band. The factorizations at its edges serve a short run each, unless
+    // the plain run found k pairs.
+    if (!(band_ >= 0)) HS_THROW(Internal, "windowed nearest needs a zero band");
+    const auto [neg, pos] = band_edges([&](const CountPoint& p, double dir) {
+      const auto outside =
+          std::count_if(plain_.computed.begin(), plain_.computed.end(),
+                        [&](double l) { return std::isfinite(l) && std::abs(l) >= std::abs(p.s); });
+      if (outside < k) edge_run(p, dir, dir < 0 ? p.nu : n_ - p.nu);
+    });
+    const auto [lo, hi] = nearest_ends(neg, pos);
+    const index_t tot = outside_band(lo, hi, neg, pos);
     if (lo.s < neg.s) windows.push_back({lo, hi.s < neg.s ? hi : neg});
     if (hi.s > pos.s) windows.push_back({lo.s > pos.s ? lo : pos, hi});
     if (windows.empty()) HS_THROW(Internal, "windowed nearest: the disk lies inside the zero band");
     rep.zero_modes_filtered = tot >= 0 ? (hi.nu - lo.nu) - tot : 0;
     rep.certificate.lower = lo.s;
     rep.certificate.upper = hi.s;
+    for (const CountPoint* p : {&lo, &hi})
+      if (p->inferred)
+        inferred_note += "; nu(" + fmt(p->s) + ") = " + std::to_string(p->nu) +
+                         " follows from equal counts around it";
     if (tot < k) {
       warn(c_, "only " + std::to_string(tot) + " eigenvalues lie outside the zero band (k = " + std::to_string(k) +
                    ")");
@@ -2155,8 +2404,9 @@ Solution<T> WindowSolver<T>::solve() {
   }
   cert.count_inertia = required;
   if (band_ >= 0)
-    cert.note = "zero band (" + fmt(band_lo_) + ", " + fmt(band_hi_) + ") excluded: " +
-                std::to_string(rep.zero_modes_filtered) + " eigenvalue(s) by inertia";
+    cert.note = "zero band (" + fmt(band_lo_) + ", " + fmt(band_hi_) +
+                ") excluded: " + std::to_string(rep.zero_modes_filtered) +
+                " eigenvalue(s) by inertia" + inferred_note;
   for (const auto& w : windows)
     if (w.want >= 0) {
       const std::string cl = "cluster [" + fmt(w.lo.s) + ", " + fmt(w.hi.s) + "] of " + std::to_string(w.count()) +
@@ -2439,9 +2689,13 @@ Solution<T> solve_definite(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactori
     return std::move(sol);
   };
   if (c.cfg.target.mode == TargetMode::Nearest) {
-    double r0 = -1.0;
-    Solution<T> sol = solve_nearest(c, pencil, fac, n2a, n2b, scale, &r0);
-    if (!(r0 > 0)) return finish(std::move(sol));
+    // With sigma in the zero band every plain run would be handed over: none is made.
+    BandHandOver over;
+    over.taken =
+        c.cfg.zero_filter_tol >= 0 && std::abs(c.cfg.target.sigma) <= c.cfg.zero_filter_tol * scale;
+    Solution<T> sol;
+    if (!over.taken) sol = solve_nearest(c, pencil, fac, n2a, n2b, scale, over);
+    if (!over.taken) return finish(std::move(sol));
     // The zero band interferes: k nearest outside it from windows [sigma - r, sigma + r] minus the
     // band (slices with shifts kept away from the band), r from inertia counts.
     warn(c, "zero band |lambda| <= " + fmt(c.cfg.zero_filter_tol * scale) +
@@ -2455,7 +2709,7 @@ Solution<T> solve_definite(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactori
     c.rep.certificate.solves = solves;
     c.rep.zero_modes_filtered = 0;
     WindowSolver<T> ws(c, pencil, fac, n2a, n2b, scale, spectrum);
-    ws.set_nearest_radius(r0);
+    ws.set_nearest(over);
     sol = ws.solve();
     c.rep.restarts += restarts;
     c.rep.op_applies += applies;
