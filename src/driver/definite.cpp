@@ -1074,9 +1074,9 @@ class WindowSolver {
   SliceReply<T> run_remote(const SliceTask& t);
 
  private:
-
   // ---- counts and cuts
-  CountPoint count(double s, double outward);
+  /// max_step bounds the first moves of a point where K is singular (count_below).
+  CountPoint count(double s, double outward, double max_step = kInf);
   void remember(const CountPoint& p);
   CountPoint minus_inf() const { return {-kInf, 0, false, false}; }
   CountPoint plus_inf() const { return {kInf, n_, false, false}; }
@@ -1151,10 +1151,10 @@ void WindowSolver<T>::remember(const CountPoint& p) {
 }
 
 template <class T>
-CountPoint WindowSolver<T>::count(double s, double outward) {
+CountPoint WindowSolver<T>::count(double s, double outward, double max_step) {
   for (const auto& p : known_)
     if (p.s == s) return p;
-  const double step = 1e-10 * std::max(scale_, std::abs(s));
+  const double step = std::min(1e-10 * std::max(scale_, std::abs(s)), max_step);
   bool off = false, near = false;
   const index_t nu = count_below(c_, counts_, s, outward, step, &off, false, &near);
   const CountPoint p{s, nu, off, near};
@@ -1995,8 +1995,18 @@ Solution<T> WindowSolver<T>::solve() {
   const index_t k = t.k;
   bool short_warned = false;  // "fewer eigenvalues than k" already explained
   auto band_edges = [&]() {
-    const CountPoint neg = count(-band_, +1.0);  // moved into the band if singular
-    const CountPoint pos = count(band_, -1.0);
+    // Where K is singular an edge moves into the band, by a tenth of its half-width at most: a band
+    // thinner than the usual step (few huge eigenvalues raise the scale) must not turn inside out.
+    const double max_step = band_ > 0 ? band_ : kInf;
+    CountPoint pos = count(band_, -1.0, max_step);
+    CountPoint neg = count(-band_, +1.0, max_step);
+    if (neg.s > pos.s) {
+      // The band is {0}, or K stays singular across it: the two points now enclose what no count
+      // can tell from zero.
+      std::swap(neg, pos);
+      warn(c_, "A - sigma B is singular across the zero band |lambda| <= " + fmt(band_) +
+                   ": the band is widened to (" + fmt(neg.s) + ", " + fmt(pos.s) + ")");
+    }
     band_lo_ = neg.s;
     band_hi_ = pos.s;
     rep.zero_modes_filtered = pos.nu - neg.nu;

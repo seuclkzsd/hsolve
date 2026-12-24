@@ -386,6 +386,39 @@ TEST(DriverTargets, SmallestSkipsTheZeroBand) {
   EXPECT_EQ(s.report.zero_modes_filtered, 60);
 }
 
+TEST(DriverTargets, ThinZeroBandKeepsItsSides) {
+  // K(+-band) of a band much thinner than 1e-11 * scale is singular next to a null space, and the
+  // counts leave it by a step of that size: both edges crossed zero, the windows overlapped and
+  // held the null space twice. Smallest k then returned copies of zero with a passed certificate;
+  // the interval and the nearest target failed theirs. A band {0} is widened to what counts
+  // resolve.
+  std::vector<double> lam;
+  for (int i = 1; i <= 300; ++i) {
+    if (i % 3 == 1 && i <= 240) lam.push_back(0.0);  // 80 zeros, one in a block with 3 others
+    lam.push_back(0.3 + 0.01 * i);
+  }
+  auto a = hs::test::prescribed_spectrum<double>(lam, 4, 57);
+  const std::vector<double> want = {0.31, 0.32, 0.33, 0.34, 0.35};
+  for (double zft : {1e-9, 1e-11, 1e-12, 1e-13, 1e-14, 0.0}) {
+    auto ci = interval_cfg(-1.0, 0.355);
+    auto cn = base_cfg();
+    cn.target.k = 5;
+    for (auto cfg : {end_cfg(hs::TargetMode::Smallest, 5), ci, cn}) {
+      cfg.zero_filter_tol = zft;
+      // Nearest doubles its radius from the band's width: from nothing that takes too many counts.
+      if (zft == 0.0 && cfg.target.mode == hs::TargetMode::Nearest) continue;
+      auto s = hs::solve(a, nullptr, cfg);
+      expect_window_ok(s);
+      expect_same_set(s.eigenvalues, want, 1e-10);
+      EXPECT_EQ(s.report.zero_modes_filtered, 80) << zft;
+      bool widened = false;
+      for (const auto& w : s.report.warnings)
+        widened = widened || w.find("band is widened to") != std::string::npos;
+      EXPECT_EQ(widened, zft == 0.0) << zft;
+    }
+  }
+}
+
 TEST(DriverTargets, SmallestAcrossTheZeroBandFromBothSides) {
   // 3 negative eigenvalues, 50 zeros, positives: the 6 smallest outside the band are the 3
   // negatives and the 3 smallest positives. Largest with the band: mirror image.
