@@ -727,6 +727,26 @@ CostModel make_cost_model(const FactorEstimate& est, index_t n, int threads, boo
 /// then runs one single-vector cycle over it). ncv: SolverConfig::ncv (0 = auto).
 index_t lanczos_basis_columns(index_t n, index_t d, index_t nev, index_t ncv, index_t p);
 
+/// Scalars of T that a Rayleigh-Ritz step holds beside the basis, for a projected matrix of order
+/// m: the matrix, its eigenvectors and the workspace of divide and conquer (lapack::heevd), 4 m^2.
+/// Small beside the basis except on small operators with many wanted pairs.
+inline double projected_scalars(index_t m) {
+  return 4.0 * static_cast<double>(m) * static_cast<double>(m);
+}
+
+/// Bytes of the working set of one spectrum slice of c pairs (order n): 7 n-vectors per pair (the
+/// Lanczos basis ~2c, X, AX, BX and a product temporary 4c, the selected block c) and the projected
+/// problems of a basis of 2c columns. A run whose block layout needs more columns than that
+/// (few pairs, a wide block) is narrowed by fit_block_size.
+template <class T>
+double slice_work_bytes(index_t n, index_t c) {
+  return (7.0 * static_cast<double>(n) * static_cast<double>(c) + projected_scalars(2 * c)) *
+         sizeof(T);
+}
+/// Most pairs whose slice_work_bytes fit `bytes` (0 for none).
+template <class T>
+index_t slice_pairs_fitting(index_t n, double bytes);
+
 /// Block width of the P4 auto rule, used for runs of at least kAutoBlockMinNev wanted pairs; also
 /// the cap of a deflated rerun's width (rerun_block_size).
 constexpr index_t kMaxAutoBlockSize = 4;
@@ -734,10 +754,14 @@ constexpr index_t kAutoBlockMinNev = 8;
 
 /// Block width of the P4 auto rule for nev wanted pairs: cfg.block_size if > 0, else
 /// kMaxAutoBlockSize for nev >= kAutoBlockMinNev and 1 below (measurements in steps.cpp). Used
-/// where no factorization of the run's shift exists or the blocktune rule was not calibrated:
-/// spectrum slices (per-slice nev) and the ordering choice's work plan (plan_work, before the
-/// analysis). Deterministic (no timing enters).
+/// where no factorization of the run's shift exists: the ordering choice's work plan (plan_work,
+/// before the analysis). Deterministic (no timing enters).
 index_t block_size_for(const SolverConfig& cfg, index_t nev);
+
+/// Block width of the run of a spectrum slice (shape.nev = the slice's pairs) at a factorized
+/// shift: cfg.block_size if > 0, else eigen_detail::slice_block_size(shape), the P4 rule with 8 for
+/// slices of 24 pairs or more where the step model says that it pays. Deterministic as below.
+index_t slice_block_size_for(const SolverConfig& cfg, const eigen_detail::ShiftInvertShape& shape);
 
 /// Block width of a nearest-target shift-invert Lanczos run (solve_nearest) once its shift is
 /// factorized: cfg.block_size if > 0, else eigen_detail::recommended_block_size(shape), one of
@@ -749,8 +773,9 @@ index_t block_size_for(const SolverConfig& cfg, const eigen_detail::ShiftInvertS
 
 /// Block width whose Lanczos basis the memory plan reserves before the analysis (solver.cpp step
 /// 3): the P4 width, min(cfg.block_size or kMaxAutoBlockSize when 0, kMaxAutoBlockSize), for every
-/// target. The factorization has priority: a wider width - an explicit one, or the blocktune
-/// rule's 8 for a nearest target (block_size_for(cfg, shape)) - is not reserved; after the
+/// target. The factorization has priority: a wider width - an explicit one, or an automatic 8 for
+/// a nearest target (block_size_for(cfg, shape)) or a slice (slice_block_size_for) - is not
+/// reserved; after the
 /// factorization fit_block_size takes it only where the factors leave room for its basis, and
 /// otherwise halves it (an auto width down to the reserved one without a warning). Reserving the
 /// p = 8 basis instead shrank the factorization cap by its extra columns (27 n-vectors at k =
@@ -773,10 +798,10 @@ template <class T>
 KrylovReservation krylov_reservation(const SolverConfig& cfg, ProblemType type, index_t n);
 
 /// p, halved while the basis of a run of width p (lanczos_basis_columns, plus `extra_columns`
-/// n-vectors the caller keeps, e.g. the candidate block X, AX, BX) would not fit the memory left
-/// in the budget. A reduction below `warn_below` (0: p, i.e. any reduction) warns; one that stops
-/// at or above it only logs the event block_size_fit (an auto width beyond the reserved one,
-/// reserved_block_size).
+/// n-vectors the caller keeps, e.g. the candidate block X, AX, BX) and its projected problem
+/// (projected_scalars) would not fit the memory left in the budget. A reduction below `warn_below`
+/// (0: p, i.e. any reduction) warns; one that stops at or above it only logs the event
+/// block_size_fit (an auto width beyond the reserved one, reserved_block_size).
 template <class T>
 index_t fit_block_size(Ctx& c, index_t n, index_t nev, index_t d, index_t extra_columns, index_t p,
                        index_t warn_below = 0);

@@ -41,8 +41,9 @@
 //      factorization cap and sent factors out of core that fit beside the P4 basis);
 //      fit_block_size takes 8 after the factorization only where the factors leave room for its
 //      basis, and otherwise halves it to 4 without a warning;
-//   3. the rule is calibrated on nearest-target runs (k wanted pairs next to sigma); spectrum
-//      slicing (per-slice nev, definite.cpp) keeps the P4 rule until measured.
+//   3. the rule is calibrated on nearest-target runs (k wanted pairs next to sigma). Spectrum
+//      slices (per-slice nev, definite.cpp) take slice_block_size: the P4 rule, and 8 for slices
+//      of kSliceWideMinNev pairs or more where this step model says that it pays.
 // BLAS hook (src/blas, route all, the default since P5c): its narrow kernels speed up the p <= 4
 // solves the step model timed without it, so the model overrates the step from 4 to 8; that step
 // needs the wider margin kRuleWideMargin (measurements in block_rule.cpp).
@@ -112,5 +113,20 @@ index_t recommended_block_size(index_t n, index_t nev, const WidthTable& step_co
 
 /// recommended_block_size(shape.n, shape.nev, modelled_step_seconds(shape)).
 index_t recommended_block_size(const ShiftInvertShape& shape);
+
+/// Slices of at least this many wanted pairs may run at width 8 (slice_block_size).
+inline constexpr index_t kSliceWideMinNev = 24;
+
+/// Block steps of a slice run of width 8 relative to one of width 4 (automatic ncv), nev >=
+/// kSliceWideMinNev: measured 0.72 at 37 pairs, 0.68 at 100, 0.59 at 172 (block_rule.cpp,
+/// "Slices"). Non-increasing in nev, constant outside the measured range.
+double wide_slice_steps(index_t nev);
+
+/// Block width of the run of a spectrum slice that expects shape.nev pairs, from the entries of the
+/// factorization at the slice's shift: the P4 rule (kRuleFloorWidth from kRuleFloorMinNev wanted
+/// pairs on, else 1), and 8 for nev >= kSliceWideMinNev where the modelled step costs make a run
+/// of width 8 cheaper than one of width 4 by kRuleMargin and its layout fits. InvalidInput as
+/// modelled_step_seconds.
+index_t slice_block_size(const ShiftInvertShape& shape);
 
 }  // namespace hs::eigen_detail

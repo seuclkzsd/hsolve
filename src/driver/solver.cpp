@@ -318,11 +318,11 @@ Solution<T> solve_with_factors(Ctx& c, const ShiftedPencil<T>& pencil, const Dia
   //    Krylov-Schur peak plus the bases held for the union refinement (indefinite); both while the
   //    type is still open.
   // Definite path: the block Lanczos basis of the P4 width (reserved_block_size; DESIGN §3.6-3;
-  // block layout of eigen.hpp). A wider width - an explicit block_size, or the blocktune rule's
-  // 8 for a nearest target, picked after the factorization - is not reserved: the factorization
-  // has priority, and fit_block_size() takes the wider width only where the factors leave room
-  // for its basis. Under an address-space budget (RLIMIT_AS) the memory in use is the address
-  // space: it already holds what the threads reserve without touching (BLAS buffers, malloc
+  // block layout of eigen.hpp). A wider width - an explicit block_size, or an automatic 8
+  // for a nearest target or a slice, picked after the factorization - is not reserved: the
+  // factorization has priority, and fit_block_size() takes the wider width only where the factors
+  // leave room for its basis. Under an address-space budget (RLIMIT_AS) the memory in use is the
+  // address space: it already holds what the threads reserve without touching (BLAS buffers, malloc
   // arenas, stacks), and the factorization adds MUMPS' workspace reservation (at most the cap).
   const double in_use = driver::memory_in_use(c);
   const double free_bytes = cfg.memory_budget_gb * 1073741824.0 - in_use;

@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Lin Zihan and the hsolve contributors
 // Driver hook-up of the blocktune block-size rule (P5c integration, src/driver): nearest-target
 // runs take eigen_detail::recommended_block_size on the shape of their shift's factorization
-// (block_size_for(cfg, ShiftInvertShape)), spectrum slices keep the P4 width
-// (block_size_for(cfg, nev)), and the memory plan reserves the basis of the P4 width only
-// (krylov_reservation; the factorization has priority, p = 8 is taken where the factors leave room).
+// (block_size_for(cfg, ShiftInvertShape)), spectrum slices the slice rule on theirs
+// (slice_block_size_for), and the memory plan reserves the basis of the P4 width only
+// (krylov_reservation; the factorization has priority, p = 8 is taken where the factors leave
+// room).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -250,9 +251,8 @@ TEST(BlocktuneDriver, GhepShapeCountsB) {
   EXPECT_EQ(sol.report.block_size, hs::eigen_detail::recommended_block_size(s));
 }
 
-// Spectrum slices keep the P4 width of the slice's nev (the rule was calibrated on nearest
-// targets only), with the P4 reservation.
-TEST(BlocktuneDriver, SlicesKeepTheP4Width) {
+// Small spectrum slices run at the P4 width of the slice's nev, with the P4 reservation.
+TEST(BlocktuneDriver, SmallSlicesKeepTheP4Width) {
   std::vector<double> w;
   const auto a = shifted_laplacian<double>(w);
   for (const index_t k : {3, 12}) {
@@ -275,6 +275,101 @@ TEST(BlocktuneDriver, SlicesKeepTheP4Width) {
     ASSERT_EQ(plan.size(), 1u);
     EXPECT_EQ(plan[0].at("reserved_block_size").get<index_t>(), hs::driver::kMaxAutoBlockSize);
   }
+}
+
+// Large slices take the slice rule on the entries of their shift's factorization: on a matrix with
+// dense factors 8 (24 pairs or more), with every eigenvalue of the window; an explicit width wins,
+// and the reservation stays that of the P4 width.
+template <class T>
+void large_slices_run_the_slice_rules_width() {
+  const index_t n = 1000;
+  const auto a = hs::test::random_hermitian<T>(n, 0.05, 77);
+  auto w = hs::test::dense_eigenvalues(a, static_cast<const hs::CsrMatrix<T>*>(nullptr));
+  std::sort(w.begin(), w.end());
+  hs::SolverConfig cfg = nearest_cfg(0.0, 1);
+  cfg.target.mode = hs::TargetMode::Interval;
+  cfg.target.lower = 0.5 * (w[199] + w[200]);
+  cfg.target.upper = 0.5 * (w[239] + w[240]);
+  cfg.slice_size = 60;  // one slice of 40 pairs
+  for (const index_t width : {0, 2}) {
+    cfg.block_size = width;
+    const std::string path = ::testing::TempDir() + "/blocktune_driver_wide" +
+                             std::to_string(width) + (hs::is_complex_v<T> ? "c" : "r") + ".jsonl";
+    hs::Solution<T> sol;
+    {
+      hs::Logger log(0, path);
+      sol = hs::solve(a, nullptr, cfg, &log);
+    }
+    EXPECT_TRUE(sol.report.success);
+    EXPECT_TRUE(sol.report.certificate.passed);
+    expect_same_set(sol.eigenvalues, std::vector<double>(w.begin() + 200, w.begin() + 240), 1e-10);
+    ASSERT_EQ(sol.report.slices.size(), 1u);
+    ASSERT_EQ(sol.report.slices[0].nev, 40);
+    const ShiftInvertShape s = shape(
+        n, 40, static_cast<double>(sol.report.factor_stats.factor_entries), 0, hs::is_complex_v<T>);
+    ASSERT_EQ(hs::driver::slice_block_size_for(hs::SolverConfig{}, s), 8);
+    EXPECT_EQ(hs::driver::slice_block_size_for(cfg, s), width > 0 ? width : 8);
+    EXPECT_EQ(sol.report.block_size, width > 0 ? width : 8);
+    const auto plan = events(path, "memory_plan");
+    ASSERT_EQ(plan.size(), 1u);
+    EXPECT_EQ(plan[0].at("reserved_block_size").get<index_t>(),
+              width > 0 ? width : hs::driver::kMaxAutoBlockSize);
+  }
+}
+
+TEST(BlocktuneDriver, LargeSlicesRunTheSliceRulesWidthReal) {
+  large_slices_run_the_slice_rules_width<double>();
+}
+TEST(BlocktuneDriver, LargeSlicesRunTheSliceRulesWidthComplex) {
+  large_slices_run_the_slice_rules_width<cplx>();
+}
+
+// What the plan and the fit count for a slice.
+TEST(BlocktuneDriver, SliceMemoryCountsTheProjectedProblem) {
+  using hs::driver::projected_scalars;
+  using hs::driver::slice_pairs_fitting;
+  using hs::driver::slice_work_bytes;
+  EXPECT_EQ(projected_scalars(100), 4e4);
+  EXPECT_EQ(slice_work_bytes<double>(1000, 50), 8.0 * (7.0 * 1000 * 50 + 4.0 * 100 * 100));
+  EXPECT_EQ(slice_work_bytes<cplx>(1000, 50), 2.0 * slice_work_bytes<double>(1000, 50));
+  for (const index_t n : {200, 10000, 1000000}) {
+    for (const double bytes : {0.0, 1e5, 1e8, 3e11}) {
+      const index_t c = slice_pairs_fitting<double>(n, bytes);
+      EXPECT_LE(slice_work_bytes<double>(n, c), bytes * (1 + 1e-12)) << n << " " << bytes;
+      EXPECT_GT(slice_work_bytes<double>(n, c + 1), bytes * (1 - 1e-12)) << n << " " << bytes;
+    }
+    EXPECT_EQ(slice_pairs_fitting<cplx>(n, -1.0), 0);
+  }
+  // The reservation before the analysis (k = 64 for an interval) holds the run of a slice of up to
+  // 64 pairs at width 8, candidates included; larger slices are capped by what is left.
+  hs::SolverConfig cfg;
+  cfg.target.mode = hs::TargetMode::Interval;
+  const index_t n = 100000;
+  const auto r = hs::driver::krylov_reservation<double>(cfg, hs::ProblemType::Standard, n);
+  for (index_t nev = 24; nev <= 64; ++nev)
+    EXPECT_LE(hs::driver::lanczos_basis_columns(n, 0, nev, 0, 8) + 4 * nev, r.columns) << nev;
+}
+
+// The memory a block run is granted includes its projected problem, which matters where n is small.
+TEST(BlocktuneDriver, FitCountsTheProjectedProblemOfSmallOperators) {
+  // 2000 rows, 400 wanted pairs: the projected problem (order ~900) is a fifth of the working set.
+  hs::SolverConfig cfg;
+  hs::SolveReport rep;
+  hs::driver::PhaseClock clock;
+  hs::driver::Ctx c{cfg, nullptr, rep, clock};
+  const index_t n = 2000, nev = 400;
+  const auto bytes = [&](index_t p, bool projected) {
+    const index_t m = hs::driver::lanczos_basis_columns(n, 0, nev, 0, p);
+    return 8.0 * (static_cast<double>(n) * static_cast<double>(m + 4 * nev) +
+                  (projected ? hs::driver::projected_scalars(m) : 0.0));
+  };
+  ASSERT_GT(bytes(8, true), 1.15 * bytes(8, false));
+  const double rss = static_cast<double>(std::max<std::int64_t>(hs::current_rss_bytes(), 0));
+  cfg.memory_budget_gb = (rss + 1.5 * bytes(8, true) / 0.9) / 1073741824.0;
+  EXPECT_EQ(hs::driver::fit_block_size<double>(c, n, nev, 0, 4 * nev, 8, 4), 8);
+  cfg.memory_budget_gb = (rss + 0.5 * bytes(4, false) / 0.9) / 1073741824.0;
+  EXPECT_LT(hs::driver::fit_block_size<double>(c, n, nev, 0, 4 * nev, 8, 4), 4);
+  EXPECT_EQ(rep.warnings.size(), 1u);
 }
 
 }  // namespace

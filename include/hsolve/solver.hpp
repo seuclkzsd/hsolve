@@ -86,7 +86,9 @@ struct SolverConfig {
                                     ///< factors, nnz(B) and the scalar type, calibrated at 16
                                     ///< threads; p >= 4 from 8 wanted pairs on; no timing enters);
                                     ///< spectrum slices (interval / smallest / largest, windowed
-                                    ///< nearest) p = 4 for >= 8 wanted pairs of the slice, else 1.
+                                    ///< nearest) p = 4 for >= 8 wanted pairs of the slice, else 1,
+                                    ///< and 8 for >= 24 where the same step model says that it pays
+                                    ///< (3-D factors; slice_block_size).
                                     ///< A deflated certificate rerun missing m pairs uses
                                     ///< max(q, min(4, m rounded up to even)) (rerun_block_size),
                                     ///< q = p for a configured width, min(p, 4) for the auto one,

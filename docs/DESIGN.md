@@ -575,8 +575,9 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
     p = 2..8）：块运行的正交化时间降 28–76%，迭代时间降 3–24%，残差同量级、作用次数在逐次运行的波动内。
     `BlockTuning`（布局参数 extra_blocks、min_auto_ncv、keep_fraction 与 fast_ortho）与 `BlockRunStats`
     （各种步核的次数）只供测量与测试；16 线程的布局变体扫描是负结果（几何平均 −0.9%），默认布局不变。
-  - driver 的用法（§3.6-5）：nearest 的位移反演运行用块宽规则（下），切片与单边运行仍用 P4 规则（nev ≥ 8
-    时 p = 4，否则 1），证书收缩重跑宽度 max(q, min(4, 缺数上取偶))，q 为显式块宽 p、自动时 min(p, 4)。P3 的
+  - driver 的用法（§3.6-5）：nearest 的位移反演运行用块宽规则（下），切片与单边运行用切片规则（nev ≥ 8
+    时 p = 4，否则 1；nev ≥ 24 且步代价模型判定划算时 p = 8），证书收缩重跑宽度 max(q, min(4, 缺数上取偶))，
+    q 为显式块宽 p、自动时 min(p, 4)。P3 的
     eigen 层测量（相同精度下几何平均 1.36–1.41×）由 driver 端到端测量取代（`results/p4_measurements.md` §3）。
 - **块宽规则**（P5c，`src/eigen/block_rule.*`，eigen 内部、供 driver 用；纯函数，不读计时）：
   `recommended_block_size(ShiftInvertShape{n, nev, factor_entries, nnz_b, complex_scalars})`，
@@ -608,6 +609,12 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
     测例的 1.05–1.13×；所以只给 4 → 8 加宽余量到 10%：最后一组改选 4（比选 8 快：yee-pec-box-1e5 1.058×、
     syn-lap3d-aniso-1e5 1.008×、ss-2cubes_sphere 1.020×），其余保留 8；这三例与四个保留 8 的测例上相对 P4 块宽的几何平均 1.001 → 1.017。标定形状的选择在因子条目
     ±10% 内不变（选 8 者 cost(8)/cost(4) ≤ 0.898，改选 4 者 ≥ 0.907）。
+  - **切片规则** `slice_block_size`：nev < 8 时 1，8–23 时 4；nev ≥ `kSliceWideMinNev` = 24 时，若
+    每步代价(8) × `wide_slice_steps`(nev) < 0.95 × 每步代价(4) 且块布局放得下则取 8，否则 4。`wide_slice_steps` 是
+    p = 8 对 p = 4 的块步数比：24 对时 0.73，170 对以上 0.60，其间线性（实测 37 对 0.72、100 对 0.68、172 对 0.59）。
+    15 个窗口测例（每片 24–172 对，4 与 14 线程，`results/slices_small_windows.md`）：选 8 的窗口总时间快
+    1.00–1.24×（与同一程序的块宽 4 比），选 4 的窗口若用 8 多数慢 2–14%；
+    例外是 n ≤ 1.1e4 而重特征值多的两例，8 快 2–16%，模型看不见重数。
   - 可复现性：p 只取决于输入。每次分析都给出同一排序时（AMD、METIS、自研嵌套剖分）因子条目、从而 p 逐次
     相同；SCOTCH（自适应排序在其得分最好时选它，§3.6-3b）的条目在三维数据测例上逐次运行相差 2.2–8.8%，处在
     两种宽度分界附近的形状可能在不同运行中得到不同 p（两者都有效、在容差内一致，同 SCOTCH 排序本身；标定
@@ -872,12 +879,14 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
    `out_of_core ≠ on`，以同一主元顺序分析单精度对象，其内存内估计 ≤ cap 才改用单精度
    （`choose_precision`），否则双精度外存。默认仍为 double；auto 的实测取舍见 `results/p7_membudget.md`。
    窗口目标（§3.6-8b）在计数之后另查：n×m 输出加每片至多 4 对余量须 ≤ 0.9·(budget − 当前占用)，
-   否则 OutOfMemoryBudget；一片的工作集约 7·c·n·sizeof(T)（基 ~2c，Rayleigh–Ritz 的 X/AX/BX 与乘积
-   临时量 4c，选中块 c）限制片大小 c；**无固定特征值个数上限**（P2 的 max(2000, n/2) 已废）。
+   否则 OutOfMemoryBudget；一片的工作集 (7·c·n + 16·c²)·sizeof(T)（`slice_work_bytes`：基 ~2c，
+   Rayleigh–Ritz 的 X/AX/BX 与乘积临时量 4c，选中块 c；2c 阶投影问题的矩阵、特征向量与分治工作区）限制片大小 c；
+   **无固定特征值个数上限**（P2 的 max(2000, n/2) 已废）。
    **块基的运行时适配**（P4）：HEP/GHEP 每次运行前 `fit_block_size` 把 p 减半（告警），直到
    `lanczos_basis_columns`（p = 1：d + ncv + 2；p > 1：d + 块布局 ncv + 2p，块布局放不下时 d + n_free + 2）
-   加调用方保留的列（候选块 X、AX、BX 与返回向量：4·nev，重跑另加 3d）的字节 ≤ 0.9·(budget − 当前
-   占用)。例外（P5c）：nearest 的自动块宽减到不低于预留的块宽（规则的 8 → 4）时不告警，只记事件
+   加调用方保留的列（候选块 X、AX、BX 与返回向量：4·nev，重跑另加 3d）的字节，再加投影问题的 4m² 个标量
+   （`projected_scalars`），≤ 0.9·(budget − 当前占用)。例外（P5c）：nearest 与切片的自动块宽减到不低于预留的块宽
+   （规则的 8 → 4）时不告警，只记事件
    `block_size_fit`（想要的与用的块宽、可用 MB）；再往下减、以及显式块宽与重跑的任何减半仍告警。
    GHIEP 同理：峰值列 `krylov_schur_general_peak_columns` 加修正工作区 2np（开修正时）
    ≤ 0.9·(budget − 当前占用)（当前占用含活的分解与此前运行的 Schur 基），每种减法只告警一次。更后面
@@ -1018,8 +1027,9 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
        告警）。依据（16 线程测量槽，§3.5）：标定时端到端相对 p = 1 快 1.03–2.45×，相对 P4 自动块宽
        0.98–1.19×；带 BLAS hook 的集成树中改选 4 的三例比选 8 快 1.008–1.058×，保留 8 的重特征值测例比 P4 快
        1.05–1.13×，yee-bloch-1e4 与 yee-photonic-*-1e4 选 8 比 P4 慢 2.5–3%。
-     - 谱切片与单边运行（每片的 nev，含零带干扰时转交窗口的 nearest）：P4 规则，nev ≥ 8 时 p = 4，否则 1
-       ——块宽规则只在 nearest 运行上标定。
+     - 谱切片与单边运行（每片的 nev，含零带干扰时转交窗口的 nearest）：切片规则 `slice_block_size`（§3.5），形状
+       取该片位移处的分解。nev ≥ 8 时 p = 4，否则 1；nev ≥ 24 且模型判定划算时 p = 8（大片加较多填充：三维实
+       n ≥ 约 2e4、三维复 n ≈ 1e4）。8 与 nearest 的 8 一样不预留，放不下时不告警地减到 4。
      报告的 `block_size` 是第一次运行的块宽（经内存适配后）。证书收缩重跑缺 m 对时宽度为
      `rerun_block_size(cfg, p, m)` = max(q, min(4, m 上取偶))，q = p（显式块宽）或 min(p, 4)（自动块宽，P5c
      集成）：宽度 ≥ 重数时随机起始块保证一轮取全副本；上限 4（不设上限时
@@ -1223,8 +1233,8 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
      最前的），只要还有新对（至多 缺数 + 4 轮、上限 32 轮、连续 2 轮无新对即停）；已得对中有重特征值时，
      重跑位移放在离它 1% 谱隙处（重根主导算子约 100 倍，舍入补出其余副本；正放在重根上会把数值重簇拆成
      逐个收敛的 θ）。
-   - P4：计数默认在主对象上（§3.6-8）；每片的块宽为 `block_size_for`(该片 nev)（≥ 8 对时 p = 4），
-     片大小的代价模型未按块运行重新标定，窗口目标的性能未重测。
+   - P4：计数默认在主对象上（§3.6-8）；每片的块宽由切片规则按该片 nev 与该片分解选（§3.5），
+     片大小的代价模型未按块运行重新标定。
    - 合并：来自不同片、特征值相差 ≤ 2e-9 相对的对成组，以 B-Gram 秩（1e-4）+ Rayleigh–Ritz 去重；
      全局证书逐窗口要求「不同对数 == 计数」。
    - 窗口端点上的特征值（`assign_to_windows`）：端点 s 的分辨率 δ = 1e-9·max(scale, |s|)（`end_resolution`，默认 tol

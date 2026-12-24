@@ -1562,8 +1562,18 @@ bool WindowSolver<T>::run_slice(const Slice& s, index_t id) {
     return partial ? std::max<index_t>(0, s.want - inside) : count - inside - near_out;
   };
   sr.nev = std::min(n_, s.required());
-  // The P4 width: the blocktune rule was calibrated on nearest-target runs, not per-slice nev.
-  const index_t p = fit_block_size<T>(c_, n_, sr.nev, 0, 4 * sr.nev, block_size_for(c_.cfg, sr.nev));
+  // Block width: the slice rule on the entries of this shift's factorization. As for nearest
+  // targets, an automatic width beyond the reserved one is halved back to it without a warning.
+  eigen_detail::ShiftInvertShape shape;
+  shape.n = n_;
+  shape.nev = sr.nev;
+  shape.factor_entries = static_cast<double>(fac_.stats().factor_entries);
+  shape.nnz_b = pencil_.b() ? static_cast<double>(pencil_.b()->nnz()) : 0.0;
+  shape.complex_scalars = is_complex_v<T>;
+  const index_t p_rule = slice_block_size_for(cfg, shape);
+  const index_t p =
+      fit_block_size<T>(c_, n_, sr.nev, 0, 4 * sr.nev, p_rule,
+                        cfg.block_size > 0 ? p_rule : std::min(p_rule, reserved_block_size(cfg)));
   if (id == 0) c_.rep.block_size = p;
   lanczos_run(c_, fac_, pencil_, sigma, which, sr.nev, p, static_cast<const DenseMatrix<T>*>(nullptr), run);
   select();
@@ -1732,11 +1742,11 @@ bool WindowSolver<T>::helper_slices_pay(index_t c, std::string& why) const {
 }
 
 // A helper's slice: its factorization (the main analysis' in-core estimate - a helper analyses the
-// same pivot order), MUMPS' analysis data (~15% of it) and its Krylov work of up to cmax pairs (7
-// n-vectors per pair, as the leader's own slice plan, solve() step 2).
+// same pivot order), MUMPS' analysis data (~15% of it) and its Krylov work of up to cmax pairs
+// (slice_work_bytes, as the leader's own slice plan, solve() step 2).
 template <class T>
 double WindowSolver<T>::helper_slice_bytes(index_t cmax) const {
-  return 1.15 * fac_.estimate().incore_mb * 1e6 + 7.0 * static_cast<double>(n_) * sizeof(T) * static_cast<double>(cmax);
+  return 1.15 * fac_.estimate().incore_mb * 1e6 + slice_work_bytes<T>(n_, cmax);
 }
 
 template <class T>
@@ -1828,7 +1838,7 @@ SliceTask WindowSolver<T>::task_of(std::size_t i, double need_bytes, double shar
   t.band_lo = band_lo_;
   t.band_hi = band_hi_;
   // MUMPS' working memory: the share less the slice's Krylov work, at least the factorization's need.
-  const double krylov = 7.0 * static_cast<double>(n_) * sizeof(T) * static_cast<double>(c_max_);
+  const double krylov = slice_work_bytes<T>(n_, c_max_);
   t.cap_mb = std::max(need_bytes - krylov, share_bytes - krylov) / 1e6;
   const double cap = fac_.options().max_memory_mb;
   if (cap > 0) t.cap_mb = std::min(t.cap_mb, cap);
@@ -2170,10 +2180,7 @@ Solution<T> WindowSolver<T>::solve() {
                                                       << out_bytes / 1073741824.0 << " GiB, "
                                                       << std::max(avail, 0.0) / 1073741824.0
                                                       << " GiB of the memory budget remain");
-    // Working set of one slice of c pairs: Lanczos basis (~2c) + Rayleigh-Ritz blocks X, AX, BX
-    // and a product temporary (4c) vectors, plus the selected block (c).
-    const double per_pair = 7.0 * vec;
-    const auto fit = static_cast<index_t>((0.9 * avail - out_bytes) / per_pair);
+    const index_t fit = slice_pairs_fitting<T>(n_, 0.9 * avail - out_bytes);
     if (fit < c_max_) {
       c_max_ = std::max<index_t>(1, fit);
       c_target_ = std::max<index_t>(1, std::min(c_target_, c_max_));

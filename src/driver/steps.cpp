@@ -1271,8 +1271,9 @@ index_t rerun_block_size(const SolverConfig& cfg, index_t p, index_t missing) {
   return rerun_block_size(cfg.block_size > 0 ? p : std::min(p, kMaxAutoBlockSize), missing);
 }
 
-// P4 auto block width (spectrum slices and plan_work; nearest-target runs take the blocktune rule
-// below, whose measurements and calibration are in src/eigen/block_rule.cpp), from end-to-end
+// P4 auto block width (plan_work, and slices of fewer than 24 pairs through slice_block_size;
+// nearest-target runs and larger slices take the rules below, whose measurements and calibration
+// are in src/eigen/block_rule.cpp), from end-to-end
 // runs of p = 1, 4, 8 (ncv auto) on the 30 HEP/GHEP data cases
 // (bench reproduction: tools/run/guard.py + hsolve --block-size, medians of 3 interleaved runs,
 // 4 threads; the full table is in the drvint report). Iterate-phase time p = 1 -> 4 -> 8:
@@ -1318,6 +1319,13 @@ index_t block_size_for(const SolverConfig& cfg, const eigen_detail::ShiftInvertS
   return eigen_detail::recommended_block_size(shape);
 }
 
+// Spectrum slices: the P4 width, 8 for large slices where the step model says that it pays
+// (measurements in src/eigen/block_rule.cpp, "Slices").
+index_t slice_block_size_for(const SolverConfig& cfg, const eigen_detail::ShiftInvertShape& shape) {
+  if (cfg.block_size > 0) return cfg.block_size;
+  return eigen_detail::slice_block_size(shape);
+}
+
 // The memory plan reserves the P4 width (internal.hpp). The p = 8 basis reserved for nearest
 // targets in the P5c integration shrank the factorization cap by 27 n-vectors at k = 10..12: on
 // syn-near-singular-complex-1e5 (AMD, 4 threads; factors in core 142 MB, out of core 74 MB)
@@ -1330,12 +1338,22 @@ index_t reserved_block_size(const SolverConfig& cfg) {
 }
 
 template <class T>
+index_t slice_pairs_fitting(index_t n, double bytes) {
+  // slice_work_bytes(n, c) = (7 n c + 16 c^2) sizeof(T) = bytes, the positive root in a form
+  // without cancellation.
+  const double s = std::max(bytes, 0.0) / sizeof(T), b = 7.0 * static_cast<double>(n);
+  return static_cast<index_t>(2.0 * s / (b + std::sqrt(b * b + 4.0 * 16.0 * s)));
+}
+
+template <class T>
 index_t fit_block_size(Ctx& c, index_t n, index_t nev, index_t d, index_t extra_columns, index_t p,
                        index_t warn_below) {
   const double vec = static_cast<double>(n) * sizeof(T);
   const double avail = budget_left(c);
   const auto bytes = [&](index_t q) {
-    return vec * static_cast<double>(lanczos_basis_columns(n, d, nev, c.cfg.ncv, q) + extra_columns);
+    const index_t basis = lanczos_basis_columns(n, d, nev, c.cfg.ncv, q);
+    return vec * static_cast<double>(basis + extra_columns) +
+           projected_scalars(basis - d) * sizeof(T);
   };
   const index_t wanted = std::max<index_t>(p, 1);
   p = wanted;
@@ -1371,8 +1389,9 @@ KrylovReservation krylov_reservation(const SolverConfig& cfg, ProblemType type, 
   return r;
 }
 
-#define HS_INSTANTIATE_DRIVER_BLOCKS(T)                                                                     \
-  template index_t fit_block_size<T>(Ctx&, index_t, index_t, index_t, index_t, index_t, index_t);         \
+#define HS_INSTANTIATE_DRIVER_BLOCKS(T)                                                           \
+  template index_t slice_pairs_fitting<T>(index_t, double);                                       \
+  template index_t fit_block_size<T>(Ctx&, index_t, index_t, index_t, index_t, index_t, index_t); \
   template KrylovReservation krylov_reservation<T>(const SolverConfig&, ProblemType, index_t);
 HS_FOR_EACH_SCALAR(HS_INSTANTIATE_DRIVER_BLOCKS)
 #undef HS_INSTANTIATE_DRIVER_BLOCKS
