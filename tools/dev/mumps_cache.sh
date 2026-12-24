@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 Lin Zihan and the hsolve contributors
-# The MUMPS of the default build: MUMPS 5.8.2 from third_party/mumps/, patched with
-# the L0-blocking, pivot-extrema and local-scatter patches, built by tools/dev/build_mumps.sh with portable defaults
+# The MUMPS of the default build: MUMPS 5.8.2 from third_party/mumps/, patched with the L0-blocking,
+# pivot-extrema, local-scatter and hermitian patches, built by tools/dev/build_mumps.sh with portable defaults
 # (nocona -O2: conda-forge's flags) against the project environment - built once per cache key and
 # then reused (P9 integration; docs/DESIGN.md §3.4, results/p9_factspeed.md).
 #
@@ -31,7 +31,8 @@ ver=5.8.2
 sha=eb515aa688e6dbab414bb6e889ff4c8b23f1691a843c68da5230a33ac4db7039  # = build_mumps.sh's
 patches=("$repo/patches/mumps-5.8.2-l0-blocking.patch"
          "$repo/patches/mumps-5.8.2-pivot-extrema.patch"
-         "$repo/patches/mumps-5.8.2-local-scatter.patch")
+         "$repo/patches/mumps-5.8.2-local-scatter.patch"
+         "$repo/patches/mumps-5.8.2-hermitian.patch")
 flags=(--isa nocona --opt O2)
 
 die() {

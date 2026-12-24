@@ -23,10 +23,10 @@ MUMPS 5.8.2                       CeCILL-C (parts BSD-3-Clause; PORD under its o
     The official source tarball is shipped unchanged in third_party/mumps/ (sha256 verified before
     every build). hsolve's default build compiles it MODIFIED by the patches in patches/
     (mumps-5.8.2-l0-blocking.patch, mumps-5.8.2-pivot-extrema.patch,
-    mumps-5.8.2-local-scatter.patch). These patches are modifications of MUMPS and are distributed
-    under the CeCILL-C license, not under Apache-2.0. The resulting MUMPS libraries are a modified
-    version of MUMPS 5.8.2; `hsolve --version` names the install, whose BUILD-INFO.txt lists the
-    patches.
+    mumps-5.8.2-local-scatter.patch, mumps-5.8.2-hermitian.patch). These patches are
+    modifications of MUMPS and are distributed under the CeCILL-C license, not under Apache-2.0.
+    The resulting MUMPS libraries are a modified version of MUMPS 5.8.2; `hsolve --version` names
+    the install, whose BUILD-INFO.txt lists the patches.
 
 Adapted into hsolve's own sources
 ---------------------------------
