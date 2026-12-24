@@ -375,6 +375,42 @@ TEST(NearestBesideZeroBand, InferredWindowEndIsNamedInTheCertificate) {
   EXPECT_NEAR(cert.lower, -cert.upper, 1e-9 * cert.upper);
 }
 
+// The shift on a multiple eigenvalue beside the band, where factors are made without null-pivot
+// detection, and one pair that the first run misses: the band's probe and hand-over and the
+// deflated rerun meet in one solve.
+template <class T>
+void rerun_at_a_multiple_eigenvalue() {
+  const double band = 1e-9 * 210.0;
+  for (const double sigma : {3.0 * band, 50.0 * band, 1e-3, 2.0, -1.0, 30.0})
+    for (const int copies : {2, 9}) {
+      SCOPED_TRACE("sigma " + std::to_string(sigma / band) + " bands, " + std::to_string(copies) +
+                   " copies");
+      std::vector<double> lam = bulk_with_null_space(200);
+      lam.erase(std::remove(lam.begin(), lam.end(), sigma), lam.end());
+      lam.insert(lam.end(), static_cast<std::size_t>(copies), sigma);
+      const auto a = hs::test::prescribed_spectrum<T>(lam, 4, 75);
+      auto cfg = near_band(sigma, static_cast<index_t>(copies) + 2, 1e-9);
+      cfg.certificate_fault_drop = 1;
+      Counts counts;
+      const auto sol = solve_logged(a, cfg, counts);
+      const auto& cert = sol.report.certificate;
+      EXPECT_TRUE(sol.report.success);
+      EXPECT_TRUE(cert.passed && cert.rigorous);
+      EXPECT_EQ(cert.count_inertia, cert.count_found);
+      auto want = nearest(lam, sigma, cfg.target.k, band);
+      auto got = sol.eigenvalues;
+      std::sort(want.begin(), want.end());
+      std::sort(got.begin(), got.end());
+      ASSERT_EQ(got.size(), want.size());
+      for (std::size_t i = 0; i < got.size(); ++i) EXPECT_NEAR(got[i], want[i], 1e-9 * 210.0);
+    }
+}
+
+TEST(NearestBesideZeroBand, RerunAtAMultipleEigenvalue) {
+  rerun_at_a_multiple_eigenvalue<double>();
+  rerun_at_a_multiple_eigenvalue<cplx>();
+}
+
 TEST(NearestBesideZeroBand, CountsOnAnInertiaCounter) {
   // The counts leave no factorization at the band's edges: no Ritz values, the radius grows alone.
   auto cfg = near_band(0.0, 10, 1e-9);
