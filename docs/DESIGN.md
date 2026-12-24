@@ -431,8 +431,12 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
     - 主元顺序在两种形式间换算（n ↔ 2n，`set_pivot_order` 两种都接受；2n → n 时每个顶点取它两个变量中靠后的位置，
       这样它留在含有其中任一变量的分隔集里），InertiaCounter 的双精度计数即使主对象是单精度或 BLR 的嵌入也用 LDLᴴ。
     - 路径上每个例程改或不改的理由、测试与实测见 `results/hermitian_ldlh.md`。
+  - **因子在内存中的位置**：`patches/mumps-5.8.2-factor-view.patch` 只供证书导出（§3.6-8d）使用。它把
+    `[dz]mumps_f77.F` 里保存各实例的数组移进同一文件的模块，并增加 `hsolve_dmumps_factors`、`hsolve_zmumps_factors`：
+    用与 MUMPS 相同的结构体编译，返回 JOB=2 之后因子各数组的地址与长度，不复制也不改动。MUMPS 自己不调用它们，
+    分解与回代的代码不变。
   - **默认构建与回退**（P9 集成，`tools/dev/build.sh`、`tools/dev/mumps_cache.sh`）：`build.sh` 的每个预设先运行
-    `mumps_cache.sh ensure`（在 guard 下）：默认配置 = `build_mumps.sh` 的可移植默认值（nocona -O2）+ L0 分块补丁 + 主元极值补丁 + 本地右端整理补丁 + 复厄密补丁，
+    `mumps_cache.sh ensure`（在 guard 下）：默认配置 = `build_mumps.sh` 的可移植默认值（nocona -O2）+ L0 分块补丁 + 主元极值补丁 + 本地右端整理补丁 + 复厄密补丁 + 因子位置补丁，
     安装在 `$HS_MUMPS_CACHE/mumps-5.8.2-<key>`（默认 `build/deps/`；集群节点共用 `$HOME/deps/mumps-cache`），key 为
     源码包与补丁的 sha256、编译选项、两个构建脚本的 sha256、C 与 Fortran 编译器的版本行、环境前缀（库按 RPATH 链接
     其 METIS/SCOTCH/OpenBLAS）的哈希——这些都不变时直接复用（首次约 1.5 分钟，4 个作业）。并发的构建各在临时目录中

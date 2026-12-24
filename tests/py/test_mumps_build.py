@@ -169,6 +169,8 @@ def test_cache_prefix_is_keyed_by_the_build_inputs(tmp_path):
     assert "patch mumps-5.8.2-l0-blocking.patch " in desc and "flags --isa nocona --opt O2" in desc
     assert "patch mumps-5.8.2-pivot-extrema.patch " in desc
     assert "patch mumps-5.8.2-local-scatter.patch " in desc
+    assert "patch mumps-5.8.2-hermitian.patch " in desc
+    assert "patch mumps-5.8.2-factor-view.patch " in desc
     # Other compilers (or any other input) give another install.
     assert run("prefix", HS_MUMPS_CACHE=str(tmp_path), FC=os.environ["CC"]) != prefix
     assert not any(tmp_path.iterdir()), "prefix / describe must not build"

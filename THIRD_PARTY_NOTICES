@@ -189,12 +189,14 @@ require.
   (third_party/mumps/CeCILL-C_V1-en.txt; the French text in the tarball's doc/). hsolve's default
   build (tools/dev/build.sh -> tools/dev/mumps_cache.sh -> tools/dev/build_mumps.sh) compiles it
   modified by patches/mumps-5.8.2-l0-blocking.patch, patches/mumps-5.8.2-pivot-extrema.patch,
-  patches/mumps-5.8.2-local-scatter.patch and patches/mumps-5.8.2-hermitian.patch,
-  hsolve modifications of MUMPS distributed under the same CeCILL-C license (their headers describe
-  two L0 block-size controls, avoiding redundant atomic writes to pivot extrema, parallel
-  local RHS scatter, and L D L^H of complex Hermitian matrices in zmumps). THE MUMPS LIBRARIES OF
-  hsolve's DEFAULT BUILD ARE THEREFORE A MODIFIED VERSION OF MUMPS 5.8.2 (modified by those patches); `hsolve --version` names the install, whose
-  BUILD-INFO.txt lists the patches. HS_MUMPS=env tools/dev/build.sh links the environment's unmodified
+  patches/mumps-5.8.2-local-scatter.patch, patches/mumps-5.8.2-hermitian.patch and
+  patches/mumps-5.8.2-factor-view.patch, hsolve modifications of MUMPS distributed under the same
+  CeCILL-C license (their headers describe two L0 block-size controls, avoiding redundant atomic
+  writes to pivot extrema, parallel local RHS scatter, L D L^H of complex Hermitian matrices in
+  zmumps, and read access to the factors in memory). THE MUMPS LIBRARIES OF hsolve's DEFAULT BUILD
+  ARE THEREFORE A MODIFIED VERSION OF MUMPS 5.8.2 (modified by those patches); `hsolve --version`
+  names the install, whose BUILD-INFO.txt lists the patches.
+  HS_MUMPS=env tools/dev/build.sh links the environment's unmodified
   conda-forge mumps-seq instead.
 
 3.2 OpenBLAS 0.3.34 (OpenMP build, conda-forge libopenblas) - BLAS and LAPACK

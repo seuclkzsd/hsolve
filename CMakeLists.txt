@@ -35,7 +35,7 @@ find_package(LAPACK REQUIRED)
 # MUMPS: HSOLVE_MUMPS_ROOT names an install of tools/dev/build_mumps.sh (same library names and
 # sonames as conda-forge's mumps-seq); empty = the environment's conda-forge mumps-seq. The default
 # build (tools/dev/build.sh, HS_MUMPS=source) sets it to MUMPS 5.8.2 built from
-# third_party/mumps/ with the patches of patches/ (tools/dev/mumps_cache.sh, P9 integration; the
+# third_party/mumps/ with the patches in patches/ (tools/dev/mumps_cache.sh, P9 integration; the
 # environment's library has no Hermitian LDL^H, so complex problems then run in the real embedding,
 # src/factor/complex_form.hpp); `HS_MUMPS=env tools/dev/build.sh` or a plain `cmake --preset` without
 # -DHSOLVE_MUMPS_ROOT links the environment's. The install's lib/ goes first into the RPATH of

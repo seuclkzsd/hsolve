@@ -36,6 +36,8 @@ class MumpsFactorization final : public SparseFactorization<T> {
   void set_max_memory_mb(double mb) override;
   bool release_factors() override;
   void set_null_pivot_detection(bool on) override { null_pivot_detection_ = on; }
+  std::string write_factors_obstacle() const override;
+  FactorFile write_factors(const std::string& path) const override;
   const FactorStats& stats() const override { return stats_; }
   const FactorOptions& options() const override { return options_; }
   index_t order() const override { return pencil_ ? pencil_->order() : 0; }
@@ -106,6 +108,7 @@ class MumpsFactorization final : public SparseFactorization<T> {
   bool blr_at_analysis_ = false;
   bool factorized_ = false;
   bool holds_factors_ = false;  ///< a JOB=2 since the last analysis / release left factors behind
+  double alpha_ = 0.0, beta_ = 0.0;  ///< K of the last factorize()
   int relax_pct_;  ///< current ICNTL(14): grows with workspace retries and is kept afterwards
   bool null_pivot_detection_ = true;  ///< ICNTL(24) for the next factorization
   bool discard_next_ = false;         ///< ICNTL(31) for the next analysis

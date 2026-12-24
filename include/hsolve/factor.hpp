@@ -359,6 +359,15 @@ struct FactorStats {
   int last_info2 = 0;               ///< INFOG(2)
 };
 
+/// A factorization written to a file (SparseFactorization::write_factors).
+struct FactorFile {
+  double shift = 0.0;           ///< s: the file factorizes A - s B
+  index_t negative_pivots = 0;  ///< INFOG(12), the negative eigenvalues of D: of the matrix MUMPS
+                                ///< factorizes, so twice the count of a complex K in the real
+                                ///< embedding
+  std::int64_t bytes = 0;
+};
+
 /// One object = one sparsity pattern (a ShiftedPencil): analyze() once, then factorize() any
 /// number of times for different (alpha, beta). Not thread-safe; not copyable. Distinct objects
 /// may be used from different threads, but their MUMPS calls run one at a time (header comment).
@@ -460,6 +469,18 @@ class SparseFactorization {
   /// size is checked at analyze() (InvalidInput). A backend without pivot orders throws
   /// Unsupported.
   virtual void set_pivot_order(std::vector<int> order);
+
+  /// Why write_factors() is not possible with this object ("" = it is): the options (single
+  /// precision, BLR, out of core) or the MUMPS it is linked to (not 5.8.2, or built without
+  /// patches/mumps-5.8.2-factor-view.patch).
+  virtual std::string write_factors_obstacle() const { return "this backend cannot"; }
+  /// Writes the factors of the last factorize(1, -s), which must have returned true and not be
+  /// released, to the new file `path` in the .ldl format (docs/FORMATS.md section 6). The factors
+  /// stay usable. Beside them it needs about 8 bytes per row index below the pivot blocks and 41
+  /// per variable. Throws Unsupported (the obstacle, or a layout of the factors that hsolve does
+  /// not know), Io (the file exists, cannot be created or written; nothing is left behind) or
+  /// Internal.
+  virtual FactorFile write_factors(const std::string& path) const;
 
   virtual const FactorStats& stats() const = 0;
   virtual const FactorOptions& options() const = 0;

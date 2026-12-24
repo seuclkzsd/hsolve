@@ -10,10 +10,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <type_traits>
 #include <vector>
 
 #include "factor/complex_form.hpp"
+#include "factor/factor_view.hpp"
+#include "factor/ldl_file.hpp"
 #include "factor/mumps_api.hpp"
 #include "factor/mumps_input.hpp"
 #include "factor/ordering_detail.hpp"
@@ -361,6 +364,8 @@ bool MumpsFactorization<T, U>::factorize(double alpha, double beta) {
   ++stats_.factorizations;
   factorized_ = false;
   inertia_ = Inertia{};
+  alpha_ = alpha;
+  beta_ = beta;
   input_->assemble(alpha, beta);
 
   mumps_.icntl(35) = options_.blr ? 2 : 0;
@@ -511,6 +516,39 @@ bool MumpsFactorization<T, U>::release_factors() {
 }
 
 template <class T, class U>
+std::string MumpsFactorization<T, U>::write_factors_obstacle() const {
+  if constexpr (std::is_same_v<U, float>) {
+    return "the factors are single precision";
+  } else {
+    if (options_.out_of_core) return "the factors are out of core";
+    if (options_.blr) return "the factors are block low rank";
+    if (discard_at_analysis_) return "the factors are discarded (inertia-only object)";
+    return factor_view_obstacle<U>(mumps_.raw().version_number);
+  }
+}
+
+template <class T, class U>
+FactorFile MumpsFactorization<T, U>::write_factors(const std::string& path) const {
+  const std::string obstacle = write_factors_obstacle();
+  if (!obstacle.empty()) HS_THROW(Unsupported, "the factors cannot be written: " << obstacle);
+  if (!factorized_ || !holds_factors_ || alpha_ != 1.0)
+    HS_THROW(Internal, "SparseFactorization::write_factors() without a factorization of A - s B");
+  FactorFile out;
+  if constexpr (!std::is_same_v<U, float>) {
+    const FactorView<U> factors =
+        view_factors<U>(mumps_.raw().instance_number, mumps_.raw().version_number);
+    LdlMeaning meaning;
+    meaning.shift = -beta_;
+    meaning.real_form = kEmbeddingFactor == 2;
+    meaning.conjugate_l = is_complex_v<U>;  // a front keeps the rows of L^H
+    out.shift = meaning.shift;
+    out.negative_pivots = factors.negative_pivots;
+    out.bytes = static_cast<std::int64_t>(write_ldl_file(factors, meaning, path));
+  }
+  return out;
+}
+
+template <class T, class U>
 void MumpsFactorization<T, U>::solve(T* b, index_t nrhs, index_t ldb) {
   if (!factorized_)
     HS_THROW(Internal, "SparseFactorization::solve() without a valid factorization");
@@ -595,6 +633,11 @@ const std::vector<int>& SparseFactorization<T>::pivot_order() const {
 template <class T>
 void SparseFactorization<T>::set_max_memory_mb(double) {
   HS_THROW(Unsupported, "SparseFactorization::set_max_memory_mb: this backend has no memory cap");
+}
+
+template <class T>
+FactorFile SparseFactorization<T>::write_factors(const std::string&) const {
+  HS_THROW(Unsupported, "SparseFactorization::write_factors: " << write_factors_obstacle());
 }
 
 template <class T>

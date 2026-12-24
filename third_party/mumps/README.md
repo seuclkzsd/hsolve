@@ -20,8 +20,10 @@ KEEP(498/499), read only when set; results/p9_factspeed.md §3.4),
 **`patches/mumps-5.8.2-pivot-extrema.patch`** (atomic reads skip redundant writes to shared pivot
 extrema; results/p13_measurements.md), **`patches/mumps-5.8.2-local-scatter.patch`**
 (parallel local RHS scatter when one working process owns all pivot rows; results/p14_measurements.md),
-and **`patches/mumps-5.8.2-hermitian.patch`** (L D L^H of complex Hermitian matrices in zmumps,
-KEEP(457), read only when set; results/hermitian_ldlh.md).
+**`patches/mumps-5.8.2-hermitian.patch`** (L D L^H of complex Hermitian matrices in zmumps,
+KEEP(457), read only when set; results/hermitian_ldlh.md),
+and **`patches/mumps-5.8.2-factor-view.patch`** (a function that returns where the factors are in
+memory, for `--export-certificate`; nothing in MUMPS calls it; docs/FORMATS.md §6).
 The checksum is verified before
 every unpack. `HS_MUMPS=env tools/dev/build.sh` links the environment's unmodified conda-forge
 `mumps-seq` instead.
