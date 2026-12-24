@@ -297,9 +297,9 @@ std::unique_ptr<hs::SparseFactorization<T>> analyse(const Args& args, const hs::
   fac->analyze(pencil, 1.0, -sigma);
   const index_t expected_f = 1 + 2 + (pencil.b() ? 1 : 0);
   const index_t expected_s = std::max<index_t>(40, 3 * k);
-  const auto d = hs::driver::decide_ordering(fac->estimate(), hs::driver::mumps_input_size(pencil),
-                                             static_cast<double>(pencil.nnz()), fo.threads, expected_f,
-                                             expected_s);
+  const auto d = hs::driver::decide_ordering(
+      fac->estimate(), hs::driver::mumps_input_size(pencil, fac->stats().complex_form),
+      static_cast<double>(pencil.nnz()), fo.threads, expected_f, expected_s);
   head["fill_ratio"] = d.fill_ratio;
   if (d.use_nd) {
     fac.reset();
@@ -361,6 +361,7 @@ void run_case(const Args& args, const std::string& name, hs::LoadedMatrix&& la,
   shape.factor_entries = static_cast<double>(fac->stats().factor_entries);
   shape.nnz_b = b ? static_cast<double>(b->nnz()) : 0.0;
   shape.complex_scalars = hs::is_complex_v<T>;
+  shape.hermitian_factors = fac->stats().complex_form == hs::ComplexForm::Hermitian;
   head["rule_block_size"] = hs::eigen_detail::recommended_block_size(shape);
   const auto modelled = hs::eigen_detail::modelled_step_seconds(shape);
   head["rule_step_s"] = std::vector<double>(modelled.begin(), modelled.end());

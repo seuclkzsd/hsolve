@@ -682,7 +682,9 @@ three factorizations gain 1.100x bound (1.072x unbound; 1.055x bound before the 
 results/p10_gpu.md §10).
 
 **Configuration.** `HS_GPU` = off (default: no CUDA library is loaded, the CPU path is unchanged) |
-auto (factorizations whose MUMPS estimate RINFOG(1) >= 3e12 flops) | on (every factorization); the
+auto (factorizations whose MUMPS estimate RINFOG(1) >= 3e12 flops) | on (every factorization). Only
+dgemm is offloaded: a complex Hermitian matrix stays on the CPU with auto (its LDL^H calls zgemm) and
+is factorized through its real embedding, with twice the flops, with on (DESIGN 3.4). The
 hsolve CLI sets the same with `--gpu` (include/hsolve/gpu.hpp: `hsolve_gpu_set_mode` found with
 dlsym) and adds a `gpu` object to report.json when the mode is not off. `HS_GPU_OPTS` tunes the
 engine and the model (`device`, `mem_mb`, `slot_mb`, `chunk_kb` (at most `slot_mb`), `nt`, `pack`,

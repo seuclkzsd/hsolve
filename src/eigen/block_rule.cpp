@@ -22,8 +22,10 @@ namespace {
 //
 // Operator application to a block of p columns, apply(p) = a + b p for p >= 2 and
 // apply(1) = kSingleRhs (a + b) (MUMPS solves one right-hand side by a different, BLAS2 path that
-// does not use 16 threads well), with n_eff = n (real) or 2n (complex: MUMPS factorizes the real
-// embedding of order 2n), E = factor entries and the small-front term s = n_eff^2 / E
+// does not use 16 threads well), with n_eff = n (real) or 2n (complex) the real numbers of a
+// vector, E = factor entries in real numbers and the small-front term s = order^2 / entries of the
+// matrix MUMPS factorizes: n_eff^2 / E, or n^2 / (E / 2) for the Hermitian LDL^H of a complex
+// matrix
 // (= n_eff / (fill per row): factors with little fill per row consist of many small fronts whose
 // per-front overhead dominates both the fixed and the per-column cost):
 //   a = kApplyPerEntry E + kApplyPerSmallFront s      (reading the factors once per solve)
@@ -158,7 +160,7 @@ WidthTable modelled_step_seconds(const ShiftInvertShape& shape) {
   const double n_eff = static_cast<double>(shape.n) * (shape.complex_scalars ? 2.0 : 1.0);
   // A factor holds at least its diagonal; the bound keeps the small-front term finite.
   const double entries = std::max(shape.factor_entries, n_eff);
-  const double small_fronts = n_eff * (n_eff / entries);
+  const double small_fronts = n_eff * (n_eff / entries) * (shape.hermitian_factors ? 0.5 : 1.0);
   const double a = kApplyPerEntry * entries + kApplyPerSmallFront * small_fronts;
   const double b = kApplyPerRhsRow * n_eff + kApplyPerRhsSmallFront * small_fronts;
   const double rows = shape.nnz_b + n_eff;

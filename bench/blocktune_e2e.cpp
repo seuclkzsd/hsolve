@@ -124,6 +124,7 @@ void run_case(const Args& args, const std::string& name, const hs::SolverConfig&
     shape.factor_entries = static_cast<double>(r.factor_stats.factor_entries);
     shape.nnz_b = static_cast<double>(r.nnz_b);
     shape.complex_scalars = r.complex_scalars;
+    shape.hermitian_factors = r.factor_stats.complex_form == hs::ComplexForm::Hermitian;
     rule_p = hs::eigen_detail::recommended_block_size(shape);
   }
   for (int rep = 0; rep < args.reps; ++rep) {

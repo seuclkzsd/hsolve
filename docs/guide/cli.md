@@ -105,4 +105,5 @@ Python 的 `hsolve.solve(...).config` 返回本次生效的完整配置，存成
   每个 socket 一个 helper 进程，同时做证书的两次计数、分担谱切片；结果与单进程相同。只有一个 NUMA 节点时，它直接
   运行普通的 `hsolve`。见[并行方案](../PARALLEL.md)。
 - `--gpu auto` 只在分解足够大（估计 ≥ 3e12 flops）时使用 GPU；每次惯性计数仍是双精度 LDLᵀ 的精确 Sylvester 惯性，
-  证书的条件与保证与 CPU 路径相同。`report.json` 的 `gpu` 对象记录是否卸载以及原因。
+  证书的条件与保证与 CPU 路径相同。`report.json` 的 `gpu` 对象记录是否卸载以及原因。复厄密问题的原生 LDLᴴ 没有 GPU
+  路径：`auto` 时在 CPU 上做，`on` 时改为分解 2n 阶实嵌入（运算量约两倍）。

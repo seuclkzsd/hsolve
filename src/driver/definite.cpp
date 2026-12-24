@@ -644,6 +644,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     shape.factor_entries = static_cast<double>(fs.factor_entries);
     shape.nnz_b = pencil.b() ? static_cast<double>(pencil.b()->nnz()) : 0.0;
     shape.complex_scalars = is_complex_v<T>;
+    shape.hermitian_factors = fs.complex_form == ComplexForm::Hermitian;
     // Candidate block X, AX, BX (3 nev) and the returned vectors (nev) next to the basis. The memory
     // plan reserved the P4 width: an auto width beyond it is halved back to it without a warning.
     const index_t p_rule = block_size_for(c.cfg, shape);
@@ -752,8 +753,10 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
   }
   InertiaCertificate& cert = rep.certificate;
   const bool count_in_place = cfg.inertia_counter == Toggle::Auto && fac.has_inertia_only_count();
-  const bool on_counter = want_cert && !count_in_place &&
-                         counter_pays(cfg, fac.estimate(), mumps_input_size(pencil), fac.options().threads, 2);
+  const bool on_counter =
+      want_cert && !count_in_place &&
+      counter_pays(cfg, fac.estimate(), mumps_input_size(pencil, fac.stats().complex_form),
+                   fac.options().threads, 2);
   CountSource<T> counts(fac, pencil, on_counter, MainFactors::Release);
   NearestCertifier<T> fast(c, pencil, fac, sigma, detection_off, scale, n2a, n2b, timings);
   // A count or rerun factorization that fails (MUMPS out of memory or another MUMPS error) never
@@ -1163,7 +1166,8 @@ class WindowSolver {
         scale_(scale),
         est_(est),
         n_(pencil.order()) {
-    cost_ = make_cost_model(fac.estimate(), n_, fac.options().threads, is_complex_v<T>);
+    cost_ = make_cost_model(fac.estimate(), mumps_input_size(pencil, fac.stats().complex_form), n_,
+                            fac.options().threads, is_complex_v<T>);
   }
 
   Solution<T> solve();
@@ -1702,6 +1706,7 @@ bool WindowSolver<T>::run_slice(const Slice& s, index_t id) {
   shape.factor_entries = static_cast<double>(fac_.stats().factor_entries);
   shape.nnz_b = pencil_.b() ? static_cast<double>(pencil_.b()->nnz()) : 0.0;
   shape.complex_scalars = is_complex_v<T>;
+  shape.hermitian_factors = fac_.stats().complex_form == ComplexForm::Hermitian;
   const index_t p_rule = slice_block_size_for(cfg, shape);
   const index_t p =
       fit_block_size<T>(c_, n_, sr.nev, 0, 4 * sr.nev + start_columns, p_rule,
@@ -1867,7 +1872,8 @@ bool WindowSolver<T>::helper_slices_pay(index_t c, std::string& why) const {
   if (c_.helpers->options().helper_slices != Toggle::Auto) return true;
   const index_t cc = std::max<index_t>(1, c);
   const double work = cost_.t_factor + static_cast<double>(cc) * cost_.per_pair(cc);
-  const double prep = helper_preparation_s(mumps_input_size(pencil_), fac_.estimate(), 1);
+  const double prep = helper_preparation_s(mumps_input_size(pencil_, fac_.stats().complex_form),
+                                           fac_.estimate(), 1);
   if (work >= prep) return true;
   why = "spectrum slices on the leader: too small for the helpers (a slice ~" + fmt(work) + " s, their preparation ~" +
         fmt(prep) + " s)";

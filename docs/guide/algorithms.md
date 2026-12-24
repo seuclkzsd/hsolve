@@ -31,7 +31,8 @@ $$
 
 离 σ 越近的特征值，|θ| 越大，Krylov 方法对模最大的部分收敛最快。每作用一次 Op 就是一次线性方程组求解，
 所以先分解 K(σ)。σ 落在谱内部时 K(σ) 必然**不定**，不能用 Cholesky；hsolve 用 MUMPS 的对称不定 LDLᵀ 分解
-（Bunch–Kaufman 型 1×1 与 2×2 主元）。复厄密的 K 改为分解它的 2n 阶实对称嵌入：
+（Bunch–Kaufman 型 1×1 与 2×2 主元）。复厄密的 K 用打了补丁的 MUMPS 直接做 LDLᴴ；补丁未覆盖的情形（单精度、BLR、
+没有该补丁的 MUMPS）改为分解它的 2n 阶实对称嵌入，运算量与内存约为两倍：
 
 $$
 E = \begin{bmatrix} \operatorname{Re} K & -\operatorname{Im} K \\ \operatorname{Im} K & \operatorname{Re} K \end{bmatrix},

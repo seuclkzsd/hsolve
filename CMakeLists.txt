@@ -35,8 +35,9 @@ find_package(LAPACK REQUIRED)
 # MUMPS: HSOLVE_MUMPS_ROOT names an install of tools/dev/build_mumps.sh (same library names and
 # sonames as conda-forge's mumps-seq); empty = the environment's conda-forge mumps-seq. The default
 # build (tools/dev/build.sh, HS_MUMPS=source) sets it to MUMPS 5.8.2 built from
-# third_party/mumps/ with patches/mumps-5.8.2-l0-blocking.patch (tools/dev/mumps_cache.sh, P9
-# integration); `HS_MUMPS=env tools/dev/build.sh` or a plain `cmake --preset` without
+# third_party/mumps/ with the patches of patches/ (tools/dev/mumps_cache.sh, P9 integration; the
+# environment's library has no Hermitian LDL^H, so complex problems then run in the real embedding,
+# src/factor/complex_form.hpp); `HS_MUMPS=env tools/dev/build.sh` or a plain `cmake --preset` without
 # -DHSOLVE_MUMPS_ROOT links the environment's. The install's lib/ goes first into the RPATH of
 # executables, shared libraries and the Python module, ahead of the environment's (conda's LDFLAGS
 # carry -rpath $CONDA_PREFIX/lib), so that the dynamic loader picks the rebuilt libraries
@@ -103,9 +104,10 @@ add_library(hsolve ${HSOLVE_SOURCES})
 target_include_directories(hsolve
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+# ${CMAKE_DL_LIBS}: src/factor/complex_form.cpp asks the process for a GPU offload (hsolve/gpu.hpp).
 target_link_libraries(hsolve
   PUBLIC OpenMP::OpenMP_CXX hsolve_options
-  PRIVATE MUMPS::MUMPS LAPACK::LAPACK BLAS::BLAS ZLIB::ZLIB nlohmann_json::nlohmann_json)
+  PRIVATE MUMPS::MUMPS LAPACK::LAPACK BLAS::BLAS ZLIB::ZLIB nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 string(TOUPPER "${CMAKE_BUILD_TYPE}" _bt)
 target_compile_definitions(hsolve PRIVATE
   HSOLVE_VERSION="${PROJECT_VERSION}"

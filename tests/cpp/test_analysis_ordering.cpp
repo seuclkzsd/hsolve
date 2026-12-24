@@ -575,6 +575,8 @@ TEST(FactorBlockAnalysis, DeclaredBlocksKeepTheInertiaAndSingularDetection) {
       hs::FactorOptions fo;
       fo.ordering = ordering;
       fo.block_analysis = blocks;
+      fo.complex_form =
+          hs::ComplexForm::RealEmbedding;  // the blocks are its pairs (Re x_i, Im x_i)
       auto f = hs::make_mumps_factorization<cplx>(fo);
       f->analyze(pencil, 1.0, 0.0);
       EXPECT_TRUE(f->stats().block_analysis) << "ordering " << ordering << " blocks " << blocks;
@@ -600,6 +602,7 @@ TEST(FactorBlockAnalysis, AutoFollowsTheComplexFractionAndIgnoresGivenOrders) {
   hs::FactorOptions fo;
   fo.ordering = 0;
   fo.block_analysis = -1;
+  fo.complex_form = hs::ComplexForm::RealEmbedding;  // the blocks are its pairs (Re x_i, Im x_i)
   auto f = hs::make_mumps_factorization<cplx>(fo);
   f->analyze(pencil, 1.0, -1.0);
   EXPECT_FALSE(f->stats().block_analysis);  // about 10% of the couplings are complex

@@ -225,6 +225,10 @@ seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[
   事件日志的 `krylov_schur` 事件。
 - `factor_stats` 只统计主分解对象（分析、分解、回代次数与时间、估计）；InertiaCounter 的分析与计数
   不在其中，只计入 `time_certificate_s`（事件日志：`inertia_counter`、`main_factors_released`）。
+  因子条目与 flops 以实数计（复数条目为 2 个实数）。
+- `factor_stats.complex_form`（只在矩阵为复数时有）：主分解的形式，`"hermitian"` 为 n 阶 LDLᴴ，`"real_embedding"` 为 2n 阶
+  实对称嵌入，此时 `complex_form_reason` 写明原因（`"requested"`、`"single precision"`、`"BLR"`、`--gpu on`，或所链接的
+  MUMPS 没有厄密 LDLᴴ；DESIGN §3.4）。`null_pivots` 在实嵌入中每个特征值计两次。
 - **计时**（五个互斥阶段，`docs/DESIGN.md` §3.6-0）：
   `time_total_s == time_setup_s + time_factor_s + time_iterate_s + time_verify_s + time_certificate_s`，
   各项 ≥ 0。`time_setup_s`：输入检查、范数估计、问题类型判定、规划；`time_factor_s`：**每一次**符号

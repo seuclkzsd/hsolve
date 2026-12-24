@@ -75,10 +75,12 @@ struct ShiftInvertShape {
   index_t n = 0;                ///< order of the pencil (complex scalars: the complex order)
   index_t nev = 0;              ///< wanted pairs of the run
   double factor_entries = 0.0;  ///< entries of the factors of the run's shift
-                                ///< (FactorStats::factor_entries; complex scalars: of MUMPS's real
-                                ///< embedding of order 2n). See "Reproducibility" above.
+                                ///< (FactorStats::factor_entries: real numbers). See
+                                ///< "Reproducibility" above.
   double nnz_b = 0.0;           ///< stored nonzeros of the inner-product matrix B (0: B = I)
   bool complex_scalars = false;
+  bool hermitian_factors = false;  ///< complex scalars: factors of K (Hermitian LDL^H, two real
+                                   ///< numbers per entry), not of the real embedding of order 2n
 };
 
 /// Modelled seconds of one block step of width p (one operator application to p columns plus the

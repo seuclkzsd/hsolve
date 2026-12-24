@@ -64,6 +64,14 @@ struct EnumNames<CertificateMode> {
                                                                       {CertificateMode::Off, "off"}};
 };
 
+template <>
+struct EnumNames<ComplexForm> {
+  static constexpr std::pair<ComplexForm, const char*> kList[] = {
+      {ComplexForm::Auto, "auto"},
+      {ComplexForm::Hermitian, "hermitian"},
+      {ComplexForm::RealEmbedding, "real_embedding"}};
+};
+
 template <class E>
 const char* enum_name(E e) {
   for (const auto& [v, s] : EnumNames<E>::kList)
@@ -117,28 +125,33 @@ json factor_options_json(const FactorOptions& o) {
 }
 
 json factor_stats_json(const FactorStats& s) {
-  return {{"analyze_s", s.analyze_s},
-          {"factorize_s", s.factorize_s},
-          {"solve_s", s.solve_s},
-          {"factorizations", s.factorizations},
-          {"solves", s.solves},
-          {"rhs_solved", s.rhs_solved},
-          {"estimate",
-           {{"factor_entries", s.estimate.factor_entries},
-            {"incore_mb", s.estimate.incore_mb},
-            {"ooc_mb", s.estimate.ooc_mb},
-            {"blr_incore_mb", s.estimate.blr_incore_mb},
-            {"blr_ooc_mb", s.estimate.blr_ooc_mb},
-            {"flops", s.estimate.flops}}},
-          {"factor_entries", s.factor_entries},
-          {"factor_mb_used", s.factor_mb_used},
-          {"workspace_reserved_mb", s.workspace_reserved_mb},
-          {"null_pivots", s.null_pivots},
-          {"delayed_pivots", s.delayed_pivots},
-          {"workspace_retries", s.workspace_retries},
-          {"ooc_switches", s.ooc_switches},
-          {"last_info1", s.last_info1},
-          {"last_info2", s.last_info2}};
+  json j = {{"analyze_s", s.analyze_s},
+            {"factorize_s", s.factorize_s},
+            {"solve_s", s.solve_s},
+            {"factorizations", s.factorizations},
+            {"solves", s.solves},
+            {"rhs_solved", s.rhs_solved},
+            {"estimate",
+             {{"factor_entries", s.estimate.factor_entries},
+              {"incore_mb", s.estimate.incore_mb},
+              {"ooc_mb", s.estimate.ooc_mb},
+              {"blr_incore_mb", s.estimate.blr_incore_mb},
+              {"blr_ooc_mb", s.estimate.blr_ooc_mb},
+              {"flops", s.estimate.flops}}},
+            {"factor_entries", s.factor_entries},
+            {"factor_mb_used", s.factor_mb_used},
+            {"workspace_reserved_mb", s.workspace_reserved_mb},
+            {"null_pivots", s.null_pivots},
+            {"delayed_pivots", s.delayed_pivots},
+            {"workspace_retries", s.workspace_retries},
+            {"ooc_switches", s.ooc_switches},
+            {"last_info1", s.last_info1},
+            {"last_info2", s.last_info2}};
+  if (s.complex_form != ComplexForm::Auto) {  // complex matrices only
+    j["complex_form"] = enum_name(s.complex_form);
+    if (!s.complex_form_reason.empty()) j["complex_form_reason"] = s.complex_form_reason;
+  }
+  return j;
 }
 
 }  // namespace

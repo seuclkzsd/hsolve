@@ -33,7 +33,7 @@ void note(Ctx& c, const std::string& what) {
 // (MainFactors::Release; a rerun refactorizes at sigma), and the two counts at once must fit what
 // the budget then leaves for counts (count_allowance_mb, charged with the helpers' memory).
 double helper_preparation_s(const MumpsInputSize& in, const FactorEstimate& e, int analyses) {
-  return analyses * model_analysis_s(in.order, in.entries, static_cast<double>(e.factor_entries)) + kHelperMessageS;
+  return analyses * model_analysis_s(in, e) + kHelperMessageS;
 }
 
 namespace {
@@ -86,7 +86,8 @@ bool concurrent_counts(Ctx& c, CountSource<T>& counts, double& a, double& b, dou
   // on the helpers both at once take one count at kHelperCountSlowdown of the leader's speed after
   // their preparation (helper_preparation_s): they pay when (2 - kHelperCountSlowdown) counts
   // outweigh it. Each helper analyses its counter directly on the leader's pivot order.
-  const double prep = helper_preparation_s(mumps_input_size(counts.pencil()), fac.estimate(), 1);
+  const double prep = helper_preparation_s(
+      mumps_input_size(counts.pencil(), fac.stats().complex_form), fac.estimate(), 1);
   if (hp.options().helper_counts == Toggle::Auto && factorize_s > 0 &&
       (2.0 - kHelperCountSlowdown) * kCounterCountShare * factorize_s < prep) {
     note(c, "certificate counts on the leader: too cheap for the helpers (main factorization " + fmt(factorize_s) +

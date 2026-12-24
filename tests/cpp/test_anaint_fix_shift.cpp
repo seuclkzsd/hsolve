@@ -36,7 +36,10 @@ struct Outcome {
 template <class T>
 class ScriptedFactorization final : public hs::SparseFactorization<T> {
  public:
-  explicit ScriptedFactorization(std::map<double, Outcome> script) : script_(std::move(script)) {}
+  ScriptedFactorization(std::map<double, Outcome> script, hs::ComplexForm form)
+      : script_(std::move(script)) {
+    stats_.complex_form = form;
+  }
   void analyze(const hs::ShiftedPencil<T>&, double, double) override {}
   hs::FactorEstimate estimate() const override { return {}; }
   bool factorize(double alpha, double beta) override {
@@ -77,13 +80,16 @@ constexpr double kScale = 1.0;
 const double kPerturbed = kSigma + 1e-8 * kScale;
 
 template <class T>
-Result run(std::map<double, Outcome> script, bool on_eigenvalue = false, index_t max_shift_retries = 5) {
+Result run(std::map<double, Outcome> script, bool on_eigenvalue = false,
+           index_t max_shift_retries = 5,
+           hs::ComplexForm form = hs::is_complex_v<T> ? hs::ComplexForm::RealEmbedding
+                                                      : hs::ComplexForm::Auto) {
   hs::SolverConfig cfg;
   cfg.max_shift_retries = max_shift_retries;
   hs::SolveReport rep;
   hs::driver::PhaseClock clock;
   hs::driver::Ctx c{cfg, nullptr, rep, clock};
-  ScriptedFactorization<T> fac(std::move(script));
+  ScriptedFactorization<T> fac(std::move(script), form);
   Result r;
   r.sigma = hs::driver::factorize_near(c, fac, kSigma, kScale, r.detection_off, on_eigenvalue);
   r.shift_retries = rep.shift_retries;
@@ -111,6 +117,20 @@ TEST(AnaintFixShift, IsolatedEigenvalueTakesThePerturbedShift) {
     ASSERT_EQ(r.calls.size(), 2u) << complex;
     EXPECT_EQ(r.calls[1], std::make_pair(kPerturbed, true)) << complex;
   }
+}
+
+// With the Hermitian LDL^H of a complex pencil a null pivot is an eigenvalue: one takes the
+// perturbed shift, two (one eigenvalue's worth in the embedding) are a cluster.
+TEST(AnaintFixShift, HermitianFormHasOneNullPivotPerEigenvalue) {
+  const auto form = hs::ComplexForm::Hermitian;
+  const Result one = run<cplx>({{kSigma, {1, false}}}, false, 5, form);
+  EXPECT_EQ(one.sigma, kPerturbed);
+  EXPECT_FALSE(one.detection_off);
+  EXPECT_EQ(one.shift_retries, 1);
+  const Result two = run<cplx>({{kSigma, {2, false}}}, false, 5, form);
+  EXPECT_EQ(two.sigma, kSigma);
+  EXPECT_TRUE(two.detection_off);
+  EXPECT_EQ(two.shift_retries, 2);
 }
 
 // Several eigenvalues' worth of null pivots at sigma0 (the nested dissections' factors on

@@ -39,6 +39,7 @@ inline void put(Writer& w, const FactorOptions& o) {
   w.pod(o.precision);
   w.pod(o.ordering);
   w.pod(o.ordering_threads);
+  w.pod(o.complex_form);
   w.pod(o.block_analysis);
   w.pod(o.scaling);
   w.pod(o.threads);
@@ -60,6 +61,7 @@ inline FactorOptions get_factor_options(Reader& r) {
   o.precision = r.pod<FactorPrecision>();
   o.ordering = r.pod<int>();
   o.ordering_threads = r.pod<int>();
+  o.complex_form = r.pod<ComplexForm>();
   o.block_analysis = r.pod<int>();
   o.scaling = r.pod<int>();
   o.threads = r.pod<int>();

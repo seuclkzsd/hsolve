@@ -177,6 +177,8 @@ double model_solve_s(const FactorEstimate& e);                               ///
 /// input with `entries` upper-triangle entries whose factors hold `factor_entries` (the analysis
 /// estimate), fitted on the data cases (steps.cpp). MUMPS' analysis is sequential: no threads.
 double model_analysis_s(double order, double entries, double factor_entries);
+struct MumpsInputSize;
+double model_analysis_s(const MumpsInputSize& in, const FactorEstimate& e);
 /// An InertiaCounter count (inertia-only factorization) saves this fraction of a factorization.
 constexpr double kCounterSaving = 0.13;
 /// A nested-dissection analysis (SCOTCH, or METIS for deterministic runs: nd_ordering) costs this
@@ -186,10 +188,17 @@ constexpr double kCounterSaving = 0.13;
 /// ordering as before on every data case).
 constexpr double kNdAnalysisOverAmd = 7.0;
 
+/// The matrix MUMPS factorizes. Factor estimates count real numbers (FactorEstimate); what depends
+/// on the pattern - fill ratios, symbolic work - divides them by `reals`.
 struct MumpsInputSize {
-  double order = 0.0;    ///< n, or 2n for complex T (real symmetric embedding)
+  double order = 0.0;    ///< n, or 2n for the real embedding of a complex pencil
   double entries = 0.0;  ///< upper-triangle entries passed to MUMPS
+  double reals = 1.0;    ///< real numbers per entry: 2 for the Hermitian LDL^H of a complex pencil
 };
+/// `form`: FactorStats::complex_form of the factorization (ignored for real T); without it, the
+/// form a default factorization has in this process.
+template <class T>
+MumpsInputSize mumps_input_size(const ShiftedPencil<T>& pencil, ComplexForm form);
 template <class T>
 MumpsInputSize mumps_input_size(const ShiftedPencil<T>& pencil);
 
@@ -276,9 +285,9 @@ class DriverShiftInvert final : public LinearOperator<T> {
 template <class T>
 double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double scale, bool& detection_off,
                       bool on_eigenvalue = false);
-/// Eigenvalues the null pivots of a factorization stand for: a complex T factorizes the real
-/// embedding, in which every eigenvalue appears twice.
-index_t near_null_eigenvalues(index_t null_pivots, bool complex_scalars);
+/// Eigenvalues the null pivots of a factorization stand for: in the real embedding of a complex
+/// matrix (FactorStats::complex_form) every eigenvalue appears twice.
+index_t near_null_eigenvalues(index_t null_pivots, bool real_embedding);
 
 /// Refactorize K(sigma) the way factorize_near() did (needed after certificate factorizations).
 /// No-op when the object already holds exactly that factorization (Ctx::held).
@@ -583,12 +592,16 @@ constexpr int kOrderingScotch = 3;
 bool taken_on_prediction(int ordering);
 
 /// Sizes of the graphs the orderings work on: MUMPS orders its input (mumps_input_size), hsolve's
-/// nested dissection the same graph - or, for a complex pencil whose couplings are mostly complex,
-/// the n-vertex graph of K (compute_ordering's Embedding::Auto rule), with pencil.nnz() entries.
+/// nested dissection the same graph - or, for the real embedding of a complex pencil whose
+/// couplings are mostly complex, the n-vertex graph of K (compute_ordering's Embedding::Auto rule),
+/// with pencil.nnz() entries.
 struct OrderingInput {
   MumpsInputSize mumps;
   MumpsInputSize nd;
 };
+template <class T>
+OrderingInput ordering_input(const ShiftedPencil<T>& pencil,
+                             ComplexForm form);  ///< as mumps_input_size
 template <class T>
 OrderingInput ordering_input(const ShiftedPencil<T>& pencil);
 
@@ -639,9 +652,10 @@ double planned_numeric_s(const OrderingModel& m, const SolverConfig& cfg, const 
 double planned_numeric_s(const SolverConfig& cfg, const PlannedWork& w, const MumpsInputSize& in, double flops,
                          double entries, int threads, double amd_fill = 0.0);
 /// Predicted (flops, entries) of `ordering` on an input whose AMD analysis estimated `amd`
-/// (pencil_nnz: upper entries of the pencil), scaled from the actual estimate `anchor` of the
-/// analysed ordering `anchor_ordering` (AMD itself, or a nested dissection: the relative
-/// prediction between two nested dissections is much tighter than from AMD).
+/// (pencil_nnz: upper entries of the pencil, times MumpsInputSize::reals), scaled from the actual
+/// estimate `anchor` of the analysed ordering `anchor_ordering` (AMD itself, or a nested
+/// dissection: the relative prediction between two nested dissections is much tighter than from
+/// AMD).
 std::pair<double, double> predicted_shape(const OrderingModel& m, int ordering, const FactorEstimate& amd,
                                           double pencil_nnz, int anchor_ordering, const FactorEstimate& anchor);
 std::pair<double, double> predicted_shape(int ordering, const FactorEstimate& amd, double pencil_nnz,
@@ -658,7 +672,7 @@ struct OrderingPricer {
   const SolverConfig& cfg;
   PlannedWork work;
   OrderingInput in;
-  double pencil_nnz = 0.0;
+  double pencil_nnz = 0.0;  ///< upper entries of the pencil, times in.mumps.reals
   int threads = 1;
   double cap_mb = 0.0;  ///< in-core cap of the factors (0: none)
   FactorEstimate amd;   ///< the probe's estimate
@@ -716,7 +730,9 @@ struct CostModel {
   index_t best_slice() const;
 };
 
-CostModel make_cost_model(const FactorEstimate& est, index_t n, int threads, bool complex_scalars);
+/// `in`: the matrix the estimate describes; n and complex_scalars: the vectors of the basis.
+CostModel make_cost_model(const FactorEstimate& est, const MumpsInputSize& in, index_t n,
+                          int threads, bool complex_scalars);
 
 // ------------------------------------------------------------------------------ threads
 

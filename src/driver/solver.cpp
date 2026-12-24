@@ -401,9 +401,10 @@ Solution<T> solve_with_factors(Ctx& c, const ShiftedPencil<T>& pencil, const Dia
     tb.reset();
     const FactorEstimate est = fac->estimate();
     driver::HpdProofOptions po;
-    po.max_seconds = driver::kBProofBudget * driver::factorization_s(driver::mumps_input_size(pencil), est.flops,
-                                                                    static_cast<double>(est.factor_entries),
-                                                                    fopts.threads);
+    po.max_seconds =
+        driver::kBProofBudget *
+        driver::factorization_s(driver::mumps_input_size(pencil, fac->stats().complex_form),
+                                est.flops, static_cast<double>(est.factor_entries), fopts.threads);
     // Its memory: what the budget leaves beside the process now (the proof's arrays are freed
     // before anything else is allocated), and at most the factorization cap.
     po.max_bytes = std::max(0.0, driver::budget_left(c));

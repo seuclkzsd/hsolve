@@ -107,7 +107,7 @@ src/eigen    厚重启 Lanczos（厄密 Krylov-Schur）与一般 Krylov-Schur（
         │        ↑ 只依赖 include/hsolve/linear_operator.hpp、eigen.hpp 与 src/linalg
 src/ops      LinearOperator 实现：CsrOperator（A）、ShiftInvertOperator（(A−σB)⁻¹B，可选迭代修正）、
         │    FactorSolveOperator（K⁻¹，预条件子用）
-src/factor   MUMPS：分析/估计/分解/多右端回代/惯性；复数走实嵌入；InertiaCounter（只计惯性）；
+src/factor   MUMPS：分析/估计/分解/多右端回代/惯性；复厄密走 LDLᴴ（或实嵌入）；InertiaCounter（只计惯性）；
         │    自研并行嵌套剖分 compute_ordering（以 PERM_IN 交给 MUMPS）
 src/sparse   CsrMatrix 工具、SpMV/SpMM 与融合残差 shifted_residual（运行时分派：Reference / Portable /
              AVX-512）、ShiftedPencil（上三角并模式，无散射映射）、实嵌入、厄密化
@@ -242,9 +242,10 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
   快路径，§3.5）是同类核，暂归 eigen；是否并入 dense_ops 由维护者决定。
 
 ### 3.4 factor（`include/hsolve/factor.hpp`）
-- 唯一后端 MUMPS 5.8（顺序版 + OpenMP）。**一条分解路径且始终有惯性**：实数 SYM=2（LDLᵀ，
-  2×2 主元）；复数经实对称嵌入 E（2n 阶，SYM=2）——求解 E[Re x; Im x] = [Re b; Im b]，
-  惯性(K) = 惯性(E)/2。（MUMPS 复数 SYM=2 是复对称而非厄密。）
+- 唯一后端 MUMPS 5.8（顺序版 + OpenMP）。**每条分解路径都有惯性**：实数 SYM=2（LDLᵀ，
+  2×2 主元）；复厄密 K 有两种形式（`ComplexForm`，见下「复厄密 LDLᴴ」）：打补丁的 zmumps 直接做
+  n 阶 LDLᴴ（默认），或实对称嵌入 E（2n 阶，SYM=2）——求解 E[Re x; Im x] = [Re b; Im b]，
+  惯性(K) = 惯性(E)/2。（未打补丁的 MUMPS 复数 SYM=2 是复对称而非厄密。）
 - 接口：`analyze(pencil, α, β)`（以 αA+βB 作代表值，分析期匹配/缩放会用到数值）、`estimate()`、
   `[[nodiscard]] bool factorize(α, β)`、`solve(b, nrhs, ldb)`（多右端一次调用）、`inertia()`、
   `set_out_of_core()`、`set_null_pivot_detection(on)`、`release_factors()`。
@@ -253,7 +254,7 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
     CNTL(3)=0 时 3600 阶精确奇异矩阵也会「成功」分解。默认值经 P1 实测标定：双精度 1e-8、单精度
     `single_null_pivot_tol` 1e-4（单精度只能部分检测）；检测是依赖消去顺序的启发式，「近奇异但
     非奇异」的保证相对于 ‖K‖（即 scale）而非 |λ|；漏检时分解成功、位移反演照常工作。
-    复数时 INFOG(12) 为奇数视为奇异。
+    实嵌入的 INFOG(12) 为奇数视为奇异（成对的特征值被数成一个）；LDLᴴ 没有这条旁证，与实数问题同一判据。
   - `FactorOptions::deterministic`（ICNTL(48)=0，factor 层默认 true）使同一线程数下的分解与回代
     逐位可复现；**driver 默认 `SolverConfig::deterministic = false`**（ICNTL(48)=1，L0-OpenMP 子树
     并行：三角回代约快 1.75×，结果只在容差内可复现，5ccb144）。L0-OpenMP 下分解必须用其分析时的
@@ -412,6 +413,24 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
     完全求和的右端行数等于 N 时，用一个 OpenMP 团队并行遍历前沿，将各自的连续右端区间写入 RHSINTR，
     并省去未使用的 MPI 缓冲区分配。排列与缩放保持原计算，输出区间互不重叠；N < 32768 或前沿数 < 64
     仍走原路径。四种算术类型均应用，默认构建包含此补丁；实验与逐元素检查见 `results/p14_measurements.md`。
+  - **复厄密 LDLᴴ**：`patches/mumps-5.8.2-hermitian.patch` 使 zmumps 的 SYM=2 路径在 KEEP(457)=1 时按厄密矩阵分解
+    （P A Pᵀ = L D Lᴴ：实 1×1 与厄密 2×2 主元，INFOG(12) 为负特征值个数；0 时行为同 MUMPS）。n 阶复数分解的
+    flops 与因子存储都是 2n 阶实嵌入的一半。实现 `MumpsFactorization<cplx, cplx>`。
+    - **不允许静默出错**：未打补丁的 zmumps 忽略 KEEP(457)，把 K 当复对称矩阵分解，报告 0 个负主元而不报错。
+      因此每个进程首次使用前以三个小矩阵检验所链接的库（`hermitian_probe()`，`src/factor/complex_form.cpp`：复数
+      非对角元；2×2 主元；9×9 网格，惯性由稠密特征值给出；各核对惯性与解），不通过即用实嵌入。
+    - **形式的选择**（`FactorOptions::complex_form` = Auto，`resolve_complex_form`）：补丁未覆盖处用实嵌入——检验不
+      通过、单精度、BLR（含只取 BLR 估计）、GPU 模式 `on`（卸载只有 dgemm；`auto` 时仍用 LDLᴴ，它省下的一半运算远多于
+      GPU 的收益，§3.10）；明确要求 LDLᴴ 而不可行时抛 Unsupported。
+      `FactorStats::complex_form` / `complex_form_reason` 记录结果与原因，报告写入 `factor_stats`。补丁在 MUMPS 一侧
+      再设一道防线：KEEP(457)=1 时多进程、分布式或单元输入、Schur、BLR、秩揭示、行列式、迭代修正、误差分析、零空间、
+      A⁻¹ 元素一律返回 INFO(1) = −800，而不是走到未改共轭的代码。
+    - **单位**：`FactorEstimate`、`FactorStats` 的因子条目与 flops 都以实数计（LDLᴴ 每个复数条目 2 个实数、每次复数运算
+      4 个实数 flops），两种形式与实数问题因而可比；代价模型凡只看稀疏结构的量（符号分析、填充比）再除以
+      `MumpsInputSize::reals`。
+    - 主元顺序在两种形式间换算（n ↔ 2n，`set_pivot_order` 两种都接受；2n → n 时每个顶点取它两个变量中靠后的位置，
+      这样它留在含有其中任一变量的分隔集里），InertiaCounter 的双精度计数即使主对象是单精度或 BLR 的嵌入也用 LDLᴴ。
+    - 路径上每个例程改或不改的理由、测试与实测见 `results/hermitian_ldlh.md`。
   - **默认构建与回退**（P9 集成，`tools/dev/build.sh`、`tools/dev/mumps_cache.sh`）：`build.sh` 的每个预设先运行
     `mumps_cache.sh ensure`（在 guard 下）：默认配置 = `build_mumps.sh` 的可移植默认值（nocona -O2）+ L0 分块补丁 + 主元极值补丁 + 本地右端整理补丁 + 复厄密补丁，
     安装在 `$HS_MUMPS_CACHE/mumps-5.8.2-<key>`（默认 `build/deps/`；集群节点共用 `$HOME/deps/mumps-cache`），key 为
@@ -442,13 +461,13 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
     生成器 ⇒ **排列与线程数无关，逐位相同**。`imbalance` ∈ [1, 1.5]（默认 1.2；1.5 在三维实例上
     flops +14..+70%，更大时退化），越界抛 InvalidInput。总是开自己的并行区并等待全部任务，可在
     并行区内调用（无嵌套并行时单线程、结果相同）。
-  - 复数铅笔：至少一半的非对角耦合为复数时排 K 的 n 顶点图并把每个顶点的两个嵌入变量相继消去
-    （Compressed），否则排 2n 顶点的嵌入图（Full；`OrderingOptions::embedding` 可强制）。
+  - 复数铅笔：LDLᴴ 排 K 的 n 顶点图。实嵌入时，至少一半的非对角耦合为复数则排 K 的 n 顶点图并把每个顶点的
+    两个嵌入变量相继消去（Compressed），否则排 2n 顶点的嵌入图（Full；`OrderingOptions::embedding` 可强制）。
   - 接入 MUMPS：`FactorOptions::ordering = kOrderingNestedDissection`（10）时 analyze 先算排列，以
     PERM_IN（ICNTL(7)=1）交给 MUMPS；`ordering_threads`（0 = `threads`）为排序线程数；
     `FactorStats::ordering_s` 是 analyze_s 中排序所占部分。同一分析给定排列的部分只需 0.03–0.08 s
     （n ≈ 1e5）、0.5–0.6 s（n = 1e6）。
-  - `FactorOptions::block_analysis`（1 开、0 关（默认）、−1 自动：至少一半耦合为复数时开）：复数时
+  - `FactorOptions::block_analysis`（1 开、0 关（默认）、−1 自动：至少一半耦合为复数时开；只用于实嵌入）：复数时
     以 ICNTL(15)=1 把嵌入的 {i, n+i} 声明为块，MUMPS 自己的排序便排 n 顶点图（全复数测例 SCOTCH
     分析 3.0 → 0.30 s；Bloch Yee（3% 复耦合）METIS flops 2.24e12 → 2.69e12，故默认关）；
     `FactorStats::block_analysis` 记录是否生效。
@@ -580,11 +599,11 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
     q 为显式块宽 p、自动时 min(p, 4)。P3 的
     eigen 层测量（相同精度下几何平均 1.36–1.41×）由 driver 端到端测量取代（`results/p4_measurements.md` §3）。
 - **块宽规则**（P5c，`src/eigen/block_rule.*`，eigen 内部、供 driver 用；纯函数，不读计时）：
-  `recommended_block_size(ShiftInvertShape{n, nev, factor_entries, nnz_b, complex_scalars})`，
-  factor_entries 为该运行位移处分解的因子条目（复数为实嵌入的），在 p ∈ `kRuleWidths` = {1, 2, 4, 8} 中
+  `recommended_block_size(ShiftInvertShape{n, nev, factor_entries, nnz_b, complex_scalars, hermitian_factors})`，
+  factor_entries 为该运行位移处分解的因子条目（以实数计），在 p ∈ `kRuleWidths` = {1, 2, 4, 8} 中
   选 步数比 × 每步代价 最小者：
   - 每步代价 `modelled_step_seconds`：一次 p 列回代 apply(p) = a + b·p（p = 1 时 1.1·(a + b)，MUMPS 的
-    单右端回代走另一条 BLAS2 路径），a、b 由因子条目、n_eff（复数 2n）与小波前项 n_eff²/条目拟合；加一步
+    单右端回代走另一条 BLAS2 路径），a、b 由因子条目、n_eff（复数 2n）与小波前项 n_eff²/条目（LDLᴴ 减半：n²/复数条目）拟合；加一步
     块正交化（按自动 ncv 下平均基大小与 nnz(B) + n_eff）。常数在 16 线程测量槽标定（`bench/blocktune_sweep.cpp`，
     17 个测例），16 线程以外未专门测量。
   - 步数比 `relative_block_steps(p, nev)`：互不相同特征值时块步数相对 p = 1 作用次数之比，p = 2 / 4 / 8 在
@@ -933,7 +952,7 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
      - 给定顺序的分析（MUMPS 带 PERM_IN：自研嵌套剖分交出排列、InertiaCounter 复用主顺序），也是每种分析
        的下限，[0.58, 1.56]；
      - 自研嵌套剖分：单线程功 W = w_v·顶点 + w_e·边 + w_fe·因子条目 [0.66, 1.24]；p 线程 W·(s + (1 − s)/p)，
-       s = 0.222 为 16 线程实测的中位数（四分位 0.13、0.31；P5c 的 0.383 来自 taskwait 缺陷，§3.4）；复数铅笔至少
+       s = 0.222 为 16 线程实测的中位数（四分位 0.13、0.31；P5c 的 0.383 来自 taskwait 缺陷，§3.4）；复数铅笔为 LDLᴴ 或至少
        一半的耦合为复数时排 n 顶点图（与 `compute_ordering` 的 Embedding::Auto 一致）；图的顶点与边按合并不可区分
        顶点之后计（`ordering::indistinguishable_ratio`：闭邻域的哈希沿边比较，不建图；剩 r 的顶点、约 r² 的边）——
        P5c 的 W 在 ss-tem152078 上偏差 2.1 倍正是因为它；
@@ -974,7 +993,7 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
      剖分——SCOTCH，`deterministic = true` 时 METIS（5，固定种子）；该路径总是 deterministic，所以实际是
      AMD 或 METIS。模型：t_分解 ≈ 6e-7·order + flops/(12 GF/s·线程)，t_回代 ≈ 16 B·条目/12 GB/s；AMD 分析
      `model_analysis_s` = 3.4e-7 s·order + 2.5e-8 s·输入上三角条目 + 3.6e-10 s·AMD 因子条目（42 个数据测例
-     的相对最小二乘拟合，order 为 MUMPS 输入阶数，复数为 2n）；嵌套剖分分析代价 = 7 × 该值
+     的相对最小二乘拟合，order 为 MUMPS 输入阶数，实嵌入为 2n）；嵌套剖分分析代价 = 7 × 该值
      （`kNdAnalysisOverAmd`）；AMD 填充比 > 20 视为三维型（ND 保留 0.35 flops、0.6 条目），否则（0.6、
      0.85）；预计分解次数 = 1 + 2（有证书）+ 1（有 B），回代次数 max(40, 3k)（interval 以 k = 32 计）。
      `model_analysis_s` / `model_factor_s` / `model_solve_s` 另供证书的 `counter_pays` 与 auto 选择（缺实测值时）
@@ -1074,7 +1093,7 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
    至多 3 轮（1.1 起；之前为一轮，每步直接覆盖原向量）。事件 `rescue` 每轮一条：修正的对数、接受与拒绝的
    步数、合并掉的相关列、本轮前后的最大 η。仍不达标则 accepted=false。η > max(1e-6, tol) 的对视为幽灵，
    不计入找到数。
-8. **完备性检验（nearest，HEP/GHEP；复数经实嵌入同样可用）**：方法由 `SolverConfig::certificate` 选（P5，
+8. **完备性检验（nearest，HEP/GHEP；复数经 LDLᴴ 或实嵌入同样可用）**：方法由 `SolverConfig::certificate` 选（P5，
    `src/driver/certificate.*` 的 `NearestCertifier`，每次求解一个对象、跨轮保留起始缩放、计数器与失败过的方法；
    `inertia_check = off` 或 `certificate = off` 时不做，报告 note 为 "disabled by configuration"）。
    - 窗口（各方法相同）：r = max|λᵢ − σ|（选中的对），a ≤ σ − r、b ≥ σ + r，各自推到与更外侧最近的 Ritz
@@ -1570,7 +1589,8 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
   计数相同）syn-mem27-100 1.069×、yee-pec-box-1e6 1.058×，即分解的节省，回代不变；n ≤ 2.6e5
   的三维测例上 `on` 为 0.72–0.97×（0.27–0.4 s 的初始化、没有值得卸载的调用），5.1e5 上持平。
 - **模式与进程级状态**（`offload`）：`off`（默认：不加载任何 CUDA 库，与今天的 CPU 路径完全相同）、`auto`（某次分解的
-  MUMPS 估计 RINFOG(1) ≥ `auto_min_flops` = 3e12 时才用 GPU：1e5 规模的测例永远不碰 CUDA）、`on`（每次分解都开窗口，
+  MUMPS 估计 RINFOG(1) ≥ `auto_min_flops` = 3e12 时才用 GPU：1e5 规模的测例永远不碰 CUDA；复厄密的 LDLᴴ 只有 zgemm，
+  不卸载）、`on`（每次分解都开窗口，
   逐调用的模型仍把不划算的调用留在 CPU）。设置：环境变量 `HS_GPU`、`hsolve --gpu off|auto|on`（经
   `include/hsolve/gpu.hpp` 的 dlsym 找到 hook 的 C 入口 `hsolve_gpu_set_mode`），调参 `HS_GPU_OPTS`（`device`、`mem_mb`、
   `slot_mb`、`chunk_kb`（≤ `slot_mb`，更大的取 `slot_mb`）、`pack`、`slots`、`min_gflop`、`cpu_gflops`、`host_gbs`、

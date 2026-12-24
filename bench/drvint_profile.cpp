@@ -159,10 +159,17 @@ void exp_analysis(const Args& args, const hs::ShiftedPencil<T>& pencil, double s
     }
   }
   const auto in = hs::driver::mumps_input_size(pencil);
-  emit({{"exp", "analysis"}, {"order", in.order}, {"entries", in.entries}, {"amd_s", median(t_amd)},
-        {"scotch_s", median(t_nd)}, {"amd_s_all", t_amd}, {"scotch_s_all", t_nd},
-        {"model_amd_s", hs::driver::model_analysis_s(in.order, in.entries, static_cast<double>(e_amd.factor_entries))},
-        {"amd_flops", e_amd.flops}, {"amd_entries", e_amd.factor_entries}, {"scotch_flops", e_nd.flops},
+  emit({{"exp", "analysis"},
+        {"order", in.order},
+        {"entries", in.entries},
+        {"amd_s", median(t_amd)},
+        {"scotch_s", median(t_nd)},
+        {"amd_s_all", t_amd},
+        {"scotch_s_all", t_nd},
+        {"model_amd_s", hs::driver::model_analysis_s(in, e_amd)},
+        {"amd_flops", e_amd.flops},
+        {"amd_entries", e_amd.factor_entries},
+        {"scotch_flops", e_nd.flops},
         {"scotch_entries", e_nd.factor_entries},
         {"model_factor_amd_s", hs::driver::model_factor_s(e_amd, in.order, args.threads)},
         {"model_factor_scotch_s", hs::driver::model_factor_s(e_nd, in.order, args.threads)}});
@@ -202,8 +209,7 @@ void exp_counter(const Args& args, const hs::ShiftedPencil<T>& pencil, double si
   const auto in = hs::driver::mumps_input_size(pencil);
   const double model_saving =
       2 * hs::driver::kCounterSaving * hs::driver::model_factor_s(fac->estimate(), in.order, args.threads);
-  const double model_an =
-      hs::driver::model_analysis_s(in.order, in.entries, static_cast<double>(fac->estimate().factor_entries));
+  const double model_an = hs::driver::model_analysis_s(in, fac->estimate());
   emit({{"exp", "counter"}, {"ordering", ordering}, {"lower", lower}, {"upper", upper},
         {"main_factorize_s", median(t_main_fact)}, {"main_pair_s", mp}, {"counter_analyze_s", an},
         {"counter_pair_s", cp}, {"count_saving", 1.0 - cp / mp}, {"net_saving_s", mp - cp - an},
