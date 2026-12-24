@@ -169,6 +169,8 @@ x ← x − K̃⁻¹(A − ρB)x（ρ 为 Rayleigh 商；对任意近似分解 K
   （SmallestAlgebraic：位移以下；LargestAlgebraic：以上），并直接复用该端点计数时的分解。
 - **代数最小 / 最大 k 个**：窗口 (−∞, U] / [L, +∞) 的端点由惯性搜索确定（以谱两端的 Ritz 估计为种子，
   多算几对比再做一次计数便宜时停止细化），再在端点做单边运行；B 正定的广义问题也适用（P2 为 Unsupported）。
+  第 k 个落在一簇之中时，由分解的分辨率（不是谱的尺度）判断这簇是否数值相等，不相等则在簇内找切点
+  （`results/graded_spectra.md`：谱中有极大特征值时，1.1.0 会以通过的证书返回错误的几个）。
   实测：ss-qa8fk-qa8fm（GHEP）最小 10 个 11.0 s、最大 10 个 14.4 s，证书通过；syn-lap3d-aniso-1e5 最小 10 个
   10.8 s（P2 的「在谱端外 5% 处求最近 k 个」为 17.8 s）。
 - **零模排除（`zero_filter_tol`）**：HEP/GHEP 在 ±zero_filter_tol·scale 两点计数，把零带从窗口中切掉，
