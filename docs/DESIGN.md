@@ -1348,6 +1348,32 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
      13%–100%。其中 syn-ghep-near-singular-real-1e5 在 θ/2（auto 的估计）处的计数有负主元、在 θ/20 处证明：auto 的估计
      偏大 10 倍，它的（非严格）界比 on 的严格界小 0.11%。
 
+8d. **证书的导出**（`driver/claim_export.*`，`SolverConfig::export_certificate`；格式、限制与失败的处理见
+   `docs/FORMATS.md` §6）。检验程序不能相信 hsolve 的计数，但可以用很少的计算验证一个给定的分解；所以导出的是计数所依据的
+   分解本身。
+   - **哪两个分解**：窗口以最后通过的一轮为准（重跑、收缩后的窗口）。nearest 为 nu(a)、nu(b) 两次计数的端点；interval 为两个
+     端点；smallest / largest 的外侧开放（该侧计数为 0 / n 且不推断）；零带把窗口分成两段，带内没有特征值时合并。切片之间的
+     切点不导出：声明只关于整个窗口。部分簇（无人证明其完整）在窗口之外。
+   - **复用证书的分解**：导出时计数在主分解对象上做（nearest 平时会释放主因子，改为保留），每次端点计数后、下一次分解覆盖
+     它之前，`ClaimExport::keep` 直接从内存写出。符合的条件：双精度、内存内、满秩、开着零主元检测且没有零主元、位移就是端点。
+     不符合的（推断的计数、单精度 / BLR / 外存、端点紧挨特征值）由 `finish` 在同一主元顺序上另做一次。hsolve 只分解
+     A − sB，没有内部的平移或缩放，文件中的位移就是用户矩阵的位移。
+   - **读因子**（`factor/factor_view.*`）：MUMPS 没有公开的接口；补丁增加的函数给出数组地址（§3.4），各数组的含义按 5.8.2 的
+     回代代码解释。版本、整数宽度、前沿头部、KEEP 值与每个下标都核对，不认识的一律拒绝。L0-OpenMP 层的子树各线程有自己的
+     值数组，也由补丁给出。
+   - **写文件**（`factor/ldl_file.*`，按数值类型的模板）：各前沿的行按主元序号重排，按约 1 MB 的段并行写到算好的偏移处
+     （`util/parallel_file.*`：tmpfs 上 fallocate + mmap，其它文件系统上 pwrite），不复制整个因子。写之前由 D 重数负主元
+     （2×2 块的行列式符号以无误差变换算准），与 INFOG(12) 不等即拒绝。
+   - **复厄密矩阵**：原生 LDLᴴ（§3.4）写成文件类型 2，变量 i 即第 i 行。打了补丁的 zmumps 按列存 Lᴴ，写出器原样写出，所以文件里
+     是 L 的共轭（标志位 0）；2×2 主元旁存的则是 D[k+1, k] 本身。没有原生分解时的实嵌入写成类型 0、变量 1。两种都在
+     `MumpsFactorization<T, U>::write_factors` 里写明。
+   - **推得的计数**（§3.6-9，零带旁的 nearest）没有自己的分解：外侧没有特征值时声明把那一端写成开放，否则 `finish` 在该点另做
+     一次分解，它的负主元数必须等于推得的计数。
+   - **求解不依赖导出**：开始求解后的任何导出失败只结束导出。没有设置时 `Ctx::claim` 为空，各处只多一次空指针判断。
+   - **测试**：`tests/cpp/test_factor_export.cpp`（逐个前沿乘回原矩阵：实、复厄密、复矩阵的实嵌入、2×2 主元、延迟主元、
+     n = 1 与 2、L0-OpenMP 开关、共轭取反时必须不符、拒绝的情形、一个小例的逐字节比较）、`tests/cpp/test_certificate_export.cpp`（各目标与各失败路径），
+     `tests/py/test_check_claim.py`（`tools/eval/check_claim.py` 对改坏的目录）。
+
 9. **零模（零空间）处理**：EM 零空间可达 n 的 20% 以上，**不得显式 deflation 或剔除重算**；零簇
    靠位移放置排除，不靠事后过滤。`zero_filter_tol` 定义为相对 scale（< 0 关闭）。
    - HEP/GHEP（仅当 `zero_filter_tol` ≥ 0；带宽 band = zero_filter_tol·scale）：在 −band、+band 两点

@@ -70,7 +70,7 @@ A = hsolve.load_matrix("case/A.npz")           # scipy.sparse.csr_array，值与
 
 ## 3. API
 
-### `hsolve.solve(A, B=None, *, sigma=None, k=6, mode='nearest', lower=None, upper=None, tol=1e-10, config=None, threads=0, verbose=0, storage='auto') -> SolveResult`
+### `hsolve.solve(A, B=None, *, sigma=None, k=6, mode='nearest', lower=None, upper=None, tol=1e-10, config=None, threads=0, verbose=0, storage='auto', export_certificate=None) -> SolveResult`
 
 | 参数 | 含义 |
 |---|---|
@@ -84,6 +84,7 @@ A = hsolve.load_matrix("case/A.npz")           # scipy.sparse.csr_array，值与
 | `threads` | OpenMP 线程数，0 = `OMP_NUM_THREADS`；没有设置时用全部可用核，小问题（n < 30000，复数 n < 10000）至多 8 个；调用结束后恢复进程原线程设置 |
 | `verbose` | 0 静默，1 进度事件，2 调试；写到进程的 stderr（C 层，Jupyter 中显示在终端） |
 | `storage` | `auto`（某个严格三角为空时视为三角存储并镜像，与 CLI 相同）\| `full` \| `upper` \| `lower`（声明只存该三角，另一三角出现元素报错）；同时作用于 A 与 B |
+| `export_certificate` | 新目录（或空目录）：把证书的依据写进去，供独立的程序检验——窗口两端 A − sB 的分解与窗口内的全部特征对（[FORMATS](FORMATS.md) §6）。只用于 B 正定或 B = I，A、B 须逐位厄密。结果见 `report["certificate_export"]`；没有写成时发 `HsolveWarning`，解不受影响 |
 
 `SolveResult` 字段：
 

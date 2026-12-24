@@ -58,6 +58,7 @@ hsolve --A A.npz --B B.npz --config config.json --out out/         # 目标与�
 | `--version` | — | 打印版本与构建信息（编译选项、所用的 MUMPS 及其块参数）后退出，不需要 `--A` |
 | `--subspace-bound auto\|on\|off` | auto | 特征向量子空间夹角的后验上界（Davis–Kahan），证书通过时写入报告的 `subspace` 与 `pairs[].subspace_sin_bound`。auto：一般 B 的 λ_min(B) 只用廉价的证明（对角、Gershgorin、不完全 Cholesky），都不适用时用估计（`subspace.rigorous = false`）；on：廉价证明都不适用时再对 B − μ·diag(B) 做惯性计数（一到两次 B 的分解）来证明 λ_min(B)，计数证明不了时仍为估计，`subspace.note` 写明计数结果；off：不计算。计算时间计入 `time_verify_s`（[FORMATS](../FORMATS.md) §2） |
 | `--secure` | 关闭 | 数据保护模式：报告与日志不含文件路径，输入按形状、非零元数与 SHA-256 记录，输出文件权限 0600（[FORMATS](../FORMATS.md) §5） |
+| `--export-certificate DIR` | — | 把证书的依据写到新目录 DIR，供独立的程序检验：窗口两端 A − sB 的双精度 LDLᵀ（复厄密为 LDLᴴ）分解与窗口内的全部特征对。只用于 B 正定（或 B = I）；A、B 须逐位厄密；要求双精度因子放得进内存。没有写成时退出码为 1，求解结果不受影响（[FORMATS](../FORMATS.md) §6） |
 | `--structure-candidates off\|auto` | off | 实验性的结构识别快速路径，见下文 |
 
 结构识别快速路径（从矩阵中识别可分离的笛卡尔或 Bloch 周期 curl-curl 结构后直接构造候选向量）默认关闭，
@@ -85,7 +86,7 @@ Python 的 `hsolve.solve(...).config` 返回本次生效的完整配置，存成
 | 退出码 | 含义 | 结果文件 |
 |---|---|---|
 | 0 | 全部特征对达标，证书（适用时）通过 | 写出 |
-| 1 | 求解完成但未全部达标，或证书未通过 / 未完成 | 照常写出，`report.json` 说明原因 |
+| 1 | 求解完成但未全部达标，或证书未通过 / 未完成，或 `--export-certificate` 的目录没有写成 | 照常写出，`report.json` 说明原因 |
 | 2 | 错误：输入无效、不厄密、不支持的组合、内存预算不足等 | 不写结果文件；标准错误中为 `hsolve: error [<错误码>]: <说明>`，错误码同 Python 异常的 `code`（[Python 接口](../PYTHON.md#异常)） |
 
 ## 环境变量

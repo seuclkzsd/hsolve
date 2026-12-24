@@ -12,6 +12,7 @@
 #include <cstring>
 #include <exception>
 #include <fstream>
+#include <initializer_list>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -391,18 +392,25 @@ std::string npy_header(const std::string& descr, bool fortran_order,
   HS_THROW(InvalidInput, "npy header of " << hlen << " bytes is too long");
 }
 
+struct Bytes {
+  const std::byte* data;
+  std::size_t size;
+};
+
+// The payload is the concatenation of `parts`.
 void write_npy_bytes(const std::filesystem::path& path, const std::string& descr,
                      bool fortran_order, const std::vector<std::size_t>& shape,
-                     const std::byte* data, std::size_t nbytes) {
+                     std::initializer_list<Bytes> parts) {
   const std::string header = npy_header(descr, fortran_order, shape);
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   if (!out) HS_THROW(Io, "cannot open '" << path.string() << "' for writing");
   out.write(header.data(), static_cast<std::streamsize>(header.size()));
   constexpr std::size_t kMaxChunk = std::size_t{1} << 30;  // ostream::write takes a signed count
-  for (std::size_t done = 0; done < nbytes && out; done += kMaxChunk) {
-    const std::size_t len = std::min(kMaxChunk, nbytes - done);
-    out.write(reinterpret_cast<const char*>(data + done), static_cast<std::streamsize>(len));
-  }
+  for (const Bytes& part : parts)
+    for (std::size_t done = 0; done < part.size && out; done += kMaxChunk) {
+      const std::size_t len = std::min(kMaxChunk, part.size - done);
+      out.write(reinterpret_cast<const char*>(part.data + done), static_cast<std::streamsize>(len));
+    }
   out.close();
   if (!out) HS_THROW(Io, "writing '" << path.string() << "' failed");
 }
@@ -632,25 +640,37 @@ void write_npy(const std::filesystem::path& path, const NpyArray& array) {
                                                      << array.dtype << "' and shape "
                                                      << io::shape_repr(array.shape) << " need "
                                                      << expected);
-  io::write_npy_bytes(path, array.dtype, array.fortran_order, array.shape, array.data.data(),
-                      array.data.size());
+  io::write_npy_bytes(path, array.dtype, array.fortran_order, array.shape,
+                      {{array.data.data(), array.data.size()}});
 }
 
 template <class T>
 void write_npy_vector(const std::filesystem::path& path, const std::vector<T>& v) {
   io::write_npy_bytes(path, io::native_descr<T>(), false, {v.size()},
-                      reinterpret_cast<const std::byte*>(v.data()), v.size() * sizeof(T));
+                      {{reinterpret_cast<const std::byte*>(v.data()), v.size() * sizeof(T)}});
 }
 
 template <class T>
 void write_npy_matrix(const std::filesystem::path& path, const DenseMatrix<T>& m) {
+  write_npy_matrix(path, m, DenseMatrix<T>{});
+}
+
+template <class T>
+void write_npy_matrix(const std::filesystem::path& path, const DenseMatrix<T>& m,
+                      const DenseMatrix<T>& more) {
+  if (more.cols() > 0 && more.rows() != m.rows())
+    HS_THROW(InvalidInput,
+             "write_npy_matrix: blocks of " << m.rows() << " and " << more.rows() << " rows");
   const auto rows = static_cast<std::size_t>(m.rows());
-  const auto cols = static_cast<std::size_t>(m.cols());
+  const auto cols = static_cast<std::size_t>(m.cols() + more.cols());
   // numpy records fortran_order only for arrays that are F- but not C-contiguous; with a single
   // row or column (or no elements) both layouts are the same byte sequence.
   const bool fortran_order = rows > 1 && cols > 1;
   io::write_npy_bytes(path, io::native_descr<T>(), fortran_order, {rows, cols},
-                      reinterpret_cast<const std::byte*>(m.data()), rows * cols * sizeof(T));
+                      {{reinterpret_cast<const std::byte*>(m.data()),
+                        rows * static_cast<std::size_t>(m.cols()) * sizeof(T)},
+                       {reinterpret_cast<const std::byte*>(more.data()),
+                        rows * static_cast<std::size_t>(more.cols()) * sizeof(T)}});
 }
 
 template <class T>
@@ -677,8 +697,10 @@ std::vector<T> npy_to_vector(const NpyArray& a) {
                                                   const io::DtypeInfo&, const std::string&);     \
   template void io::convert_into<T>(const std::byte*, std::size_t, const io::DtypeInfo&,         \
                                     const std::string&, T*, std::size_t);
-#define HS_IO_INSTANTIATE_MATRIX(T) \
-  template void write_npy_matrix<T>(const std::filesystem::path&, const DenseMatrix<T>&);
+#define HS_IO_INSTANTIATE_MATRIX(T)                                                       \
+  template void write_npy_matrix<T>(const std::filesystem::path&, const DenseMatrix<T>&); \
+  template void write_npy_matrix<T>(const std::filesystem::path&, const DenseMatrix<T>&,  \
+                                    const DenseMatrix<T>&);
 
 HS_FOR_EACH_SCALAR(HS_IO_INSTANTIATE_ELEMENT)
 HS_IO_INSTANTIATE_ELEMENT(float)

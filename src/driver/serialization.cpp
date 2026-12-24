@@ -215,6 +215,11 @@ SolverConfig parse_config(const std::string& json_text, const SolverConfig& base
     else if (key == "certificate_fault_count") c.certificate_fault_count = get_integer<index_t>(v, k);
     else if (key == "structure_candidates") c.structure_candidates = auto_or_off(v, k);
     else if (key == "subspace_bound") c.subspace_bound = enum_parse<Toggle>(v, k);
+    else if (key == "export_certificate") {
+      if (!v.is_string())
+        HS_THROW(InvalidInput, "config: 'export_certificate' must be a string (a directory)");
+      c.export_certificate = v.get<std::string>();
+    }
     else if (key == "secure") {
       if (!v.is_boolean()) HS_THROW(InvalidInput, "config: 'secure' must be true/false");
       c.secure = v.get<bool>();
@@ -286,6 +291,7 @@ std::string config_to_json(const SolverConfig& c, int indent) {
             // "auto" so that the document parses again (the helpers of a multi-process solve).
             {"structure_candidates", c.structure_candidates == Toggle::Off ? "off" : "auto"},
             {"subspace_bound", enum_name(c.subspace_bound)},
+            {"export_certificate", c.export_certificate},
             {"secure", c.secure},
             {"zero_filter_tol", c.zero_filter_tol},
             {"complex_tol", c.complex_tol},
@@ -422,6 +428,22 @@ std::string SolveReport::to_json(int indent) const {
             {"zero_modes_filtered", zero_modes_filtered},
             {"success", success},
             {"warnings", warnings}};
+  if (certificate_export.requested) {
+    const CertificateExportReport& e = certificate_export;
+    json windows_j = json::array();
+    for (const auto& w : e.windows)
+      windows_j.push_back({{"lower", finite_or_null(w.lower)},
+                           {"upper", finite_or_null(w.upper)},
+                           {"count", w.count}});
+    j["certificate_export"] = {{"written", e.written},
+                               {"note", e.note},
+                               {"windows", windows_j},
+                               {"returned", e.returned},
+                               {"unreturned", e.unreturned},
+                               {"bytes", e.bytes},
+                               {"factorizations", e.factorizations},
+                               {"seconds", e.seconds}};
+  }
   return j.dump(indent);
 }
 

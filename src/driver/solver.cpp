@@ -20,6 +20,7 @@
 #include <omp.h>
 #endif
 
+#include "driver/claim_export.hpp"
 #include "driver/helpers.hpp"
 #include "driver/internal.hpp"
 #include "driver/norms.hpp"
@@ -382,6 +383,7 @@ Solution<T> solve_with_factors(Ctx& c, const ShiftedPencil<T>& pencil, const Dia
     fac->set_max_memory_mb(cap_after);
     event(c, "memory_replan", {{"grown_mb", grown / 1e6}, {"cap_mb", cap_after}});
   }
+  if (c.claim) c.claim->plan_memory(c, *fac);
   if (cfg.factor_precision == FactorPrecision::Auto) driver::choose_precision(c, fac, pencil, sigma0);
   driver::analyze_within_budget(c, *fac, pencil, sigma0, /*already_analyzed=*/true);
   rep.factor_options = fac->options();
@@ -463,6 +465,7 @@ Solution<T> solve_with_factors(Ctx& c, const ShiftedPencil<T>& pencil, const Dia
   if (method == Method::ShiftInvertLanczos && type == ProblemType::GeneralizedIndefinite)
     HS_THROW(InvalidInput, "shift_invert_lanczos needs B positive definite; B is indefinite");
   rep.method = method;
+  if (c.claim) driver::ClaimExport::require_definite(type, method);
 
   // Smallest / largest: Ritz estimates of the ends of the spectrum seed the inertia search
   // (A alone, or B^{-1}A in the B inner product with B's factorization on the main analysis).
@@ -555,6 +558,19 @@ Solution<T> driver::solve_with_helpers(const CsrMatrix<T>& a_in, const CsrMatrix
   if (threads > 0 && cfg_in.threads == 0)
     event(c, "threads",
           {{"used", static_cast<std::int64_t>(threads)}, {"why", std::string("small problem")}});
+  std::unique_ptr<driver::ClaimExport> claim;
+  if (!cfg.export_certificate.empty()) {
+    claim = std::make_unique<driver::ClaimExport>(cfg, helpers != nullptr);
+    c.claim = claim.get();
+    rep.certificate_export.requested = true;
+    if (cfg.certificate != CertificateMode::Exact && cfg.target.mode == TargetMode::Nearest)
+      warn(c, "export_certificate: the certificate counts exactly");
+    cfg.certificate = CertificateMode::Exact;
+    // The counts' factors are kept; and the claim is about the caller's matrices, not about their
+    // Hermitian parts.
+    if (cfg.inertia_counter == Toggle::Auto) cfg.inertia_counter = Toggle::Off;
+    cfg.hermitian_tol = 0.0;
+  }
   rep.parallel.processes = helpers ? helpers->size() + 1 : 1;
 
   // 1. Diagnosis: exact Hermitian inputs, norms, scale.
@@ -631,6 +647,8 @@ Solution<T> driver::solve_with_helpers(const CsrMatrix<T>& a_in, const CsrMatrix
     }
   }
 
+  if (claim) driver::ClaimExport::require_definite(type, cfg.method);
+
   // 3-11 (solve_with_factors). Inexact factors - single precision (requested, or chosen by auto)
   // or BLR - are checked (DESIGN §3.4b): a refined application that does not converge, an inexact
   // factor singular without detection (driver::InexactFactorFailure) or a result that is not accepted
@@ -676,6 +694,7 @@ Solution<T> driver::solve_with_helpers(const CsrMatrix<T>& a_in, const CsrMatrix
     rep.precision.decision = decision;
     rep.warnings.insert(rep.warnings.end(), auto_warnings.begin(), auto_warnings.end());
     c.held = driver::FactorHeld{};
+    if (claim) claim->restart();
     c.certified.clear();
     c.unreturned_lambda.clear();
     driver::unreturned_vectors<T>(c) = DenseMatrix<T>{};
@@ -692,6 +711,7 @@ Solution<T> driver::solve_with_helpers(const CsrMatrix<T>& a_in, const CsrMatrix
     event(c, "precision_fallback", {{"reason", fallback}, {"attempt_s", attempt_s}, {"blr", was_blr}});
     sol = solve_with_factors(c, pencil, d, type, fac, std::move(order));
   }
+  if (claim) claim->finish(c, pencil, fac, sol);
   // Eigenvector subspace-angle bounds of the returned pairs (DESIGN §3.6-8c); the factors are
   // released first: the bound needs only A, B and the vectors.
   fac.reset();

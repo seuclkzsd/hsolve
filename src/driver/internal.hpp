@@ -87,6 +87,7 @@ struct FactorHeld {
   bool detection_off = false;  ///< factorized without null-pivot detection (dense cluster)
 };
 
+class ClaimExport;
 class Helpers;
 
 struct Ctx {
@@ -98,6 +99,8 @@ struct Ctx {
   /// Helper processes of a multi-process solve (driver/helpers.hpp; DESIGN §3.9), a HelpersOf<T>
   /// of the solve's scalar type; nullptr: a single-process solve (hs::solve).
   Helpers* helpers = nullptr;
+  /// The claim directory of SolverConfig::export_certificate (driver/claim_export.hpp), or nullptr.
+  ClaimExport* claim = nullptr;
   /// The windows of a passed certificate (exact counts, or the radius a randomized check cleared):
   /// set by the solve paths, read by attach_subspace_bound (DESIGN §3.6-8c).
   std::vector<CertifiedWindow> certified{};

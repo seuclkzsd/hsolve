@@ -49,6 +49,7 @@
 #include <vector>
 
 #include "driver/certificate.hpp"
+#include "driver/claim_export.hpp"
 #include "driver/helpers.hpp"
 #include "driver/internal.hpp"
 #include "driver/projection.hpp"
@@ -757,7 +758,10 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       want_cert && !count_in_place &&
       counter_pays(cfg, fac.estimate(), mumps_input_size(pencil, fac.stats().complex_form),
                    fac.options().threads, 2);
-  CountSource<T> counts(fac, pencil, on_counter, MainFactors::Release);
+  // An export keeps the factors of the counts at the final window's ends.
+  CountSource<T> counts(fac, pencil, on_counter,
+                        c.claim ? MainFactors::KeepWithinCap : MainFactors::Release);
+  ClaimWindow claimed;
   NearestCertifier<T> fast(c, pencil, fac, sigma, detection_off, scale, n2a, n2b, timings);
   // A count or rerun factorization that fails (MUMPS out of memory or another MUMPS error) never
   // ends the solve: counts move to the other source (CountSource), and when no count can be made,
@@ -887,8 +891,14 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
           // Multi-process solves: nu(a) and nu(b) on two helper processes at once (DESIGN §3.9);
           // otherwise both here, one after the other.
           if (!concurrent_counts(c, counts, a_end, b_end, step, nu_a, nu_b, timings.factorize_s)) {
-            nu_a = count_below(c, counts, a_end, -1.0, step, nullptr, /*s_is_gap=*/true);
-            nu_b = count_below(c, counts, b_end, +1.0, step, nullptr, /*s_is_gap=*/true);
+            bool near_a = false, near_b = false;
+            nu_a = count_below(c, counts, a_end, -1.0, step, nullptr, /*s_is_gap=*/true, &near_a);
+            if (c.claim) {
+              c.claim->restart();
+              c.claim->keep(c, fac, a_end);
+            }
+            nu_b = count_below(c, counts, b_end, +1.0, step, nullptr, /*s_is_gap=*/true, &near_b);
+            claimed = {{a_end, nu_a, near_a}, {b_end, nu_b, near_b}};
           }
         }
       } catch (const CountFailure& e) {
@@ -910,6 +920,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       const index_t found = found_in(a_end, b_end);
       cert.count_found = found;
       cert.passed = cert.count_inertia == cert.count_found;  // the window stays clear of the zero band
+      if (c.claim && cert.passed) c.claim->keep(c, fac, b_end);
       const index_t by_helpers = c.rep.parallel.helper_counts - helper_counts;
       fast.record_exact(count_sources(by_helpers, on_certifier || counts.uses_counter()));
       if (by_helpers > 0)
@@ -1049,6 +1060,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       std::copy(run.all.x.col(extra[i]), run.all.x.col(extra[i]) + n, vectors.col(static_cast<index_t>(i)));
       c.unreturned_lambda.push_back(run.all.lambda[static_cast<std::size_t>(extra[i])]);
     }
+    if (c.claim) c.claim->set_windows({claimed}, cert.count_inertia);
   }
 
   Solution<T> sol;
@@ -1194,6 +1206,11 @@ class WindowSolver {
   Search find_count(const CountPoint& a, const CountPoint& b, index_t g_lo, index_t g, index_t g_hi, double start,
                     Side side, double guess = std::numeric_limits<double>::quiet_NaN());
   CountPoint gap_point(const CountPoint& p, double dir, const CountPoint& limit);
+  // ---- the export of the certificate (Ctx::claim)
+  void keep_factors(const CountPoint& p) {
+    if (c_.claim) c_.claim->keep(c_, fac_, p.s);
+  }
+  void claim_windows(const std::vector<Window>& windows, const std::vector<double>& lambda);
   std::vector<Slice> plan(const Window& w);
   /// The nearest target's window ends sigma -+ r around the zero band [neg, pos] (both counted).
   std::pair<CountPoint, CountPoint> nearest_ends(const CountPoint& neg, const CountPoint& pos);
@@ -1438,6 +1455,64 @@ CountPoint WindowSolver<T>::gap_point(const CountPoint& p, double dir, const Cou
   CountPoint out = p;
   out.near = true;
   return out;
+}
+
+// The windows as the export claims them. An end of a one-ended target with nothing beyond it is
+// open, and so is an inferred one of a nearest target: the counts it was inferred from say that no
+// eigenvalue lies beyond. Any other inferred end gets a factorization of its own (ClaimExport). A
+// partial cluster is left out: its eigenvalues are counted by nobody; what the claim says is that
+// all others before it are there (an empty window if there are none). lambda: the pairs found in
+// the windows.
+template <class T>
+void WindowSolver<T>::claim_windows(const std::vector<Window>& windows,
+                                    const std::vector<double>& lambda) {
+  if (!c_.claim) return;
+  const TargetMode mode = c_.cfg.target.mode;
+  auto end = [&](const CountPoint& p) {
+    const bool at_cluster = std::any_of(windows.begin(), windows.end(), [&](const Window& w) {
+      return w.want >= 0 && (w.lo.s == p.s || w.hi.s == p.s);
+    });
+    const double d = 2.0 * end_resolution(scale_, p.s);
+    const bool pair =
+        std::any_of(lambda.begin(), lambda.end(), [&](double l) { return std::abs(l - p.s) <= d; });
+    return ClaimEnd{p.s, p.nu, p.near || p.detection_off || pair, at_cluster};
+  };
+  auto claim = [&](const CountPoint& lo, const CountPoint& hi) {
+    const bool nothing_below = lo.nu == 0 && (mode == TargetMode::Smallest || lo.inferred);
+    const bool nothing_above = hi.nu == n_ && (mode == TargetMode::Largest || hi.inferred);
+    return ClaimWindow{end(nothing_below ? minus_inf() : lo), end(nothing_above ? plus_inf() : hi)};
+  };
+  std::vector<ClaimWindow> claims;
+  std::string note;
+  for (const Window& w : windows)
+    if (w.want < 0) claims.push_back(claim(w.lo, w.hi));
+  for (const Window& w : windows) {
+    if (w.want < 0) continue;
+    note = "the cluster [" + fmt(w.lo.s) + ", " + fmt(w.hi.s) +
+           "], in which the target ends, is outside the window";
+    // The claim ends below the cluster, or above it.
+    const bool below = mode != TargetMode::Largest;
+    if (std::any_of(windows.begin(), windows.end(),
+                    [&](const Window& v) { return below ? v.hi.s == w.lo.s : v.lo.s == w.hi.s; }))
+      continue;
+    if (below)
+      claims.push_back(
+          claim(band_ >= 0 && w.lo.s > band_hi_ ? count(band_hi_, -1.0) : minus_inf(), w.lo));
+    else
+      claims.push_back(
+          claim(w.hi, band_ >= 0 && w.hi.s < band_lo_ ? count(band_lo_, +1.0) : plus_inf()));
+  }
+  std::sort(claims.begin(), claims.end(),
+            [](const ClaimWindow& p, const ClaimWindow& q) { return p.lower.s < q.lower.s; });
+  // Two windows beside a zero band without eigenvalues are one.
+  std::vector<ClaimWindow> merged;
+  for (const ClaimWindow& w : claims) {
+    if (!merged.empty() && merged.back().upper.nu == w.lower.nu)
+      merged.back().upper = w.upper;
+    else
+      merged.push_back(w);
+  }
+  c_.claim->set_windows(std::move(merged), static_cast<index_t>(lambda.size()), std::move(note));
 }
 
 // Cuts window w into slices of at most c_max_ eigenvalues (aiming at c_target_), marching upward
@@ -2292,6 +2367,8 @@ Solution<T> WindowSolver<T>::solve() {
   const index_t k = t.k;
   bool short_warned = false;  // "fewer eigenvalues than k" already explained
   std::string inferred_note;  // nearest: window ends without a factorization of their own
+  // A one-ended target has no window beyond an edge with nothing there; the others claim that too.
+  const bool two_sided = mode == TargetMode::Interval || mode == TargetMode::Nearest;
   // at_edge(p, dir): called right after each edge is counted; the eigenvalues in direction dir of p
   // lie outside the band.
   auto band_edges = [&](const std::function<void(const CountPoint&, double)>& at_edge = nullptr) {
@@ -2299,8 +2376,10 @@ Solution<T> WindowSolver<T>::solve() {
     // thinner than the usual step (few huge eigenvalues raise the scale) must not turn inside out.
     const double max_step = band_ > 0 ? band_ : kInf;
     CountPoint pos = count(band_, -1.0, max_step);
+    if (two_sided || pos.nu < n_) keep_factors(pos);
     if (at_edge && pos.s >= 0) at_edge(pos, +1.0);
     CountPoint neg = count(-band_, +1.0, max_step);
+    if (two_sided || neg.nu > 0) keep_factors(neg);
     if (neg.s > pos.s) {
       // The band is {0}, or K stays singular across it: the two points now enclose what no count
       // can tell from zero.
@@ -2318,7 +2397,9 @@ Solution<T> WindowSolver<T>::solve() {
   };
   if (mode == TargetMode::Interval) {
     const CountPoint lo = count(t.lower, -1.0);
+    keep_factors(lo);
     const CountPoint hi = count(t.upper, +1.0);
+    keep_factors(hi);
     if (band_ >= 0 && lo.s < band_ && hi.s > -band_) {
       const auto [neg, pos] = band_edges();
       if (lo.s < neg.s) windows.push_back({lo, neg});
@@ -2434,6 +2515,10 @@ Solution<T> WindowSolver<T>::solve() {
     }
   }
   std::sort(windows.begin(), windows.end(), [](const Window& p, const Window& q) { return p.lo.s < q.lo.s; });
+  for (const auto& w : windows) {  // whichever end the main object still holds
+    keep_factors(w.lo);
+    keep_factors(w.hi);
+  }
   index_t total = 0, required = 0;
   for (const auto& w : windows) {
     total += w.count();
@@ -2475,6 +2560,7 @@ Solution<T> WindowSolver<T>::solve() {
     cert.count_found = 0;
     cert.passed = true;
     if (cert.note.empty()) cert.note = "window is empty";
+    claim_windows(windows, {});
     rep.success = mode == TargetMode::Interval;
     return sol;
   }
@@ -2682,6 +2768,9 @@ Solution<T> WindowSolver<T>::solve() {
       std::copy(pool_.x.col(in[i]), pool_.x.col(in[i]) + n_, vectors.col(static_cast<index_t>(i - keep)));
       c_.unreturned_lambda.push_back(pool_.lambda[static_cast<std::size_t>(in[i])]);
     }
+    std::vector<double> lambda;
+    for (const index_t j : in) lambda.push_back(pool_lambda[static_cast<std::size_t>(j)]);
+    claim_windows(windows, lambda);
   }
   if (mode != TargetMode::Interval && static_cast<index_t>(in.size()) > k) in.resize(static_cast<std::size_t>(k));
   std::vector<index_t> perm = in;

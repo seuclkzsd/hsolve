@@ -223,6 +223,14 @@ struct SolverConfig {
   /// the estimate stays below every shift a count showed to be too large, rigorous is false and
   /// the note gives the counts' outcome; Off - not computed (report.subspace.note says so).
   Toggle subspace_bound = Toggle::Auto;
+  /// A directory for the certificate in a form that another program can check (docs/FORMATS.md §6):
+  /// the certified window, a factorization of A - s B at each of its ends and every eigenpair in
+  /// it. Empty (the default): off. It must not exist, or be empty. HEP / GHEP in one process, with
+  /// A and B exactly Hermitian (hermitian_tol = 0) and the certificate on: a nearest target then
+  /// counts exactly and on the main factorization (certificate, inertia_counter = auto), which must
+  /// fit in core in double precision. Refused before the solve when that does not hold; a failure
+  /// to write leaves the solution as it is (report.certificate_export).
+  std::string export_certificate;
   /// Data protection (docs/FORMATS.md §5): the report and the event log carry no file system
   /// paths - the solve reduces where a memory limit was read (report.memory.limits[].detail) to
   /// the file's name (strip_paths, util.hpp); the command line records the inputs by shape, nnz,
@@ -457,6 +465,24 @@ struct ParallelReport {
   std::vector<std::string> notes;  ///< what was (not) handed out and why, failures
 };
 
+/// What SolverConfig::export_certificate wrote (report.json: "certificate_export", present when
+/// asked for).
+struct CertificateExportReport {
+  struct Window {
+    double lower = 0.0, upper = 0.0;  ///< +-inf: open
+    index_t count = 0;                ///< eigenvalues in it
+  };
+  bool requested = false;
+  bool written = false;         ///< the directory is complete
+  std::string note;             ///< why nothing was written, or what the claim leaves out
+  std::vector<Window> windows;  ///< one claim each: the directory itself, or its window1, window2
+  index_t returned = 0;    ///< pairs in its eigenvalues.npy: first the solution's, in its order,
+  index_t unreturned = 0;  ///< then those in the windows that the target did not ask for
+  std::int64_t bytes = 0;  ///< size of the factorizations
+  index_t factorizations = 0;  ///< made for the export besides those of the certificate
+  double seconds = 0.0;        ///< contained in time_certificate_s
+};
+
 struct SolveReport {
   // problem
   index_t n = 0;
@@ -505,6 +531,7 @@ struct SolveReport {
   // results
   std::vector<PairReport> pairs;
   InertiaCertificate certificate;
+  CertificateExportReport certificate_export;
   SubspaceReport subspace;          ///< eigenvector subspace-angle bounds (HEP/GHEP, passed certificate)
   std::vector<SliceReport> slices;  ///< per-run records of sliced / one-sided solves
   index_t zero_cluster_dim = -1;    ///< GHIEP: dim null(A) (zero pivots of A), when it was needed;

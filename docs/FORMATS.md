@@ -60,6 +60,7 @@ data/refs/<name>/ref.json        {"kind","note","count","complete","window"}
   "certificate_fault_count": 0,
   "structure_candidates": "off",
   "subspace_bound": "auto",
+  "export_certificate": "",
   "secure": false,
   "zero_filter_tol": -1.0,
   "complex_tol": 1e-8,
@@ -168,6 +169,8 @@ data/refs/<name>/ref.json        {"kind","note","count","complete","window"}
   重测时（`results/showcase/recheck-1.0.0.md`），「零附近 1e4 个特征值」（n = 1e5，求最近的 21 个）的总时间
   比不计算界的 0.9.0 多 5.7%（0.798 → 0.843 s），其中界占 0.036 s（约 4.5%）；百万阶三维问题上界用 0.20 s，
   约为总时间的 0.3%。
+- `export_certificate`：字符串，默认 `""`（不导出）；否则是一个目录，写入窗口两端的分解与窗口内的全部特征对，供独立的
+  程序检验（§6）。
 - `secure`（数据保护，§5）：true 时命令行的报告与事件日志不含任何文件路径（输入改记形状、nnz、dtype 与输入文件字节的
   SHA-256，内存上限的来源只记文件名），命令行创建的全部文件（结果、报告、日志、MUMPS 外存文件）权限为 0600、目录 0700。
   计算与结果不变。
@@ -185,11 +188,11 @@ data/refs/<name>/ref.json        {"kind","note","count","complete","window"}
 `docs/PARALLEL.md`）、`--gpu off|auto|on`（P10，也可用环境变量 `HS_GPU`：BLAS hook 把 MUMPS 分解中的大 dgemm 以
 FP64 cuBLAS 卸载到 GPU，CUDA 库运行时加载；默认 off，auto 只在分解估计 ≥ 3e12 flops 时用 GPU，无 GPU 时为 CPU 路径，
 `docs/DESIGN.md` §3.10）；`--structure-candidates off|auto`（→ `structure_candidates`）、`--subspace-bound auto|on|off`
-（→ `subspace_bound`）、`--secure`（→ `secure = true`，§5）；
+（→ `subspace_bound`）、`--export-certificate DIR`（→ `export_certificate`，§6）、`--secure`（→ `secure = true`，§5）；
 另有 `--log FILE`（JSON-lines 事件日志；P7 起每条记录带进程当时的 `rss_mb` 与峰值 `peak_rss_mb`，以及地址
 空间 `vm_mb`（VmSize）与其峰值 `peak_vm_mb`（VmPeak））、`-v/--verbose`、`-q/--quiet`、`--version`。stdout
 摘要的证书行注明方法（计数时为窗口、两个计数与结论；随机检验时为找到数、结论与失败概率）。退出码：0 = 全部达标
-（且证书通过），1 = 完成但未达标，2 = 错误。
+（且证书通过），1 = 完成但未达标（或要求了导出证书而没有写成，§6），2 = 错误。
 
 ## 3. 求解结果目录（`hsolve --out DIR`，scipy 基线同格式）
 
@@ -209,8 +212,8 @@ time_certificate_s, peak_rss_bytes, memory{...}, precision{...}, parallel{...}, 
 backward_error, accepted, subspace_sin_bound}], certificate{performed, lower, upper, count_inertia, count_found,
 endpoint_moves, passed, note, method, rigorous, failure_probability, solves, seconds, statement},
 subspace{performed, max_sin_bound, rigorous, failure_probability, residual_norm, b_min, b_min_source, groups[...], note,
-seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[]`；命令行另可写入 `gpu`（见下）与
-`input`（只在 `secure` 时，§5）。
+seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[]`；设了 `export_certificate` 时另有 `certificate_export{...}`
+（见下）；命令行另可写入 `gpu`（见下）与 `input`（只在 `secure` 时，§5）。
 `pairs` 先列实特征对（与 `eigenvalues.npy` 同序），再列复特征对。
 
 - `solver`（P4）：恒为 `"hsolve"`（评测在调用方未指名时用它作求解器名，§4）；`version`：`hs::version()`。
@@ -335,6 +338,10 @@ seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[
     （谱跨度大、目标处间隙小）偏松，原因与逐组数据见该文件。默认 auto 的计算时间为求解时间的中位数 1.6%（最大 12.7%）；
     在困难场景对比的 1.0.0 重测中，「零附近 1e4 个特征值」的总时间比 0.9.0 多 5.7%（0.798 → 0.843 s），
     其中界占 0.036 s（约 4.5%，§2 `subspace_bound`）。
+- `certificate_export`（可选，只在设了 `export_certificate` 时，§6）：`written`（目录写完整了）、`note`（没有写的原因，或声明
+  没有包含的内容）、`windows[{lower, upper, count}]`（每个声明一个窗口，开放的一端为 null；端点可能比 `certificate` 的略靠外，
+  §6）、`returned` 与 `unreturned`（npy 文件中求解返回的对数与其后未返回的对数）、`bytes`（各分解文件的总大小）、
+  `factorizations`（为导出另做的分解次数）、`seconds`（导出的时间，计入 `time_certificate_s`）。
 - `gpu`（P10，可选，只在 GPU 模式不是 off——`--gpu` 或 `HS_GPU`——时由命令行写入，`docs/DESIGN.md` §3.10、
   `docs/BLAS.md` §10）：GPU 卸载的报告——`mode`、`available`（true / false / null = auto 低于阈值、未加载 CUDA）、
   `device`、分解数与卸载的分解数、GPU 上的 GFlop 与占估计的份额、`init_s`；不能卸载时 `reason` 说明为何走 CPU 路径
@@ -432,7 +439,7 @@ fail。每个测例的矩阵与范数只读 / 估计一次；无可比参考且�
 `complex_eigenvectors.npy`（仅 GHIEP 有复特征值时；否则删除旧文件）与 `report.json`；`--log` 文件（`hsolve-mpi` 的 helper
 写 `<log>.rank<r>`）；因子走外存时 MUMPS 的外存文件（目录：MUMPS 的环境变量 `MUMPS_OOC_TMPDIR`，未设时为 MUMPS 的默认
 目录，MUMPS 释放实例时删除）。只在显式设置时：`HS_BLAS_PROFILE=<文件>`（BLAS 调用剖析）、`HS_GPU_REPORT=<文件>`（GPU 卸载报告）。
-Python 接口不写任何文件。
+设了 `export_certificate` 时该目录中的文件（§6），Python 接口也一样；除此之外 Python 接口不写任何文件。
 
 **启动的进程**：`hsolve` 与 Python 接口不启动子进程（只有 OpenMP 线程；`--gpu auto|on` 时在进程内 `dlopen` CUDA
 runtime / cuBLAS，`HS_CUDA_LIBDIR` 可指定目录）。`hsolve-mpirun` 启动 `mpiexec`（`--mpiexec`、`$MPIEXEC` 或 PATH 中的）
@@ -451,3 +458,90 @@ runtime / cuBLAS，`HS_CUDA_LIBDIR` 可指定目录）。`hsolve-mpirun` 启动 
 
 **网络**：hsolve 不打开任何网络连接，不下载、不上传、不收集使用数据。多进程模式 `hsolve-mpi` 的进程间通信由所用的
 MPI 实现负责（同一节点内通常为共享内存），hsolve 自身不建立套接字。
+
+## 6. 证书的导出（`export_certificate`）
+
+`--export-certificate DIR`（配置键 `export_certificate`，Python 参数 `export_certificate=`）把一次通过的精确证书连同它的
+依据写成一个目录，供**不含 hsolve 的另一个程序**独立检验：证书的窗口，窗口两端 A − sB 的 LDLᵀ 分解，以及窗口内的全部
+特征对。检验程序自己从用户的文件读 A 和 B，目录里的一切只是声称。默认关闭，关闭时求解的每一步与没有此功能时相同。
+
+**目录**（`hsolve-claim` 格式第 1 版）：
+
+| 文件 | 内容 |
+|---|---|
+| `claim.json` | 窗口、两端的位移与负主元数、窗口内特征值的个数、特征对的位置；**最后写**，存在即表示目录完整 |
+| `lower.ldl`、`upper.ldl` | 窗口两端 A − sB 的分解；开放的一端（−∞、+∞）没有文件 |
+| `eigenvalues.npy`、`eigenvectors.npy` | 窗口内的全部特征对，共 `count` 个：先是求解返回的（与 `--out` 的同名文件同序），再是窗口内找到、目标没有要求的（`Ctx::unreturned_*`，DESIGN §3.6-8c） |
+
+```json
+{"format": "hsolve-claim", "version": 1, "n": 6728, "complex": true,
+ "lower": {"shift": 1.25, "negatives": 6724, "file": "lower.ldl"},
+ "upper": {"shift": 2.5, "negatives": 6744, "file": "upper.ldl"},
+ "count": 10, "eigenvalues": "eigenvalues.npy", "eigenvectors": "eigenvectors.npy"}
+```
+
+- `n` 是用户矩阵的阶；`negatives` 是所分解矩阵的负主元数；`count` 按用户的矩阵计。复问题直接分解 n 阶的复厄密矩阵
+  （LDLᴴ，`.ldl` 的数值类型 2），`negatives` 就是位移以下的特征值个数；链接的 MUMPS 没有厄密分解或 `--gpu on` 时以 2n 阶
+  实形式分解（类型 0、变量 1），`negatives` 是个数的两倍。
+- 开放的一端为 `{"shift": null}`，窗口在那一侧没有别的特征值。`complex` 表示矩阵含非零虚部。
+- `smallest` / `largest` 的窗口在外侧开放；零带旁的 `nearest` 由相等的计数推得某一侧没有更远的特征值时，那一侧也开放。
+  目标的末尾落在数值相等的大簇里时（DESIGN §3.6-9 的部分簇），窗口止于簇的前面，簇里返回的对仍在 npy 文件中、但不在窗口内，
+  `note` 写明；`count` 只计窗口内的，此时少于 npy 中的对数。
+- 零带（`zero_filter_tol`）把窗口分成两段且带内有特征值时，写成两个声明 `window1/`、`window2/`，各有自己的 `claim.json` 与
+  `.ldl`，共用上一层的 npy 文件；上一层没有 `claim.json`。
+
+**`.ldl` 文件**：小端；每段从 64 字节的整数倍开始，段间与文件末尾补零。文件头是 16 个 8 字节的字：
+
+| 字 | 含义 |
+|---|---|
+| 0 | ASCII `HSLDLT01` |
+| 1–4 | 所分解矩阵的阶 N；块数 nb；nr = rowptr[nb]；nv = valptr[nb] |
+| 5 | 数值类型：0 实双精度，2 复双精度（实部、虚部相邻） |
+| 6 | 变量：0 表示变量 i 是矩阵的第 i 行；1 表示实形式，N = 2m，变量 i < m 是第 i 个未知数的实部，m + i 是虚部 |
+| 7 | 位 0 为 1：文件存的是 L 的共轭（类型 2 总是如此）。只管 L，e 总是 D[k+1, k] 本身 |
+| 8、9 | 位移 s（双精度）；负主元数 |
+| 10 | 文件的总字节数 |
+| 11–15 | 0 |
+
+| 段（按此顺序） | 类型与长度 | 含义 |
+|---|---|---|
+| perm | i32[N] | 第 k 个主元是变量 perm[k] |
+| scale | f64[N] | 按变量排列的缩放，有限且为正 |
+| d | f64[N] | D 的对角元，按主元排列 |
+| e | f64[2N] | 2×2 主元 (k, k+1) 的 D[k+1, k] 的实部与虚部，其余为 0 |
+| two | u8[N] | 2×2 主元的第一列为 1，其余为 0 |
+| first | i32[nb+1] | 第 b 块含主元 first[b] 到 first[b+1] − 1，宽 w |
+| rowptr | i64[nb+1] | 第 b 块在主元行以下的行在 rows 中的范围 |
+| valptr | i64[nb+1] | 第 b 块的值在 L 中的范围，长 (w + 以下的行数)·w |
+| rows | i32[nr] | 以下的行的主元序号，块内严格递增，都不小于 first[b+1] |
+| L | nv 个数值 | 按行存放的稠密块：先是主元的 w 行（对角元 1，以上为 0，2×2 主元内的左下元为 0），再是以下的行 |
+
+记 S = diag(scale)、(Px)ₖ = x[perm[k]]，文件声称 P S (A − sB) S Pᴴ = L D Lᴴ + 舍入。A、B 是用户给的矩阵，s 是对它们的位移：
+hsolve 不在内部平移或缩放矩阵（S 是 MUMPS 的缩放，已写在文件里）。
+
+**何时写**：
+- 只用于 B 正定（或 B = I）的问题、单进程求解与 `shift_invert_lanczos`。B 不定、`hsolve-mpi`、关闭了的证书，以及因子
+  布局未知的 MUMPS（下）在求解之前即以 `unsupported` / `invalid_input` 拒绝（退出码 2）。
+- `DIR` 须不存在或是空目录，且不是 `--out` 的目录；已有文件从不覆盖。
+- A 与 B 须**逐位**厄密：声明是关于文件中的矩阵的，而 hsolve 平时把 `hermitian_tol` 之内的不对称取厄密部分，那是另一个矩阵。
+  所以导出时 `hermitian_tol` 按 0 处理，不满足的输入被拒绝。只存一个三角的矩阵照常使用（报告中有告警）。
+- 证书方法固定为 `exact`（设了 `randomized` / `auto` 时告警），计数在主分解对象上做（`inertia_counter = auto` 按 off）。
+- 两端各要一个双精度、内存内、满秩、没有零主元的分解。证书的计数留下的分解符合时直接写出；计数是推出来的
+  （`certificate.note` 写明 “follows from equal counts around it”）、由单精度 / BLR /
+  外存因子或计数器得到的、关了零主元检测的，或分解已被后来的覆盖，则为导出另做一次（报告 `factorizations`）。端点紧挨一个
+  特征值（有零主元，或窗口目标有一对算出的特征值离它不到 2e-9·max(scale, |s|)）时，把端点向窗口外移 1e-6、1e-8、1e-4 倍
+  max(scale, |s|)（部分簇旁的端点向窗口内移，离开那个簇），计数必须不变；都不行时用原端点的分解。写出的负主元数总与证书的
+  计数相等，窗口内的对数总等于 `count`，否则不写。
+
+**失败**：开始求解之后，导出的失败（磁盘满、内存不足、证书未通过等）不影响求解结果；报告 `certificate_export.written = false`、
+`note` 写明原因、另有告警，命令行退出码为 1，本次创建的文件全部删除。运行被杀掉时留下 `claim.json.partial` 而没有
+`claim.json`：目录不完整，删掉即可。目录写完才把 `claim.json.partial` 改名为 `claim.json`。
+
+**大小、内存与时间**：每端为因子条目 × 8 字节的 1.13–1.15 倍（条目按实数计；对角块存满方阵，另加索引）。写文件不
+复制因子，缓冲约 41 字节 × N 加因子大小的一小部分，规划内存时先从因子上限中扣除；`DIR` 在 tmpfs（如 `/dev/shm`）上时文件
+本身占内存，也一并扣除；双精度因子在预算内放不进内存时，求解以 `out_of_memory_budget` 拒绝。写文件并行进行，时间计入
+`time_certificate_s`。
+
+**对 MUMPS 的要求**：读因子要用 `patches/mumps-5.8.2-factor-view.patch` 增加的入口和 5.8.2 的内部布局（版本、整数宽度、
+前沿头部、KEEP 值逐项核对）。`HS_MUMPS=env` 的构建没有这个入口，拒绝此选项；遇到未知的布局（二型前沿、ScaLAPACK 根、
+BLR、外存、单精度因子）不猜测，按失败处理。
