@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -296,6 +297,63 @@ TEST(Graded, IntervalsBesideHugeEigenvalues) {
   expect_result(wide, ladder(1.01, 0.01, 230), 1e-3);
   EXPECT_NEAR(wide.report.certificate.lower, 1.005, 0.004);
   EXPECT_NEAR(wide.report.certificate.upper, 4.0, 0.004);
+}
+
+// Nearest: the run's pairs carry components along the eigenvectors of the huge eigenvalues, small
+// enough for the residual tolerance, large enough to turn a pair into the eigenvector of none.
+// hsolve 1.1.0 counted such pairs as eigenvalues found: with a B that is not diagonal the
+// certificate passed on most of these pencils with some of the five nearest missing.
+TYPED_TEST(GradedTyped, NearestBesideHugeEigenvalues) {
+  using T = TypeParam;
+  constexpr index_t kBlock = 6;
+  const std::vector<double> huge = {3e10, 5.1e10, 6.6e10, 9e10};
+  std::vector<double> lam;  // 0.01 .. 100, 200 on a logarithmic scale
+  for (int i = 0; i < 200; ++i) lam.push_back(std::pow(10.0, -2.0 + 4.0 * i / 199.0));
+  const std::vector<double> small = lam;
+  lam = joined(lam, huge);
+  const auto n = static_cast<index_t>(lam.size());
+  int passed = 0;
+  for (unsigned seed = 0; seed < 8; ++seed) {
+    // Blocks of neighbouring eigenvalues: A = S^H L S and B = S^H S.
+    std::mt19937_64 gen(seed);
+    std::normal_distribution<double> normal;
+    std::vector<index_t> r, c;
+    std::vector<T> va, vb;
+    for (index_t at = 0; at < n; at += kBlock) {
+      const index_t m = std::min(kBlock, n - at);
+      std::vector<T> sq(static_cast<std::size_t>(m * m));
+      for (index_t i = 0; i < m; ++i)
+        for (index_t j = 0; j < m; ++j)
+          sq[static_cast<std::size_t>(i * m + j)] = T(0.3 * normal(gen) + (i == j ? 1.0 : 0.0));
+      for (index_t i = 0; i < m; ++i)
+        for (index_t j = 0; j < m; ++j) {
+          T a{}, b{};
+          for (index_t q = 0; q < m; ++q) {
+            const T w =
+                sq[static_cast<std::size_t>(q * m + i)] * sq[static_cast<std::size_t>(q * m + j)];
+            a += T(lam[static_cast<std::size_t>(at + q)]) * w;
+            b += w;
+          }
+          r.push_back(at + i), c.push_back(at + j), va.push_back(a), vb.push_back(b);
+        }
+    }
+    const auto a = hs::csr_from_coo<T>(n, n, r, c, va);
+    const auto b = hs::csr_from_coo<T>(n, n, r, c, vb);
+    const std::size_t at = 40 + 20 * seed;
+    auto cfg = cfg_for(TargetMode::Nearest, 5);
+    cfg.target.sigma = small[at];
+    SCOPED_TRACE("seed " + std::to_string(seed));
+    const auto s = hs::solve(a, &b, cfg);
+    if (!s.report.certificate.passed) {
+      EXPECT_FALSE(s.report.success);
+      EXPECT_FALSE(s.report.warnings.empty());
+      continue;
+    }
+    ++passed;
+    // Five consecutive ones; the spacing is 4.7 % of the value.
+    expect_result(s, {small.begin() + at - 2, small.begin() + at + 3}, 0.01 * small[at]);
+  }
+  EXPECT_GE(passed, 6) << "of 8";
 }
 
 }  // namespace

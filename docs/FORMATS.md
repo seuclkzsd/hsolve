@@ -252,7 +252,7 @@ seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[
   窗口外时，值落在端点内侧的对既不计入也不返回（DESIGN §3.6-8b）。转交窗口的 nearest 有时不在窗口端点上
   分解：端点两侧已知的计数相等时，端点的计数由 ν 的单调性推得，`note` 逐个写明（DESIGN §3.6-9）。GHIEP：`performed = false`，
   note 说明不可用；关闭证书的 nearest：`performed = false`，note 为 "disabled by configuration"。
-  `passed`：计数时 count_inertia == count_found，窗口目标还要求每个对的残差证实它属于窗口内的特征值（DESIGN
+  `passed`：计数时 count_inertia == count_found，并且每个对的残差证实它属于窗口内的特征值（DESIGN §3.6-8、
   §3.6-8b）；随机检验时检验通过（声称半径内没有未找到的特征值，κ 有
   证明）。`passed` 总是证明：筛查结果从不作为结论报告（DESIGN §3.6-8）。P5 新增（最后下结论的检验）：
   - `method`：`"exact"`（双精度 Sylvester 计数；窗口目标恒为此）、`"exact_single"`（单精度计数，依单精度

@@ -555,6 +555,65 @@ HermitianEigResult<T> rough_run(Ctx& c, SparseFactorization<T>& fac, const Shift
   return lanczos_krylov_schur<T>(op, b_op.get(), which, ko);
 }
 
+/// An eigenvalue lies within this many residuals (in the norm scaled by diag(B)) of each computed
+/// one: 1 for a diagonal B; a mass matrix is within a factor of 16 of its diagonal.
+constexpr double kResidualReach = 4.0;
+
+constexpr const char* kNotPlaced =
+    "certificate: the residuals of pairs next to an end of the window reach eigenvalues beyond it; "
+    "the number of pairs does not prove that none is missing";
+
+template <class T>
+std::vector<double> b_diagonal(const ShiftedPencil<T>& pencil) {
+  std::vector<double> diag(static_cast<std::size_t>(pencil.order()), 1.0);
+  if (const CsrMatrix<T>* b = pencil.b())
+    for (index_t i = 0; i < pencil.order(); ++i)
+      for (index_t q = b->rowptr[i]; q < b->rowptr[i + 1]; ++q)
+        if (b->colind[q] == i) diag[static_cast<std::size_t>(i)] = std::real(b->values[q]);
+  return diag;
+}
+
+// How far from l an eigenvalue can be, by the residual of the pair (l, x).
+template <class T>
+double residual_reach(index_t n, const T* x, const T* ax, const T* bx, double l,
+                      const std::vector<double>& b_diag) {
+  double r2 = 0.0;
+  for (index_t i = 0; i < n; ++i)
+    r2 += abs2(ax[i] - T(l) * bx[i]) / b_diag[static_cast<std::size_t>(i)];
+  return kResidualReach * std::sqrt(r2 / std::real(linalg::dot(n, x, bx)));
+}
+
+// blk = K(shift)^-1 B x with the factorization held (that of `shift`), then Rayleigh-Ritz. False:
+// columns became dependent.
+template <class T>
+bool inverse_step(Ctx& c, SparseFactorization<T>& fac, const ShiftedPencil<T>& pencil, double shift,
+                  const DenseMatrix<T>& x, Block<T>& blk) {
+  const index_t n = pencil.order(), m = x.cols();
+  blk.x.resize(n, m);
+  DriverShiftInvert<T> op(c.cfg, fac, pencil, shift);
+  op.apply(x.data(), x.ld(), blk.x.data(), blk.x.ld(), m);
+  // To the same length: the Rayleigh-Ritz step drops columns that are short against the others.
+  for (index_t j = 0; j < m; ++j) {
+    const double f = 1.0 / std::sqrt(std::real(linalg::dot(n, blk.x.col(j), blk.x.col(j))));
+    if (std::isfinite(f))
+      for (index_t i = 0; i < n; ++i) blk.x(i, j) *= T(f);
+  }
+  blk.lambda.assign(static_cast<std::size_t>(m), 0.0);
+  recompute_products(pencil.a(), pencil.b(), blk);
+  return driver::rayleigh_ritz_definite(blk.x, blk.ax, blk.bx, blk.lambda, kDependentGram) == m;
+}
+
+// Whether the B-normalized column j of blk is the vector of one of the pairs of x again: a pair of
+// no eigenvalue may turn into that of another when it is corrected, and would be counted twice.
+template <class T>
+bool held_already(const Block<T>& blk, index_t j, const DenseMatrix<T>& x,
+                  const std::vector<index_t>& cols) {
+  constexpr double kOverlap = 1e-2;  // sum of squares; pairs of a run are B-orthonormal
+  double overlap = 0.0;
+  for (index_t q : cols) overlap += abs2(linalg::dot(blk.x.rows(), blk.bx.col(j), x.col(q)));
+  return !(overlap < kOverlap);
+}
+
 // Nearest k with one shift at sigma. With a zero band (zero_filter_tol) that reaches the selection
 // or the certificate window, the band's cluster competes for the run's pairs (a null space of
 // dimension d supplies copy after copy) and inertia counts in the window include it: then the
@@ -834,12 +893,103 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     deflated_run(moved, at_eigenvalue.missing);
     return true;
   };
+  // As in the windowed solve (pairs_inside), the number of pairs in the window proves that none is
+  // missing only if each belongs to an eigenvalue inside. The run converges in 1 / (lambda - sigma)
+  // and hardly sees components along the eigenvectors of huge eigenvalues; a residual of tol *
+  // scale lets them pass, and the Rayleigh-Ritz step on (A, B) then mixes its pairs. 1.1.0, scale
+  // 1.7e11, sigma = 53.469, k = 5: 54.856, which is no eigenvalue, and 53.647 missing, with 6 pairs
+  // in a window of 6 eigenvalues.
+  // {below, above}: how far beyond the ends of [lo, hi] eigenvalues of the pairs there can lie.
+  const std::vector<double> b_diag = want_cert ? b_diagonal(pencil) : std::vector<double>{};
+  auto reach_beyond = [&](const Block<T>& blk, double lo, double hi) {
+    double below = 0.0, above = 0.0;
+    for (index_t j = 0; j < blk.size(); ++j) {
+      const double l = blk.lambda[static_cast<std::size_t>(j)];
+      if (!(l >= lo && l <= hi)) continue;
+      double r = residual_reach(n, blk.x.col(j), blk.ax.col(j), blk.bx.col(j), l, b_diag);
+      if (!std::isfinite(r)) r = kInf;
+      below = std::max(below, r - (l - lo));
+      above = std::max(above, r - (hi - l));
+    }
+    return std::make_pair(below, above);
+  };
+  // One more application of K^-1 B removes those components. With both ends of [lo, hi] in doubt it
+  // is made for all pairs inside, at the end farther from them (sigma may lie on an eigenvalue, and
+  // K^-1 leaves little but the eigenvector of that one); with one, for the pairs that reach over
+  // it, at that end, which separates the eigenvalues on its two sides best (as correct_at does). A
+  // pair that held the eigenvector of no eigenvalue may become dependent on the others and is
+  // dropped: the count then shows what is missing. False: no closer to eigenvalues, or not
+  // possible; the pairs are as before.
+  auto purify = [&](double lo, double hi, bool below, bool above) {
+    std::vector<index_t> chosen, others;
+    for (index_t j = 0; j < run.all.size(); ++j) {
+      const double l = run.all.lambda[static_cast<std::size_t>(j)];
+      const bool in = l >= lo && l <= hi;
+      const double r =
+          in ? residual_reach(n, run.all.x.col(j), run.all.ax.col(j), run.all.bx.col(j), l, b_diag)
+             : 0.0;
+      const bool take = in && ((below && above) || !((below ? l - lo : hi - l) >= r));
+      (take ? chosen : others).push_back(j);
+    }
+    if (chosen.empty()) return false;
+    auto worst = [&](const Block<T>& blk) {
+      double w = 0.0;
+      for (index_t j = 0; j < blk.size(); ++j) {
+        const double r = residual_reach(n, blk.x.col(j), blk.ax.col(j), blk.bx.col(j),
+                                        blk.lambda[static_cast<std::size_t>(j)], b_diag);
+        w = std::max(w, std::isfinite(r) ? r : kInf);
+      }
+      return w;
+    };
+    Block<T> blk;
+    double before = kInf, after = kInf;
+    double shift = below ? lo : hi;
+    try {
+      const Block<T> old = take_columns(run.all, chosen);
+      before = worst(old);
+      if (below && above) {
+        const auto [least, most] = std::minmax_element(old.lambda.begin(), old.lambda.end());
+        if (hi - *most > *least - lo) shift = hi;
+      }
+      if (try_refactorize_at(c, fac, shift, false) || try_refactorize_at(c, fac, shift, true)) {
+        PhaseScope phase(c.clock, Phase::Verify);
+        inverse_step(c, fac, pencil, shift, old.x, blk);
+        if (blk.size() > 0) after = worst(blk);
+        run.applies += old.size();
+        for (index_t j = 0; j < blk.size(); ++j)
+          if (held_already(blk, j, run.all.x, others)) after = kInf;
+      }
+    } catch (const Error& e) {
+      if (!count_failure(e) && e.code() != Error::Code::Singular) throw;
+    } catch (const std::bad_alloc&) {
+    }
+    event(c, "purify",
+          {{"shift", shift},
+           {"pairs", static_cast<std::int64_t>(chosen.size())},
+           {"left", static_cast<std::int64_t>(blk.size())},
+           {"before", before},
+           {"after", after},
+           {"kept", after < before}});
+    if (!(after < before)) return false;
+    Block<T> all = take_columns(run.all, others);
+    append_columns(all.x, blk.x);
+    append_columns(all.ax, blk.ax);
+    append_columns(all.bx, blk.bx);
+    all.lambda.insert(all.lambda.end(), blk.lambda.begin(), blk.lambda.end());
+    run.all = std::move(all);
+    select_and_verify();
+    return true;
+  };
+  constexpr int kPurifications = 3;
+  int purified = 0;    // since the last run
+  bool placed = true;  // false: the counts agree, but pairs may belong to eigenvalues beyond an end
   // The window ends lie mid-way to the nearest Ritz hint beyond the found pairs: wide gaps, which
   // the fast checks need. A hint far out can put many unwanted eigenvalues into the window, though
   // (one count asked for 1041 more pairs where k = 11, results/p34_measurements.md). After such a
   // count the round is redone once on a window whose margin is at most the no-hint default.
   bool tighten_window = false;
   for (int round = 0; want_cert && round < 3; ++round) {
+    placed = true;
     if (sel.size() == 0) break;
     const double tiny = 1e-12 * std::max(scale, std::abs(t.sigma));
     std::vector<double> hints = run.ritz_hints;
@@ -857,6 +1007,10 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     double a_end = push_out(t.sigma - r, -1.0);
     double b_end = push_out(t.sigma + r, +1.0);
     if (zero_tol >= 0 && a_end <= zero_tol && b_end >= -zero_tol) return hand_over();  // window meets the band
+    const auto unplaced = [&](const Block<T>& blk) {
+      const auto [below, above] = reach_beyond(blk, a_end, b_end);
+      return below > 0.0 || above > 0.0;
+    };
     index_t missing = 0;         // pairs the rerun has to find
     index_t window_missing = 0;  // eigenvalues the check finds missing in the window
     std::string rerun_warning;   // issued once the round is not redone on a tightened window
@@ -881,7 +1035,9 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       return short_by;
     };
     const RoundPairs<T> pairs{run.all, &sel, select_nearest(run.all.lambda, t.sigma, k, zero_tol, zd)};
-    const CheckOutcome quick = fast.check({t.sigma, r, a_end, b_end}, pairs, round);
+    const CheckOutcome quick = purified > 0 || unplaced(run.all)
+                                   ? CheckOutcome{}  // the exact counts decide
+                                   : fast.check({t.sigma, r, a_end, b_end}, pairs, round);
     if (quick.verdict == CheckOutcome::Verdict::Passed) {
       if (short_by == 0 || round == 2) break;
       missing = rerun_short();
@@ -930,6 +1086,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
                     std::to_string(sel.size()) + " converged pair(s) are returned uncertified");
         break;
       }
+      bool open_below = false, open_above = false;  // an end that the pairs may reach over
       cert.performed = true;
       cert.lower = a_end;
       cert.upper = b_end;
@@ -938,6 +1095,37 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       cert.count_found = found;
       cert.passed = cert.count_inertia == cert.count_found;  // the window stays clear of the zero band
       if (c.claim && cert.passed) c.claim->keep(c, fac, b_end);
+      if (cert.passed) {
+        auto [below, above] = reach_beyond(run.all, a_end, b_end);
+        const auto [sel_below, sel_above] = reach_beyond(sel, a_end, b_end);
+        below = std::max(below, sel_below);
+        above = std::max(above, sel_above);
+        // Beyond an end the pairs reach over: a count shows whether an eigenvalue lies there.
+        const auto clear = [&](double end, double dir, double reach, index_t nu) {
+          if (!(reach > 0.0) || nu == (dir < 0 ? 0 : n)) return true;
+          if (!std::isfinite(reach)) return false;
+          double s = end + dir * reach;
+          try {
+            return count_below(c, counts, s, dir, std::min(reach, 1e-9 * scale), nullptr) == nu;
+          } catch (const Error& e) {
+            if (e.code() == Error::Code::Internal) throw;
+            return false;
+          }
+        };
+        // Not while a rerun for pairs that are short comes next.
+        const bool decide = short_by == 0 || round == 2;
+        open_below = below > 0.0 && !(decide && clear(a_end, -1.0, below, nu_a));
+        open_above = above > 0.0 && !(decide && clear(b_end, +1.0, above, nu_b));
+        placed = !open_below && !open_above;
+        if (below > 0.0 || above > 0.0)
+          event(c, "pairs_inside",
+                {{"lower", a_end},
+                 {"upper", b_end},
+                 {"reach_below", below},
+                 {"reach_above", above},
+                 {"inside", placed}});
+        cert.passed = placed;
+      }
       const index_t by_helpers = c.rep.parallel.helper_counts - helper_counts;
       fast.record_exact(count_sources(by_helpers, on_certifier || counts.uses_counter()));
       if (by_helpers > 0)
@@ -947,9 +1135,15 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
                                {"count_inertia", static_cast<std::int64_t>(cert.count_inertia)},
                                {"count_found", static_cast<std::int64_t>(found)}, {"passed", cert.passed},
                                {"short_by", static_cast<std::int64_t>(short_by)}});
+      if (!placed && (short_by == 0 || round == 2)) {
+        if (purified == kPurifications || !purify(a_end, b_end, open_below, open_above)) break;
+        ++purified;  // the pairs have changed, and with them the window
+        --round;
+        continue;
+      }
       if (cert.count_inertia < cert.count_found && round < 2 && repeat_rerun_moved()) continue;
       if (cert.count_inertia < cert.count_found || round == 2) break;
-      if (cert.passed) {
+      if (cert.count_inertia == cert.count_found) {
         if (short_by == 0) break;
         missing = rerun_short();
       } else {
@@ -1040,12 +1234,16 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       at_eigenvalue.hints = run.ritz_hints.size();
     }
     deflated_run(sigma, missing);
+    purified = 0;
   }
   if (cert.performed && cert.passed && sel.size() < std::min<index_t>(k, n))
     cert.statement += "; but only " + std::to_string(sel.size()) + " of " + std::to_string(k) +
                       " pairs were found: the window covers the found pairs, not the k-th nearest eigenvalue";
   if (cert.performed && !cert.passed && !not_completed) {
-    if (cert.count_inertia < 0)
+    if (!placed) {
+      warn(c, kNotPlaced);
+      cert.statement += ", but their residuals reach eigenvalues beyond the window's ends";
+    } else if (cert.count_inertia < 0)
       warn(c, "certificate failed: the " + cert.method + " check still finds eigenvalues missing near sigma");
     else if (cert.count_inertia < cert.count_found)
       warn(c, "certificate: more computed eigenvalues than inertia allows (duplicates/ghosts) in [" + fmt(cert.lower) +
@@ -1172,9 +1370,6 @@ constexpr index_t kCutRestarts = 100;
 /// Backward error to which the pairs of such a slice, and those next to an end of any slice, are
 /// corrected where that is possible.
 constexpr double kCloseTol = 1e-14;
-/// An eigenvalue lies within this many residuals (in the norm scaled by diag(B)) of each computed
-/// one: 1 for a diagonal B; a mass matrix is within a factor of 16 of its diagonal.
-constexpr double kResidualReach = 4.0;
 /// The ends of a cut cluster's slices, and of the whole cluster in a slice that is wider than
 /// kFarCentre allows: this many times as far from its centre as the nearest count that shows no
 /// more eigenvalues on that side.
@@ -1257,11 +1452,7 @@ class WindowSolver {
         n_(pencil.order()) {
     cost_ = make_cost_model(fac.estimate(), mumps_input_size(pencil, fac.stats().complex_form), n_,
                             fac.options().threads, is_complex_v<T>);
-    diag_.assign(static_cast<std::size_t>(n_), 1.0);
-    if (const CsrMatrix<T>* b = pencil_.b())
-      for (index_t i = 0; i < n_; ++i)
-        for (index_t q = b->rowptr[i]; q < b->rowptr[i + 1]; ++q)
-          if (b->colind[q] == i) diag_[static_cast<std::size_t>(i)] = std::real(b->values[q]);
+    diag_ = b_diagonal(pencil_);
     least_diag_ = *std::min_element(diag_.begin(), diag_.end());
   }
 
@@ -1315,11 +1506,15 @@ class WindowSolver {
   /// in w - the condition under which their number proves that none is missing.
   bool pairs_inside(const Window& w, const std::vector<std::size_t>& from = {});
   /// How far from l an eigenvalue can be, by the residual of the pair (l, x).
-  double reach_of(const T* x, const T* ax, const T* bx, double l) const;
+  double reach_of(const T* x, const T* ax, const T* bx, double l) const {
+    return residual_reach(n_, x, ax, bx, l, diag_);
+  }
   /// One application of K(end)^-1 B to these columns of the pool, all with eigenvalues near `end`;
   /// kept if none of them leaves w. False: they are as before.
   bool correct_at(const CountPoint& end, const Window& w, const std::vector<index_t>& cols);
-  bool apply_inverse(double shift, const DenseMatrix<T>& x, Block<T>& blk);
+  bool apply_inverse(double shift, const DenseMatrix<T>& x, Block<T>& blk) {
+    return inverse_step(c_, fac_, pencil_, shift, x, blk);
+  }
   /// w with its ends moved towards `centre`, where known counts allow it, to `reach` times the
   /// distance of the nearest point that has the end's count.
   Window drawn_in(const Window& w, double centre, double reach);
@@ -1836,14 +2031,6 @@ bool WindowSolver<T>::pairs_inside(const Window& w, const std::vector<std::size_
 }
 
 template <class T>
-double WindowSolver<T>::reach_of(const T* x, const T* ax, const T* bx, double l) const {
-  double r2 = 0.0;
-  for (index_t i = 0; i < n_; ++i)
-    r2 += abs2(ax[i] - T(l) * bx[i]) / diag_[static_cast<std::size_t>(i)];
-  return kResidualReach * std::sqrt(r2 / std::real(linalg::dot(n_, x, bx)));
-}
-
-template <class T>
 bool WindowSolver<T>::correct_at(const CountPoint& end, const Window& w,
                                  const std::vector<index_t>& cols) {
   const auto m = static_cast<index_t>(cols.size());
@@ -1863,9 +2050,15 @@ bool WindowSolver<T>::correct_at(const CountPoint& end, const Window& w,
     return false;
   }
   applies_ += m;
+  std::vector<index_t> others;
+  for (index_t q = 0; q < pool_.used; ++q) {
+    const double l = pool_.lambda[static_cast<std::size_t>(q)];
+    if (l >= w.lo.s && l <= w.hi.s && std::find(cols.begin(), cols.end(), q) == cols.end())
+      others.push_back(q);
+  }
   for (index_t j = 0; j < m; ++j)
     if (!(blk.lambda[j] >= w.lo.s && blk.lambda[j] <= w.hi.s) || in_band(blk.lambda[j]) ||
-        !(metrics[j].backward_error <= c_.cfg.tol))
+        !(metrics[j].backward_error <= c_.cfg.tol) || held_already(blk, j, pool_.x, others))
       return false;
   for (index_t j = 0; j < m; ++j) {
     const auto q = static_cast<std::size_t>(cols[j]);
@@ -1874,25 +2067,6 @@ bool WindowSolver<T>::correct_at(const CountPoint& end, const Window& w,
     pool_.metrics[q] = metrics[j];
   }
   return true;
-}
-
-// blk = K(shift)^-1 B x with the factorization held (that of `shift`), then Rayleigh-Ritz. False:
-// columns became dependent.
-template <class T>
-bool WindowSolver<T>::apply_inverse(double shift, const DenseMatrix<T>& x, Block<T>& blk) {
-  const index_t m = x.cols();
-  blk.x.resize(n_, m);
-  DriverShiftInvert<T> op(c_.cfg, fac_, pencil_, shift);
-  op.apply(x.data(), x.ld(), blk.x.data(), blk.x.ld(), m);
-  // To the same length: the Rayleigh-Ritz step drops columns that are short against the others.
-  for (index_t j = 0; j < m; ++j) {
-    const double f = 1.0 / std::sqrt(std::real(linalg::dot(n_, blk.x.col(j), blk.x.col(j))));
-    if (std::isfinite(f))
-      for (index_t i = 0; i < n_; ++i) blk.x(i, j) *= T(f);
-  }
-  blk.lambda.assign(static_cast<std::size_t>(m), 0.0);
-  recompute_products(pencil_.a(), pencil_.b(), blk);
-  return driver::rayleigh_ritz_definite(blk.x, blk.ax, blk.bx, blk.lambda, kDependentGram) == m;
 }
 
 // find_count takes eigenvalues for a cluster after a few bisections that do not split them. If the
@@ -3394,9 +3568,7 @@ Solution<T> WindowSolver<T>::solve() {
   for (const Window& w : windows) placed = placed && (!cert.passed || pairs_inside(w));
   if (!placed) {
     cert.passed = false;
-    warn(c_,
-         "certificate: the residuals of pairs next to an end of the window reach eigenvalues "
-         "beyond it; the number of pairs does not prove that none is missing");
+    warn(c_, kNotPlaced);
   }
   event(c_, "certificate", {{"lower", cert.lower}, {"upper", cert.upper},
                             {"count_inertia", static_cast<std::int64_t>(cert.count_inertia)},
