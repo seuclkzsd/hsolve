@@ -531,8 +531,13 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
   在 span(D) 上的分量由 D 自身残差界定，driver 最后对 [D X] 做 Rayleigh–Ritz 消除。m == nev。
   正交化用 `Reorth::Auto`（重算模式下为 DGKS：每步 2 或 3 次 M 作用）；有 deflation 块时一律两遍
   （`Always`，每步 3 次；§3.3 的 DGKS 前提）。单向量 Krylov 对精确重特征值只能靠舍入得到其余
-  副本：driver 的惯性证书 + 收缩重跑负责补齐。block_size = 1 与 P2 的求解器逐位一致
-  （`test_lanczos_bitwise.cpp` 对 base e95db77 钉住每种标量 12 种配置的输出哈希）。
+  副本：driver 的惯性证书 + 收缩重跑负责补齐。block_size = 1 与 P2 的求解器在投影阶数 ncv ≤ 32 时逐位一致
+  （`test_lanczos_bitwise.cpp` 对 base e95db77 钉住每种标量 12 种配置的输出哈希）；更大的投影问题用分治法，
+  只差舍入。
+- **投影特征问题**（`lapack::heevd`）：需要特征向量时用分治法（?syevd / ?heevd），阶数 ≤ `kHeevdMinOrder` = 32
+  时用 QL（?syev / ?heev，两者在此处相交）。4 线程（`bench_heevd_orders`）：实数 100 / 200 / 500 阶快约 2 / 4 / 9 倍，
+  复数 200 / 500 阶快 6 / 11 倍，正交性不差于 QL。工作区约 2m² 个标量，计入内存估计（§3.6-3）。`?syev('N')` 的
+  调用不变。
 - **`KrylovSchurOptions::lead_nev`**（P5c 集成，单向量与块模式都有；`krylov_schur_general` 对非零值抛
   InvalidInput）：0 < lead_nev < nev 时，按 which 排名最前的 lead_nev 个 Ritz 对全部收敛即结束运行（单向量在
   轮末、块模式也在提前停止探测处检查），不论其余 nev − lead_nev 个想要的对如何；它们照样决定基数与保留集，

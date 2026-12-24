@@ -318,7 +318,7 @@ void ThickRestartLanczos<T>::rayleigh_ritz() {
   const auto mm = static_cast<fint>(m);
   rr_.s = h_;  // H is stored exactly Hermitian (both triangles), so it is its own Hermitian part
   rr_.theta.assign(static_cast<std::size_t>(m), 0.0);
-  lapack::heev('V', 'L', mm, rr_.s.data(), mm, rr_.theta.data());
+  lapack::heevd('L', mm, rr_.s.data(), mm, rr_.theta.data());
   rr_.est.assign(static_cast<std::size_t>(m), 0.0);
   for (index_t i = 0; i < m; ++i) rr_.est[i] = beta_ * std::abs(rr_.s(m - 1, i));
   rr_.classify(opt_.tol, which_);

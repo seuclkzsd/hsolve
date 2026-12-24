@@ -3,7 +3,11 @@
 // Smoke tests for the P0 foundation: DenseMatrix, error helpers and the LAPACK wrappers.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <complex>
+#include <cstdint>
+#include <limits>
 #include <vector>
 
 #include "hsolve/dense.hpp"
@@ -73,6 +77,105 @@ TEST(LinalgLapack, HeevTridiagonalLaplacian) {
   for (int k = 1; k <= n; ++k) {
     EXPECT_NEAR(w[k - 1], 2.0 - 2.0 * std::cos(k * M_PI / (n + 1)), 1e-13);
   }
+}
+
+/// Largest entry of |A S - S diag(w)| and of |S^H S - I|, and whether w ascends.
+template <class T>
+void expect_eigenpairs(const hs::DenseMatrix<T>& a, const hs::DenseMatrix<T>& s,
+                       const std::vector<double>& w, double scale) {
+  const hs::index_t n = a.rows();
+  hs::DenseMatrix<T> as(n, n), g(n, n);
+  const int nn = static_cast<int>(n);
+  hs::lapack::gemm('N', 'N', nn, nn, nn, T(1), a.data(), nn, s.data(), nn, T(0), as.data(), nn);
+  hs::lapack::gemm('C', 'N', nn, nn, nn, T(1), s.data(), nn, s.data(), nn, T(0), g.data(), nn);
+  double residual = 0.0, orth = 0.0;
+  for (hs::index_t j = 0; j < n; ++j)
+    for (hs::index_t i = 0; i < n; ++i) {
+      residual = std::max(residual, std::abs(as(i, j) - s(i, j) * w[static_cast<std::size_t>(j)]));
+      orth = std::max(orth, std::abs(g(i, j) - T(i == j ? 1.0 : 0.0)));
+    }
+  EXPECT_LE(residual, 1e-13 * scale) << "n = " << n;
+  EXPECT_LE(orth, 1e-13) << "n = " << n;
+  EXPECT_TRUE(std::is_sorted(w.begin(), w.end())) << "n = " << n;
+}
+
+template <class T>
+void divide_and_conquer_matches_ql() {
+  // Orders on both sides of the crossover, both triangles, clustered and exactly multiple
+  // eigenvalues (deflation inside divide and conquer), a zero matrix, and the empty one.
+  EXPECT_NO_THROW(hs::lapack::heevd('L', 0, static_cast<T*>(nullptr), 1, nullptr));
+  using hs::lapack::kHeevdMinOrder;
+  for (const int n : {1, 2, 3, kHeevdMinOrder, kHeevdMinOrder + 1, 60, 130}) {
+    for (const int kind : {0, 1, 2}) {  // random, rank n / 3 plus identity, zero
+      hs::DenseMatrix<T> x(n, n), a(n, n);
+      a.set_zero();
+      for (int j = 0; j < n; ++j)
+        hs::linalg::fill_random(x.col(j), n, 5, static_cast<std::uint64_t>(j));
+      if (kind == 0) {
+        for (int j = 0; j < n; ++j)
+          for (int i = 0; i <= j; ++i) {
+            a(i, j) = i == j ? T(std::real(x(i, j))) : x(i, j);
+            a(j, i) = hs::conj_if(a(i, j));
+          }
+      } else if (kind == 1) {
+        hs::lapack::gemm('N', 'C', n, n, n / 3, T(1), x.data(), n, x.data(), n, T(0), a.data(), n);
+        for (int j = 0; j < n; ++j) {
+          a(j, j) = T(std::real(a(j, j)) + 1.0);
+          for (int i = 0; i < j; ++i) a(j, i) = hs::conj_if(a(i, j));
+        }
+      }
+      for (const char uplo : {'L', 'U'}) {
+        hs::DenseMatrix<T> s = a, q = a;
+        std::vector<double> w(static_cast<std::size_t>(n)), v(static_cast<std::size_t>(n));
+        hs::lapack::heevd(uplo, n, s.data(), n, w.data());
+        hs::lapack::heev('V', uplo, n, q.data(), n, v.data());
+        const double scale = std::max({1.0, std::abs(v.front()), std::abs(v.back())});
+        expect_eigenpairs<T>(a, s, w, scale);
+        for (int i = 0; i < n; ++i) {
+          EXPECT_NEAR(w[i], v[i], 1e-13 * scale) << "n = " << n << " kind " << kind;
+          if (n <= kHeevdMinOrder) {
+            EXPECT_EQ(w[i], v[i]);
+            EXPECT_EQ(s(i, n - 1), q(i, n - 1));
+          }
+        }
+      }
+    }
+  }
+}
+
+template <class T>
+void divide_and_conquer_ends_on_non_finite_input() {
+  // A NaN or an infinity never passes for a result: the call ends with an error or non-finite
+  // eigenvalues.
+  for (const double bad :
+       {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+    for (const int n : {40, 130}) {
+      hs::DenseMatrix<T> a(n, n);
+      a.set_zero();
+      for (int j = 0; j < n; ++j) a(j, j) = T(j + 1.0);
+      a(n / 2, n / 3) = a(n / 3, n / 2) = T(bad);
+      std::vector<double> w(static_cast<std::size_t>(n), 0.0);
+      try {
+        hs::lapack::heevd('L', n, a.data(), n, w.data());
+        EXPECT_FALSE(std::all_of(w.begin(), w.end(), [](double x) { return std::isfinite(x); }))
+            << n << " " << bad;
+      } catch (const hs::Error& e) {
+        EXPECT_EQ(e.code(), hs::Error::Code::Internal);
+      }
+    }
+  }
+}
+
+TEST(LinalgLapack, DivideAndConquerEndsOnNonFiniteInput) {
+  divide_and_conquer_ends_on_non_finite_input<double>();
+  divide_and_conquer_ends_on_non_finite_input<std::complex<double>>();
+}
+
+TEST(LinalgLapack, DivideAndConquerMatchesQlReal) {
+  divide_and_conquer_matches_ql<double>();
+}
+TEST(LinalgLapack, DivideAndConquerMatchesQlComplex) {
+  divide_and_conquer_matches_ql<std::complex<double>>();
 }
 
 TEST(LinalgLapack, ComplexHermitianAndGeneralized) {

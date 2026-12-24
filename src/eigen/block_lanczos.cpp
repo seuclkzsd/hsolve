@@ -328,7 +328,7 @@ void BlockThickRestartLanczos<T>::rayleigh_ritz() {
   rr_.s.resize(m, m);  // H(0:m, 0:m), stored exactly Hermitian (both triangles)
   for (index_t c = 0; c < m; ++c) std::copy(h_.col(c), h_.col(c) + m, rr_.s.col(c));
   rr_.theta.assign(static_cast<std::size_t>(m), 0.0);
-  lapack::heev('V', 'L', mm, rr_.s.data(), mm, rr_.theta.data());
+  lapack::heevd('L', mm, rr_.s.data(), mm, rr_.theta.data());
   // Couplings of all Ritz vectors to V_m: R * S(m-p:m, :).
   coupling_.resize(p, m);
   lapack::gemm('N', 'N', pp, mm, pp, T(1), rlast_.data(), pp, rr_.s.data() + (m - p), mm, T(0),
