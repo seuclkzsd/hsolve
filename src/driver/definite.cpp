@@ -767,6 +767,49 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       if (std::isfinite(l) && l >= lo && l <= hi && !(zero_tol >= 0 && std::abs(l) <= zero_tol)) ++found;
     return found;
   };
+  // A rerun for `missing` pairs, deflated by run.all, with the factors held at `shift`. It asks for
+  // two more (below).
+  auto deflated_run = [&](double shift, index_t missing) {
+    DenseMatrix<T> defl = run.all.x;
+    const index_t d = defl.cols(), nev_rerun = std::min<index_t>(n - d, missing + 2);
+    const index_t p_rerun = fit_block_size<T>(c, n, nev_rerun, d, 3 * d + 4 * nev_rerun,
+                                              rerun_block_size(cfg, p, missing));
+    lanczos_run(c, fac, pencil, shift, Which::LargestMagnitude, nev_rerun, p_rerun, &defl, run,
+                missing);
+    select_and_verify();
+  };
+  // At a shift on a multiple eigenvalue, factorized without null-pivot detection (factorize_near),
+  // the rounding errors of K^-1 are as large as what it does to the other eigenvectors: a rerun
+  // there may return deflated pairs once more, and the count then finds more pairs than
+  // eigenvalues. Such a rerun is discarded and done once again at the shift moved by
+  // factorize_near's perturbation. Not moved from the start: inside a dense cluster that changes
+  // which eigenvalues are nearest (syn-zero-cluster-real-1e5 with one pair removed: the rerun at
+  // sigma finds it in 10 of 10 solves, a moved one in none), and copies were not seen there.
+  struct {
+    Block<T> basis;  ///< the deflated pairs (x and lambda); empty: no rerun to repeat
+    index_t missing = 0;
+    std::size_t hints = 0;
+  } at_eigenvalue;
+  auto repeat_rerun_moved = [&]() {
+    if (at_eigenvalue.basis.size() == 0) return false;
+    const double moved = sigma + 1e-8 * std::max(scale, std::abs(sigma));
+    try {
+      if (!try_refactorize_at(c, fac, moved, false)) return false;
+    } catch (const Error& e) {
+      if (!count_failure(e)) throw;
+      return false;
+    } catch (const std::bad_alloc&) {
+      return false;
+    }
+    warn(c, "certificate: the deflated rerun returned pairs already found (shift " + fmt(sigma) +
+                " on a multiple eigenvalue); repeated at shift " + fmt(moved));
+    run.all = std::move(at_eigenvalue.basis);
+    at_eigenvalue.basis = Block<T>{};
+    run.ritz_hints.resize(at_eigenvalue.hints);
+    recompute_products(pencil.a(), pencil.b(), run.all);
+    deflated_run(moved, at_eigenvalue.missing);
+    return true;
+  };
   // The window ends lie mid-way to the nearest Ritz hint beyond the found pairs: wide gaps, which
   // the fast checks need. A hint far out can put many unwanted eigenvalues into the window, though
   // (one count asked for 1041 more pairs where k = 11, results/p34_measurements.md). After such a
@@ -873,6 +916,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
                                {"count_inertia", static_cast<std::int64_t>(cert.count_inertia)},
                                {"count_found", static_cast<std::int64_t>(found)}, {"passed", cert.passed},
                                {"short_by", static_cast<std::int64_t>(short_by)}});
+      if (cert.count_inertia < cert.count_found && round < 2 && repeat_rerun_moved()) continue;
       if (cert.count_inertia < cert.count_found || round == 2) break;
       if (cert.passed) {
         if (short_by == 0) break;
@@ -938,8 +982,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     // 72); reruns of width 2 got under it after 154 and 218 applications (with lead: 20). In the
     // measurement slot (16 threads, 5 interleaved runs per width) the rerun now ends after one
     // restart at widths 4 and 8, whole solve 4.65 .. 4.81 s (the review: 1000 restarts, ~200 s).
-    const index_t nev_rerun = std::min<index_t>(n - run.all.size(), missing + 2);
-    if (nev_rerun < 1) break;
+    if (run.all.size() >= n) break;
     std::string why;
     try {
       if (fault(cfg, kFaultRefactorization))
@@ -959,12 +1002,13 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       cert.statement += "; the deflated rerun for the missing pair(s) failed (refactorization at sigma: " + why + ")";
       break;
     }
-    DenseMatrix<T> defl = run.all.x;
-    const index_t d = defl.cols();
-    const index_t p_rerun =
-        fit_block_size<T>(c, n, nev_rerun, d, 3 * d + 4 * nev_rerun, rerun_block_size(cfg, p, missing));
-    lanczos_run(c, fac, pencil, sigma, Which::LargestMagnitude, nev_rerun, p_rerun, &defl, run, missing);
-    select_and_verify();
+    if (detection_off) {
+      at_eigenvalue.basis.x = run.all.x;
+      at_eigenvalue.basis.lambda = run.all.lambda;
+      at_eigenvalue.missing = missing;
+      at_eigenvalue.hints = run.ritz_hints.size();
+    }
+    deflated_run(sigma, missing);
   }
   if (cert.performed && cert.passed && sel.size() < std::min<index_t>(k, n))
     cert.statement += "; but only " + std::to_string(sel.size()) + " of " + std::to_string(k) +
