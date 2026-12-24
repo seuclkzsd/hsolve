@@ -230,11 +230,13 @@ hsolve won the First Prize at the 2026 Shanghai Open Source Software Application
 - With indefinite B (GHIEP) Sylvester inertia cannot count eigenvalues: there is no completeness certificate (the report
   says so), and only the "k nearest to σ" target is supported.
 - Only Hermitian problems are solved; non-Hermitian input (e.g. complex symmetric PML) is rejected.
-- Complex Hermitian matrices are factorized through a real symmetric embedding of order 2n, which costs about as much as
-  complex LU and more than a native LDLᴴ (roadmap 2027Q2).
+- The native LDLᴴ of complex Hermitian matrices covers full-rank factorizations in double precision on the CPU; single
+  precision, BLR, `--gpu on` and an unpatched MUMPS (`HS_MUMPS=env`) still go through a real symmetric embedding of order
+  2n, with about twice the memory and flops.
 - The certificate needs two extra factorizations per round: in the 5 scenarios where hsolve is slower than tuned SLEPc
-  it takes 17–57% of hsolve's time; complex Hermitian problems also pay for the 2n real embedding (previous item), and
-  the Bloch cell at n ≈ 1e5 runs at 0.65× the speed of tuned SLEPc.
+  it takes 17–57% of hsolve's time. The figures of one of them, the Bloch cell (n ≈ 1e5, 0.65× the speed of tuned SLEPc),
+  were measured with 1.1.0 and the 2n real embedding and have not been measured again with the native LDLᴴ
+  ([hermitian_ldlh.md](results/hermitian_ldlh.md)).
 - Validated on Linux x86-64; the SIMD kernels of the BLAS hook target AVX-512 / AVX2 and other CPUs use the portable
   path (aarch64 validation: roadmap 2027Q1).
 - Shared-memory solves on one node; distributed solves across nodes are not supported yet (roadmap 2027Q3). GPU offload
