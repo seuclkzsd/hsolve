@@ -100,7 +100,7 @@ template <class T>
 struct SliceReply {
   HelperError error;
   /// false: a partial cluster that is not numerically equal (run_slice returned false): the
-  /// leader solves the slice in full itself, as the single-process path does.
+  /// leader runs it again and cuts it or solves it in full, as the single-process path does.
   bool completed = true;
   SliceReport report;
   std::vector<double> lambda;     ///< the slice's pairs (incl. those just outside its ends)

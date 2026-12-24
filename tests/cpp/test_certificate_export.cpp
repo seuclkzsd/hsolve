@@ -455,6 +455,84 @@ TYPED_TEST(CertificateExport, PartialCluster) {
   EXPECT_EQ(c.values.size(), 5u);
 }
 
+// A few huge eigenvalues raise the scale, and every count between the band and the others is seen
+// as near an eigenvalue. The cluster that k ends in then begins at the band itself: the claim is
+// the interval between them, which the counts around the cluster have shown to be empty.
+TYPED_TEST(CertificateExport, PartialClusterAtTheZeroBand) {
+  using T = TypeParam;
+  std::vector<double> lam(60, 0.0);
+  lam.insert(lam.end(), 180, 11.25);
+  lam.insert(lam.end(), {1e12, 1.7e12, 3e12});
+  const auto run = [&](const std::string& name, hs::TargetMode mode, double sign,
+                       const std::vector<double>& more) {
+    std::vector<double> spectrum = lam;
+    spectrum.insert(spectrum.end(), more.begin(), more.end());
+    for (double& v : spectrum) v *= sign;
+    const CsrMatrix<T> a = hs::test::prescribed_spectrum<T>(spectrum, 1, 36);
+    hs::SolverConfig cfg = one_end(this->dir.path() / name, mode, 40);
+    cfg.zero_filter_tol = 1e-15;
+    const auto sol = hs::solve<T>(a, nullptr, cfg);
+    EXPECT_TRUE(sol.report.success) << name;
+    const auto& e = sol.report.certificate_export;
+    EXPECT_TRUE(e.written) << name << ": " << e.note;
+    EXPECT_EQ(e.windows.size(), more.empty() ? 1u : 2u) << name;
+    std::vector<Claim> claims;
+    for (std::size_t w = 0; w < e.windows.size(); ++w)
+      claims.push_back(read_claim<T>(
+          fs::path(cfg.export_certificate) / (more.empty() ? "" : "window" + std::to_string(w + 1)),
+          a, nullptr));
+    return claims;
+  };
+  const std::vector<Claim> smallest = run("smallest", hs::TargetMode::Smallest, 1.0, {});
+  ASSERT_EQ(smallest.size(), 1u);
+  EXPECT_EQ(smallest[0].count, 0);
+  EXPECT_GT(smallest[0].lower, 0.0);
+  EXPECT_GT(smallest[0].upper, 1.0);
+  EXPECT_LT(smallest[0].upper, 11.25);
+  const std::vector<Claim> largest = run("largest", hs::TargetMode::Largest, -1.0, {});
+  ASSERT_EQ(largest.size(), 1u);
+  EXPECT_EQ(largest[0].count, 0);
+  EXPECT_LT(largest[0].upper, 0.0);
+  EXPECT_LT(largest[0].lower, -1.0);
+  EXPECT_GT(largest[0].lower, -11.25);
+  // Three eigenvalues on the other side of the band are a claim of their own.
+  const std::vector<Claim> both = run("both", hs::TargetMode::Smallest, 1.0, {-5.0, -6.0, -7.5});
+  ASSERT_EQ(both.size(), 2u);
+  EXPECT_EQ(both[0].count, 3);
+  EXPECT_EQ(both[1].count, 0);
+}
+
+// Targets that end inside a group of close eigenvalues which is cut (DESIGN 3.6-8b): the slices
+// cut from it, and the part before it, are one claim.
+TYPED_TEST(CertificateExport, GradedSpectrum) {
+  using T = TypeParam;
+  std::vector<double> lam(80, 0.0);
+  for (const double v : ladder(0.31, 0.01, 300)) lam.push_back(v);
+  lam.insert(lam.end(), {1e9, 1.7e9, 2.2e9, 3e9});
+  for (const int block : {1, 4}) {
+    const CsrMatrix<T> a = hs::test::prescribed_spectrum<T>(lam, block, 44);
+    hs::SolverConfig cfg = one_end(this->dir.path() / ("smallest" + std::to_string(block)),
+                                   hs::TargetMode::Smallest, 5);
+    cfg.zero_filter_tol = 1e-13;
+    hs::Solution<T> sol;
+    const Claim c = export_one<T>(a, nullptr, cfg, &sol);
+    ASSERT_EQ(sol.eigenvalues.size(), 5u);
+    EXPECT_NEAR(sol.eigenvalues[4], 0.35, 1e-8);
+    EXPECT_EQ(c.count, sol.report.certificate.count_inertia);
+    EXPECT_GT(c.lower, 0.0);
+    EXPECT_LT(c.upper, 0.6);
+  }
+  // The band covers the interval: the certificate passes, and there is nothing to claim.
+  const CsrMatrix<T> a = hs::test::prescribed_spectrum<T>(lam, 1, 45);
+  hs::SolverConfig cfg = interval(this->dir.path() / "band", 0.3, 0.6);
+  cfg.zero_filter_tol = 1e-9;
+  const auto sol = hs::solve<T>(a, nullptr, cfg);
+  EXPECT_TRUE(sol.report.success);
+  EXPECT_FALSE(sol.report.certificate_export.written);
+  EXPECT_NE(sol.report.certificate_export.note.find("zero band"), std::string::npos)
+      << sol.report.certificate_export.note;
+}
+
 // ------------------------------------------------------------------ refusals and failures
 
 hs::Error::Code code_of(const std::function<void()>& f, const std::string& says) {

@@ -244,13 +244,16 @@ seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[
   之前的廉价检验计入 `time_setup_s`。时间只覆盖 `hs::solve`（CLI 读矩阵不计入）。
 - `certificate.lower / upper`：±∞ 写作 `null`（smallest：lower = null；largest：upper = null）。
   `count_inertia` 是按 Sylvester 惯性**要求**的个数（smallest/largest 结束于数值相等的大簇内时为簇前
-  个数加仍需的副本数）；`count_found` 是窗口内不同 B-正交向量数。窗口目标的端点上（离端点 δ =
-  1e-9·max(scale, |端点|) 以内）的特征值按端点的计数归属：计数把它算进窗口时，它的值可能在 [lower, upper]
+  个数加仍需的副本数，`note` 给出计数证实含有整簇的区间；「数值相等」指比分解的分辨率更近，与谱的尺度无关，DESIGN
+  §3.6-8b）；`count_found` 是窗口内不同 B-正交向量数。窗口目标的端点上（离端点 δ =
+  1e-9·max(scale, |端点|) 以内，窄窗口中不超过窗口宽的 1e-3）的特征值按端点的计数归属：计数把它算进窗口时，它的值可能
+  在 [lower, upper]
   外至多 δ，仍计入 `count_found` 并返回——前提是端点外 2δ 处的确认计数表明那里没有别的特征值；计数把它留在
   窗口外时，值落在端点内侧的对既不计入也不返回（DESIGN §3.6-8b）。转交窗口的 nearest 有时不在窗口端点上
   分解：端点两侧已知的计数相等时，端点的计数由 ν 的单调性推得，`note` 逐个写明（DESIGN §3.6-9）。GHIEP：`performed = false`，
   note 说明不可用；关闭证书的 nearest：`performed = false`，note 为 "disabled by configuration"。
-  `passed`：计数时 count_inertia == count_found；随机检验时检验通过（声称半径内没有未找到的特征值，κ 有
+  `passed`：计数时 count_inertia == count_found，窗口目标还要求每个对的残差证实它属于窗口内的特征值（DESIGN
+  §3.6-8b）；随机检验时检验通过（声称半径内没有未找到的特征值，κ 有
   证明）。`passed` 总是证明：筛查结果从不作为结论报告（DESIGN §3.6-8）。P5 新增（最后下结论的检验）：
   - `method`：`"exact"`（双精度 Sylvester 计数；窗口目标恒为此）、`"exact_single"`（单精度计数，依单精度
     计数规则）、`"randomized"`（随机排除检验）、`"none"`（未做：GHIEP、关闭证书）。
@@ -529,9 +532,10 @@ hsolve 不在内部平移或缩放矩阵（S 是 MUMPS 的缩放，已写在文�
 - 两端各要一个双精度、内存内、满秩、没有零主元的分解。证书的计数留下的分解符合时直接写出；计数是推出来的
   （`certificate.note` 写明 “follows from equal counts around it”）、由单精度 / BLR /
   外存因子或计数器得到的、关了零主元检测的，或分解已被后来的覆盖，则为导出另做一次（报告 `factorizations`）。端点紧挨一个
-  特征值（有零主元，或窗口目标有一对算出的特征值离它不到 2e-9·max(scale, |s|)）时，把端点向窗口外移 1e-6、1e-8、1e-4 倍
-  max(scale, |s|)（部分簇旁的端点向窗口内移，离开那个簇），计数必须不变；都不行时用原端点的分解。写出的负主元数总与证书的
-  计数相等，窗口内的对数总等于 `count`，否则不写。
+  特征值（有零主元，或窗口目标有一对算出的特征值离它不到 2e-9·max(scale, |s|)，窄窗口中不超过窗口宽的 2e-3）时，把端点向
+  窗口外移 1e-6、1e-8、1e-4 倍 max(scale, |s|)（部分簇旁的端点向窗口内移，离开那个簇），计数必须不变；都不行时用原端点的
+  分解。写出的负主元数总与证书的计数相等，窗口内的对数总等于 `count`，否则不写。
+- 证书所及的范围全在零带内时没有可声明的窗口，不写。
 
 **失败**：开始求解之后，导出的失败（磁盘满、内存不足、证书未通过等）不影响求解结果；报告 `certificate_export.written = false`、
 `note` 写明原因、另有告警，命令行退出码为 1，本次创建的文件全部删除。运行被杀掉时留下 `claim.json.partial` 而没有

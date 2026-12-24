@@ -253,8 +253,8 @@ index_t near_null_eigenvalues(index_t null_pivots, bool real_embedding) {
 // Exactly zero pivots at sigma0 with detection off (factorize() false): the perturbed shift after
 // all.
 template <class T>
-double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double scale, bool& detection_off,
-                      bool on_eigenvalue) {
+double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double scale,
+                      bool& detection_off, bool on_eigenvalue, double room) {
   PhaseScope phase(c.clock, Phase::Factor);
   detection_off = false;
   if (c.held.shift == sigma0 && !c.held.detection_off) return sigma0;  // e.g. right after counting there
@@ -288,16 +288,34 @@ double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double
   const bool embedded = fac.stats().complex_form == ComplexForm::RealEmbedding;
   const bool cluster = !on_eigenvalue && near_null_eigenvalues(nulls, embedded) >= 2;
   const bool may_perturb = c.cfg.max_shift_retries > 0;
-  const double perturbed = sigma0 + 1e-8 * std::max(scale, std::abs(sigma0));
+  // In a slice much narrower than the perturbation (a few huge eigenvalues raise the scale) the
+  // shift moves by `room` only. Everything there is within the null-pivot threshold: no detection.
+  const double usual = 1e-8 * std::max(scale, std::abs(sigma0));
+  const bool confined = std::abs(room) < usual;
+  double perturbed = sigma0 + usual;
   event(c, "singular_shift", {{"sigma", sigma0}, {"null_pivots", static_cast<std::int64_t>(nulls)},
                               {"cluster", cluster}, {"on_eigenvalue", on_eigenvalue}});
   auto at_perturbed = [&]() {
-    if (!fac.factorize(1.0, -perturbed)) return false;
+    bool ok = false;
+    if (confined) {  // by as little as is enough
+      fac.set_null_pivot_detection(false);
+      for (const double part : {0.1, 1.0}) {
+        if (part < 1.0 && on_eigenvalue) continue;
+        perturbed = sigma0 + part * room;
+        ok = fac.factorize(1.0, -perturbed);
+        if (ok) break;
+      }
+      fac.set_null_pivot_detection(true);
+    } else {
+      ok = fac.factorize(1.0, -perturbed);
+    }
+    if (!ok) return false;
     if (!on_eigenvalue) {
       c.rep.shift_retries = std::max<index_t>(c.rep.shift_retries, 1);
       warn(c, "shift perturbed to " + fmt(perturbed) + " (A - sigma B singular at the requested shift)");
     }
-    c.held = FactorHeld{perturbed, false};
+    detection_off = confined;
+    c.held = FactorHeld{perturbed, confined};
     return true;
   };
   if (!cluster && may_perturb && at_perturbed()) return perturbed;
@@ -1234,24 +1252,27 @@ std::unique_ptr<SparseFactorization<T>> adaptive_analysis(Ctx& c, const FactorOp
   return std::move(obj[pick]);
 }
 
-#define HS_INSTANTIATE_DRIVER_STEPS(T)                                                                        \
-  template void recompute_products<T>(const CsrMatrix<T>&, const CsrMatrix<T>*, Block<T>&);                  \
-  template Block<T> take_columns<T>(const Block<T>&, const std::vector<index_t>&);                          \
-  template void append_columns<T>(DenseMatrix<T>&, const DenseMatrix<T>&);                                  \
-  template double factorize_near<T>(Ctx&, SparseFactorization<T>&, double, double, bool&, bool);            \
-  template void refactorize_at<T>(Ctx&, SparseFactorization<T>&, double, bool);                             \
-  template bool try_refactorize_at<T>(Ctx&, SparseFactorization<T>&, double, bool);                         \
-  template class CountSource<T>;                                                                            \
-  template index_t count_below<T>(Ctx&, CountSource<T>&, double&, double, double, bool*, bool, bool*);      \
-  template void analyze_within_budget<T>(Ctx&, SparseFactorization<T>&, const ShiftedPencil<T>&, double, bool); \
-  template MumpsInputSize mumps_input_size<T>(const ShiftedPencil<T>&, ComplexForm);                        \
-  template MumpsInputSize mumps_input_size<T>(const ShiftedPencil<T>&);                                     \
-  template OrderingInput ordering_input<T>(const ShiftedPencil<T>&, ComplexForm);                           \
-  template OrderingInput ordering_input<T>(const ShiftedPencil<T>&);                                        \
-  template std::unique_ptr<SparseFactorization<T>> adaptive_analysis<T>(                                    \
-      Ctx&, const FactorOptions&, const ShiftedPencil<T>&, double, const PlannedWork&);                    \
-  template void choose_precision<T>(Ctx&, std::unique_ptr<SparseFactorization<T>>&, const ShiftedPencil<T>&, \
-                                    double);                                                                \
+#define HS_INSTANTIATE_DRIVER_STEPS(T)                                                           \
+  template void recompute_products<T>(const CsrMatrix<T>&, const CsrMatrix<T>*, Block<T>&);      \
+  template Block<T> take_columns<T>(const Block<T>&, const std::vector<index_t>&);               \
+  template void append_columns<T>(DenseMatrix<T>&, const DenseMatrix<T>&);                       \
+  template double factorize_near<T>(Ctx&, SparseFactorization<T>&, double, double, bool&, bool,  \
+                                    double);                                                     \
+  template void refactorize_at<T>(Ctx&, SparseFactorization<T>&, double, bool);                  \
+  template bool try_refactorize_at<T>(Ctx&, SparseFactorization<T>&, double, bool);              \
+  template class CountSource<T>;                                                                 \
+  template index_t count_below<T>(Ctx&, CountSource<T>&, double&, double, double, bool*, bool,   \
+                                  bool*);                                                        \
+  template void analyze_within_budget<T>(Ctx&, SparseFactorization<T>&, const ShiftedPencil<T>&, \
+                                         double, bool);                                          \
+  template MumpsInputSize mumps_input_size<T>(const ShiftedPencil<T>&, ComplexForm);             \
+  template MumpsInputSize mumps_input_size<T>(const ShiftedPencil<T>&);                          \
+  template OrderingInput ordering_input<T>(const ShiftedPencil<T>&, ComplexForm);                \
+  template OrderingInput ordering_input<T>(const ShiftedPencil<T>&);                             \
+  template std::unique_ptr<SparseFactorization<T>> adaptive_analysis<T>(                         \
+      Ctx&, const FactorOptions&, const ShiftedPencil<T>&, double, const PlannedWork&);          \
+  template void choose_precision<T>(Ctx&, std::unique_ptr<SparseFactorization<T>>&,              \
+                                    const ShiftedPencil<T>&, double);                            \
   template class DriverShiftInvert<T>;
 HS_FOR_EACH_SCALAR(HS_INSTANTIATE_DRIVER_STEPS)
 #undef HS_INSTANTIATE_DRIVER_STEPS

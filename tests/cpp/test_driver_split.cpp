@@ -220,4 +220,11 @@ TEST(FactorResolution, WithoutFactorsTheRoundingOfTheProductIsLeft) {
   EXPECT_EQ(hs::driver::factor_resolution<double>(pencil, nullptr, 0.0, x, {}), 0.0);
 }
 
+TEST(FactorResolution, EndsOfNarrowWindows) {
+  using hs::driver::end_resolution;
+  EXPECT_DOUBLE_EQ(end_resolution(3e9, 0.3, 10.0), 0.01);  // 1e-9 of the scale would be 3
+  EXPECT_DOUBLE_EQ(end_resolution(3e9, 0.3, 1e-9), 3e-4);  // not below 1e-13 of the scale
+  EXPECT_DOUBLE_EQ(end_resolution(2.0, 0.5, 1.0), 2e-9);   // an ordinary window
+}
+
 }  // namespace

@@ -189,12 +189,14 @@ void ClaimExport::restart() {
   for (const Kept& k : kept_) remove(k.path);
   kept_.clear();
   windows_.clear();
+  passed_ = false;
   pairs_ = 0;
   note_.clear();
 }
 
 void ClaimExport::set_windows(std::vector<ClaimWindow> windows, index_t pairs, std::string note) {
   windows_ = std::move(windows);
+  passed_ = true;
   pairs_ = pairs;
   note_ = std::move(note);
 }
@@ -265,7 +267,9 @@ void ClaimExport::write_claims(Ctx& c, const ShiftedPencil<T>& pencil,
                                const Solution<T>& sol) {
   CertificateExportReport& r = c.rep.certificate_export;
   if (!failure_.empty()) HS_THROW(Io, failure_);
-  if (windows_.empty()) HS_THROW(NotConverged, "the certificate did not pass");
+  if (!passed_) HS_THROW(NotConverged, "the certificate did not pass");
+  if (windows_.empty())
+    HS_THROW(InvalidInput, "nothing to claim: the certified window lies in the zero band");
   const index_t returned = static_cast<index_t>(sol.eigenvalues.size());
   const DenseMatrix<T>& more = unreturned_vectors<T>(c);
   if (returned + more.cols() != pairs_)

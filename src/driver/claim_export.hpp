@@ -68,8 +68,10 @@ class ClaimExport {
   /// Drops what was kept: the windows start anew (a further round, other factors).
   void restart();
   /// The windows of the passed certificate; `pairs`: how many eigenpairs lie in them, all of them
-  /// among the solution's and Ctx::unreturned_*. `note`: what they leave out ("": nothing).
+  /// among the solution's and Ctx::unreturned_*. `note`: what they leave out ("": nothing). No
+  /// window: everything that the certificate covers lies in the zero band.
   void set_windows(std::vector<ClaimWindow> windows, index_t pairs, std::string note = {});
+  const std::vector<ClaimWindow>& windows() const { return windows_; }
   /// Completes the directory and report.certificate_export. `fac` may be replaced.
   template <class T>
   void finish(Ctx& c, const ShiftedPencil<T>& pencil, std::unique_ptr<SparseFactorization<T>>& fac,
@@ -102,6 +104,7 @@ class ClaimExport {
   bool in_memory_ = false;  ///< dir_ is on a tmpfs
   std::vector<Kept> kept_;
   std::vector<ClaimWindow> windows_;
+  bool passed_ = false;  ///< set_windows() was called: the certificate passed
   index_t pairs_ = 0;
   std::string note_, failure_;
   int files_ = 0;

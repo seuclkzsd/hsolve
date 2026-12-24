@@ -284,10 +284,13 @@ class DriverShiftInvert final : public LinearOperator<T> {
 /// (near_null_eigenvalues >= 2), or the perturbed shift singular as well. Returns the shift used;
 /// detection_off tells later refactorizations at that shift to do the same. on_eigenvalue: sigma0
 /// was placed on an eigenvalue on purpose (a multiple eigenvalue's own shift): the perturbation is
-/// expected (whatever the null pivots), and not reported as a warning.
+/// expected (whatever the null pivots), and not reported as a warning. room: how far the shift may
+/// move without leaving the eigenvalues it is for; a perturbation larger than that is replaced by
+/// one of a tenth of `room`, or of `room` if K is singular there, too, factorized without
+/// detection. room < 0: it moves down.
 template <class T>
-double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double scale, bool& detection_off,
-                      bool on_eigenvalue = false);
+double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double scale,
+                      bool& detection_off, bool on_eigenvalue = false, double room = kInf);
 /// Eigenvalues the null pivots of a factorization stand for: in the real embedding of a complex
 /// matrix (FactorStats::complex_form) every eigenvalue appears twice.
 index_t near_null_eigenvalues(index_t null_pivots, bool real_embedding);
@@ -908,7 +911,12 @@ Solution<T> solve_definite(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactori
 /// Resolution of a window end or slice end s of the windowed solve (definite.cpp): an eigenvalue
 /// within this distance of s is numerically on it - 1e-9 * max(scale, |s|), ten times the
 /// eigenvalue error an accepted pair can carry at the default tol; 0 for an open (infinite) end.
-double end_resolution(double scale, double s);
+/// In a window (slice) of finite width it is at most kEndFraction of the width - a few huge
+/// eigenvalues can raise the scale until 1e-9 of it covers the whole window - but not less than
+/// kEndFloor * max(scale, |s|), beyond what rounding does to a count or a converged eigenvalue.
+constexpr double kEndFraction = 1e-3;
+constexpr double kEndFloor = 1e-13;
+double end_resolution(double scale, double s, double width = kInf);
 
 /// A target window of the windowed solve's global certificate (definite.cpp, step 4): [lo, hi]
 /// between two exact counts (+-inf: open), proven by `required` pairs; partial: a cluster of
