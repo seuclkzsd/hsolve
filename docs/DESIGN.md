@@ -1405,11 +1405,13 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
 - `Timer`、`peak_rss_bytes()`、`current_rss_bytes()`、`max_threads()`、`build_info()`。
 
 ### 3.8 blas（`src/blas/`，P5「asmkern」；不属于 libhsolve；实测与用法见 `docs/BLAS.md`）
-- 作用：替换 `dgemm_`、`dtrsm_`、`dgemv_`（另包装 MUMPS 用到的 level-1 例程——只计时、原样转发——与
-  `dmumps_c` / `smumps_c`——只为剖析器标出分析、分解、计数、回代阶段），按形状把选定的调用类改道到别的现有核；
+- 作用：替换 `dgemm_`、`dtrsm_`、`dgemv_`、`zgemm_`（另包装 MUMPS 用到的 level-1 例程——只计时、原样转发——与
+  `dmumps_c` / `smumps_c` / `zmumps_c`——只为剖析器标出分析、分解、计数、回代阶段），按形状把选定的调用类改道到别的现有核；
   其余调用（以及配置为 off 时的全部调用）原样转发给查找顺序中位于 hook 之后的真实 BLAS（`next_definition`：
-  dlsym(RTLD_NEXT)；Python 下 MUMPS 与 BLAS 由 dlopen(RTLD_LOCAL) 打开，则在已加载对象中查找）。标量集：只有
-  double——MUMPS 的实数与复数（实嵌入）分解、回代都是双精度实数运算；单精度（smumps）不改道。
+  dlsym(RTLD_NEXT)；Python 下 MUMPS 与 BLAS 由 dlopen(RTLD_LOCAL) 打开，则在已加载对象中查找）。标量集：double；
+  复数只有 `zgemm`（复厄密 LDLᴴ 的回代，zmumps），且只做 `par` 的切分，每块仍用真实 zgemm：L0 层以上的窄 zgemm 交给
+  OpenBLAS 时每次调用都占用全部线程并多次同步，有别的程序占用一个核时回代慢一个数量级（`results/hermitian_ldlh.md`）；
+  太小、不切分的调用在一个线程上做。`ztrsm` 与单精度（smumps）不改道。
 - 路由（环境变量 `HS_BLAS_ROUTE`，逗号分隔，每进程读一次；未知记号使进程带消息终止，拼错的路由不会悄悄运行）：
   `gemv1`（N = 1 的 dgemm → 真实 dgemv）、`strsm=<m>`（小三角求解核）、`trsv=<n>` / `trsv1`（窄 dtrsm → 逐列
   真实 dtrsv）、`narrow`（2 ≤ N ≤ maxn 的 NN / TN dgemm → 自带窄核：A 只流一遍、不打包，AVX-512F 或 AVX2 + FMA）、

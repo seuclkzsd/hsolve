@@ -8,15 +8,16 @@
 //
 // dgemm_ / dtrsm_ / dgemv_ go through the router with the process configuration
 // (HS_BLAS_ROUTE); the level-1 routines MUMPS uses are forwarded unchanged and only timed.
-// dmumps_c / smumps_c set the profiler phase around the real call (next_definition); MUMPS calls
-// are serialized by hsolve's MUMPS call lock, so one process-wide phase is enough. dmumps_c also
-// opens the GPU offload window around factorizations (JOB 2, or 4 / 5 / 6 which include one) when
-// the GPU module is built in (src/gpu/offload.hpp; the mode decides, default off).
-// C entry points for applications (found with dlsym(RTLD_DEFAULT), include/hsolve/gpu.hpp):
+// dmumps_c / smumps_c / zmumps_c set the profiler phase around the real call (next_definition);
+// MUMPS calls are serialized by hsolve's MUMPS call lock, so one process-wide phase is enough.
+// dmumps_c also opens the GPU offload window around factorizations (JOB 2, or 4 / 5 / 6 which
+// include one) when the GPU module is built in (src/gpu/offload.hpp; the mode decides, default
+// off). C entry points for applications (found with dlsym(RTLD_DEFAULT), include/hsolve/gpu.hpp):
 // hsolve_gpu_set_mode, hsolve_gpu_report_json.
 #include <dmumps_c.h>
 #include <smumps_c.h>
 #include <unistd.h>
+#include <zmumps_c.h>
 
 #include <algorithm>
 #include <atomic>
@@ -35,6 +36,7 @@ namespace {
 
 using hs::blas::fint;
 using hs::blas::fstrlen;
+using hs::blas::zcplx;
 namespace prof = hs::blas::prof;
 
 // Configuration and profiler provenance, set up once before the first routed call.
@@ -61,6 +63,7 @@ double dd(fint x) {
 
 using DmumpsFn = void (*)(DMUMPS_STRUC_C*);
 using SmumpsFn = void (*)(SMUMPS_STRUC_C*);
+using ZmumpsFn = void (*)(ZMUMPS_STRUC_C*);
 
 template <class Fn>
 Fn next_symbol(const char* name) {
@@ -87,8 +90,8 @@ prof::Phase mumps_phase(const Struc* id) {
   }
 }
 
-// `gpu`: the call may offload a factorization's dgemm calls (double precision only: single
-// precision MUMPS calls sgemm, which the hook does not route).
+// `gpu`: the call may offload a factorization's dgemm calls (dmumps only: smumps calls sgemm and
+// zmumps zgemm).
 template <class Struc, class Fn>
 void mumps_call(Fn real, Struc* id, bool gpu) {
   const prof::Phase ph = mumps_phase(id);
@@ -138,6 +141,11 @@ void smumps_c(SMUMPS_STRUC_C* id) {
   mumps_call(real, id, false);
 }
 
+void zmumps_c(ZMUMPS_STRUC_C* id) {
+  static const ZmumpsFn real = next_symbol<ZmumpsFn>("zmumps_c");
+  mumps_call(real, id, false);
+}
+
 void dgemm_(const char* ta, const char* tb, const fint* m, const fint* n, const fint* k,
             const double* alpha, const double* a, const fint* lda, const double* b,
             const fint* ldb, const double* beta, double* c, const fint* ldc, fstrlen, fstrlen) {
@@ -149,6 +157,20 @@ void dgemm_(const char* ta, const char* tb, const fint* m, const fint* n, const 
     const double cbytes = (*beta == 0.0 ? 1.0 : 2.0) * mm * nn;
     prof::record(prof::Op::Dgemm, prof::gemm_flags(*ta, *tb), *m, *n, *k, 2.0 * mm * nn * kk,
                  8.0 * (mm * kk + kk * nn + cbytes), t.seconds(), static_cast<std::uint8_t>(r));
+  }
+}
+
+void zgemm_(const char* ta, const char* tb, const fint* m, const fint* n, const fint* k,
+            const zcplx* alpha, const zcplx* a, const fint* lda, const zcplx* b, const fint* ldb,
+            const zcplx* beta, zcplx* c, const fint* ldc, fstrlen, fstrlen) {
+  const Timer t;
+  const hs::blas::Route r =
+      hs::blas::zgemm(config(), *ta, *tb, *m, *n, *k, *alpha, a, *lda, b, *ldb, *beta, c, *ldc);
+  if (prof::enabled()) {
+    const double mm = dd(*m), nn = dd(*n), kk = dd(*k);
+    const double cbytes = (*beta == zcplx(0.0) ? 1.0 : 2.0) * mm * nn;
+    prof::record(prof::Op::Zgemm, prof::gemm_flags(*ta, *tb), *m, *n, *k, 8.0 * mm * nn * kk,
+                 16.0 * (mm * kk + kk * nn + cbytes), t.seconds(), static_cast<std::uint8_t>(r));
   }
 }
 

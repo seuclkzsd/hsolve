@@ -340,15 +340,15 @@ add_library(hsolve_blashook SHARED src/blas/hook_symbols.cpp)
 target_include_directories(hsolve_blashook PRIVATE $<TARGET_PROPERTY:MUMPS::MUMPS,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_options(hsolve_blashook PRIVATE -Wall -Wextra -Wno-unused-parameter $<$<BOOL:${HSOLVE_WERROR}>:-Werror>)
 target_link_libraries(hsolve_blashook PRIVATE hsolve_blas)
-# Links the hook's entry points into an executable that uses libhsolve. Its own dmumps_c / smumps_c
-# then satisfy libhsolve's references, so a linker running with --as-needed (conda-forge's LDFLAGS)
+# Links the hook's entry points into an executable that uses libhsolve. Its own dmumps_c / smumps_c /
+# zmumps_c then satisfy libhsolve's references, so a linker running with --as-needed (conda-forge's LDFLAGS)
 # would drop the MUMPS libraries from DT_NEEDED and the wrappers would find no real routine:
 # --no-as-needed (after the toolchain's flags) keeps every library of the link line. The dynamic
 # list exports the executable's entry points, so the shared libraries' calls (MUMPS' BLAS calls)
 # bind to them.
 set(HSOLVE_BLASHOOK_DYNLIST "${CMAKE_CURRENT_BINARY_DIR}/hsolve_blashook.dynlist")
 file(WRITE "${HSOLVE_BLASHOOK_DYNLIST}"
-     "{ dgemm_; dtrsm_; dgemv_; daxpy_; dcopy_; dscal_; dswap_; dnrm2_; idamax_; dmumps_c; smumps_c;\n"
+     "{ dgemm_; dtrsm_; dgemv_; daxpy_; dcopy_; dscal_; dswap_; dnrm2_; idamax_; zgemm_; dmumps_c; smumps_c; zmumps_c;\n"
      "  hsolve_gpu_set_mode; hsolve_gpu_report_json; };\n")
 function(hsolve_link_blas_hook target)
   target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src/blas/hook_symbols.cpp")

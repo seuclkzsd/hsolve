@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <limits>
 #include <random>
@@ -710,6 +711,83 @@ TEST(BlasHookRouter, SplitKMatchesRealAndIsDeterministic) {
         EXPECT_EQ(got, again);
         expect_close(got, want, bound, "splitk m=" + std::to_string(m) + " n=" + std::to_string(n));
       }
+}
+
+// The complex route: every shape against a long-double reference, padding untouched, and which
+// calls are split. 'C' must conjugate A in each block, 'T' must not.
+TEST(BlasHookRouter, ZgemmSplitsNarrowCallsAndMatchesTheReference) {
+  using hs::blas::zcplx;
+  using lcplx = std::complex<long double>;
+  auto random_z = [](std::size_t n, std::uint64_t seed) {
+    const auto re = random_vec(n, seed), im = random_vec(n, seed + 1);
+    std::vector<zcplx> v(n);
+    for (std::size_t i = 0; i < n; ++i) v[i] = {re[i], im[i]};
+    return v;
+  };
+  const RouteConfig cfg =
+      hs::blas::parse_route_config("par,minkb=4,threads=4");  // 1 KiB per thread
+  const zcplx alpha(-0.7, 0.2);
+  for (const char ta : {'N', 'T', 'C'})
+    for (const char tb : {'N', 'C'})
+      for (const fint m : {1, 3, 9, 130, 701})
+        for (const fint n : {1, 4, 16, 17})
+          for (const fint k : {1, 7, 5000}) {
+            if (k == 5000 && m > 9) continue;
+            const std::string what = std::string(1, ta) + tb + " m=" + std::to_string(m) +
+                                     " n=" + std::to_string(n) + " k=" + std::to_string(k);
+            const fint lda = (ta == 'N' ? m : k) + 1, ldb = (tb == 'N' ? k : n) + 2, ldc = m + 1;
+            const auto a = random_z(static_cast<std::size_t>(lda) * (ta == 'N' ? k : m), 61);
+            const auto b = random_z(static_cast<std::size_t>(ldb) * (tb == 'N' ? n : k), 63);
+            const auto c0 = random_z(static_cast<std::size_t>(ldc) * n, 65);
+            for (const zcplx beta : {zcplx(0.0), zcplx(1.0), zcplx(0.3, -0.4)}) {
+              std::vector<zcplx> got = c0;
+              if (beta == zcplx(0.0)) std::fill(got.begin(), got.end(), zcplx(kNaN, kNaN));
+              const Route r = hs::blas::zgemm(cfg, ta, tb, m, n, k, alpha, a.data(), lda, b.data(),
+                                              ldb, beta, got.data(), ldc);
+              const bool split = tb == 'N' && n <= 16 && 16 * m * k >= 2048;
+              const bool by_k = split && ta != 'N' && m < 16 && k >= 4096;
+              EXPECT_EQ(r, by_k             ? Route::SplitK
+                           : split && m > 4 ? Route::Parallel
+                                            : Route::Real)
+                  << what;
+              for (fint j = 0; j < n; ++j) {
+                const std::size_t cj = static_cast<std::size_t>(j) * ldc;
+                for (fint i = 0; i < m; ++i) {
+                  lcplx s = 0;
+                  for (fint p = 0; p < k; ++p) {
+                    zcplx av = ta == 'N' ? a[i + static_cast<std::size_t>(p) * lda]
+                                         : a[p + static_cast<std::size_t>(i) * lda];
+                    zcplx bv = tb == 'N' ? b[p + static_cast<std::size_t>(j) * ldb]
+                                         : b[j + static_cast<std::size_t>(p) * ldb];
+                    if (ta == 'C') av = std::conj(av);
+                    if (tb == 'C') bv = std::conj(bv);
+                    s += lcplx(av) * lcplx(bv);
+                  }
+                  s *= lcplx(alpha);
+                  if (beta != zcplx(0.0)) s += lcplx(beta) * lcplx(c0[cj + i]);
+                  ASSERT_LE(std::abs(lcplx(got[cj + i]) - s), 1e-15L * (k + 2))
+                      << what << " beta=" << beta << " at (" << i << ", " << j << ")";
+                }
+                if (beta != zcplx(0.0)) {
+                  ASSERT_EQ(got[cj + m], c0[cj + m]) << what << ": padding";
+                }
+              }
+            }
+          }
+  // Not split: the route is off, or the call comes from a parallel region.
+  const auto a = random_z(700 * 64, 71), b = random_z(64 * 4, 73);
+  std::vector<zcplx> c(700 * 4);
+  auto route = [&](const RouteConfig& config) {
+    return hs::blas::zgemm(config, 'N', 'N', 700, 4, 64, alpha, a.data(), 700, b.data(), 64, 0.0,
+                           c.data(), 700);
+  };
+  EXPECT_EQ(route(cfg), Route::Parallel);
+  EXPECT_EQ(route(hs::blas::parse_route_config("off")), Route::Real);
+  Route inside = Route::Parallel;
+#pragma omp parallel num_threads(2)
+#pragma omp single
+  inside = route(cfg);
+  EXPECT_EQ(inside, Route::Real);
 }
 
 TEST(BlasHookRouter, ParallelThreadRule) {

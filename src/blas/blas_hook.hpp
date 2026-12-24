@@ -3,12 +3,14 @@
 // BLAS hook (module blas, P5 "asmkern"; docs/BLAS.md): routes selected shape classes of the dense
 // BLAS calls MUMPS makes (and hsolve's own) to other existing kernels and forwards everything else
 // to the real BLAS, plus a per-call profiler (blas_profile.hpp).
-// Scalar set: double only. MUMPS' factorizations and solves of real and complex problems run in
-// double (complex Hermitian matrices are factorized through their real symmetric embedding);
-// zgemm & co. are never called by MUMPS here, single precision (smumps) is not routed.
+// Scalar set: double, and of the complex routines zgemm: the solves with a complex Hermitian LDL^H
+// (zmumps) make the same narrow calls above MUMPS' L0 layer as the real ones, and only the parallel
+// split is applied to them (no complex kernels). ztrsm is forwarded, and so is single precision
+// (smumps), which the hook does not define at all.
 //
 // Not part of libhsolve. Library hsolve_blas holds this header's functions; the Fortran symbols
-// (dgemm_, dtrsm_, dgemv_, level-1 routines for the profiler, dmumps_c/smumps_c for the phases)
+// (dgemm_, dtrsm_, dgemv_, zgemm_, level-1 routines for the profiler, dmumps_c/smumps_c/zmumps_c
+// for the phases)
 // are in hook_symbols.cpp, which goes into
 //   * libhsolve_blashook.so, used through LD_PRELOAD (any executable, also python): its symbols
 //     come before the BLAS library in the global lookup scope, so MUMPS' calls land here;
@@ -43,6 +45,7 @@
 // (OMP_THREAD_LIMIT, OMP_DYNAMIC, max-active-levels) computes every block and the same result.
 #pragma once
 
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -62,11 +65,15 @@ namespace hs::blas {
 
 using fint = int;             // Fortran INTEGER (LP64)
 using fstrlen = std::size_t;  // hidden CHARACTER length argument (gfortran ABI)
+using zcplx = std::complex<double>;
 
 extern "C" {
 using DgemmFn = void (*)(const char*, const char*, const fint*, const fint*, const fint*,
                          const double*, const double*, const fint*, const double*, const fint*,
                          const double*, double*, const fint*, fstrlen, fstrlen);
+using ZgemmFn = void (*)(const char*, const char*, const fint*, const fint*, const fint*,
+                         const zcplx*, const zcplx*, const fint*, const zcplx*, const fint*,
+                         const zcplx*, zcplx*, const fint*, fstrlen, fstrlen);
 using DtrsmFn = void (*)(const char*, const char*, const char*, const char*, const fint*,
                          const fint*, const double*, const double*, const fint*, double*,
                          const fint*, fstrlen, fstrlen, fstrlen, fstrlen);
@@ -112,6 +119,7 @@ struct RealBlas {
   DswapFn dswap = nullptr;
   Dnrm2Fn dnrm2 = nullptr;
   IdamaxFn idamax = nullptr;
+  ZgemmFn zgemm = nullptr;
   std::string library;  ///< file that provides dgemm_ (dladdr), for the profile's provenance
 };
 const RealBlas& real_blas() noexcept;
@@ -208,6 +216,13 @@ const char* route_name(Route r) noexcept;
 Route dgemm(const RouteConfig& cfg, char ta, char tb, fint m, fint n, fint k, double alpha,
             const double* a, fint lda, const double* b, fint ldb, double beta, double* c,
             fint ldc);
+/// Only the parallel route, for op(B) = B and N <= narrow_max_n outside parallel regions: the rows
+/// of C (at least 4 per block), or K as in dgemm, are split into blocks of the real zgemm, at least
+/// parallel_min_bytes / 4 of A for each thread. Calls too small to split run on the calling thread
+/// alone. (OpenBLAS would put all threads on each call and synchronize them several times: a
+/// solve then takes many times longer as soon as another program occupies one of the cores.)
+Route zgemm(const RouteConfig& cfg, char ta, char tb, fint m, fint n, fint k, zcplx alpha,
+            const zcplx* a, fint lda, const zcplx* b, fint ldb, zcplx beta, zcplx* c, fint ldc);
 Route dtrsm(const RouteConfig& cfg, char side, char uplo, char ta, char diag, fint m, fint n,
             double alpha, const double* a, fint lda, double* b, fint ldb);
 Route dgemv(const RouteConfig& cfg, char t, fint m, fint n, double alpha, const double* a,
