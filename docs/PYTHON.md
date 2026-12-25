@@ -91,7 +91,7 @@ A = hsolve.load_matrix("case/A.npz")           # scipy.sparse.csr_array，值与
 | 字段 | 内容 |
 |---|---|
 | `eigenvalues` | float64 (m,)，实特征值，按目标排序（nearest：离 σ 由近到远；interval / smallest：升序；largest：降序） |
-| `eigenvectors` | (n, m)，Fortran 序；A 或 B 为复数 dtype（内存数组的 dtype，或文件中存储的值类型）时 complex128——虚部全为零、按实数求解时也是——否则 float64；HEP/GHEP 为 B-正交归一（`success` 时 max\|XᴴBX − I\| ≤ 1e-8，`docs/FORMATS.md` §3），GHIEP 为 2-范数归一 |
+| `eigenvectors` | (n, m)，Fortran 序；A 或 B 为复数 dtype（内存数组的 dtype，或文件中存储的值类型）时 complex128——虚部全为零、按实数求解时也是——否则 float64；HEP/GHEP 为 B-正交归一（`success` 时 max\|XᴴBX − I\| ≤ 1e-8，以双精度算出，`docs/FORMATS.md` §3），GHIEP 为 2-范数归一 |
 | `complex_eigenvalues`, `complex_eigenvectors` | GHIEP 的真复特征对，complex128 (c,) 与 (n, c)；通常为空 |
 | `report` | dict，与 CLI `report.json` 相同的键（`docs/FORMATS.md` §3）；输入预处理的说明以 `"input: A: ..."` 追加到 `report["warnings"]` |
 | `config` | dict，本次生效的**完整**配置——存成 `config.json` 即可用 CLI 或 `solve(config=...)` 复现 |

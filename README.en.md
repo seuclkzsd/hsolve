@@ -229,6 +229,12 @@ hsolve won the First Prize at the 2026 Shanghai Open Source Software Application
 
 - With indefinite B (GHIEP) Sylvester inertia cannot count eigenvalues: there is no completeness certificate (the report
   says so), and only the "k nearest to σ" target is supported.
+- The certificate rests on counts in double precision. Where a spectrum has huge eigenvalues (1e8 times the wanted ones
+  and more, from penalty terms or coefficients of very different size) and B is ill-conditioned as well, rounding can
+  change a count; hsolve detects this and corrects the count, or reports `passed = false` where it cannot be sure
+  ([DESIGN](docs/DESIGN.md) §3.6-8b). It measures the rounding errors it judges by; they are not a rigorous bound. For a
+  proof that does not depend on them, export the claim and give it to an independent checker. With a condition number of
+  the diagonally scaled B above about 1e8, a positive definite B can be taken for indefinite; there is no certificate then.
 - Only Hermitian problems are solved; non-Hermitian input (e.g. complex symmetric PML) is rejected.
 - The native LDLᴴ of complex Hermitian matrices covers full-rank factorizations in double precision on the CPU; single
   precision, BLR, `--gpu on` and an unpatched MUMPS (`HS_MUMPS=env`) still go through a real symmetric embedding of order

@@ -35,7 +35,7 @@ EOF
 | `none` | false | 未做检验：B 不定（GHIEP，Sylvester 惯性不能计数，`note` 写明「证书不可用」），或配置关闭了证书 | GHIEP 无法认证；关闭时 `success` 只代表残差达标 |
 | 任意 | false，`note` 以 `not completed` 开头 | 证书的计数分解失败（通常是内存不足），已收敛的对照常返回但**未经认证**，`success = false` | 提高 `--memory-budget-gb`，或改用 `--certificate auto`；`statement` 写明原因 |
 | `exact` | false，计数与找到数不等 | 收缩重跑之后仍缺对，或有的对残差超过 `tol`（照常返回，不计入找到数）（极少见） | 看事件日志中的 `certificate` 与 `rescue` 事件；请按 Bug 模板报告 |
-| `exact` | false，计数与找到数相等 | 个数相符但不能证明没有遗漏：有的对的残差够到窗口之外的特征值，或向量不能 B-正交归一到 1e-8；`warnings` 写明是哪一种 | 多见于有极大特征值（罚项、悬殊的系数）的谱或很病态的 B：缩小前者，或移动窗口的端点 |
+| `exact` | false，计数与找到数相等 | 个数相符但不能证明没有遗漏：有的对的残差够到窗口之外的特征值，向量不能 B-正交归一到 1e-8，舍入误差使端点的计数没有定论，或 nearest 的窗口不够远；`warnings` 写明是哪一种 | 多见于有极大特征值（罚项、悬殊的系数）的谱或很病态的 B：缩小前者，或移动窗口的端点 |
 
 区间与两端目标的证书由每一片的计数组成，`slices[]` 中逐片列出窗口、位移、要求数 `count_inertia`、找到数
 `count_found` 与是否通过。
@@ -65,6 +65,9 @@ EOF
 | 错误 `out_of_memory_budget` | 预测的分解内存超过预算（尚未分配） | 提高 `--memory-budget-gb`，或 `--precision auto`；报错信息给出估计值 |
 | 错误 `not_hermitian` | 矩阵不厄密（例如复对称的 PML） | 检查装配；hsolve 不求解非厄密问题（见[路线图](../../ROADMAP.md)的「不做什么」） |
 | 错误 `unsupported` | B 不定时请求了区间或两端目标 | 改用若干个 σ 的「最近 k 个」目标 |
+| B 正定，却按 B 不定求解（报告的 `problem` 为 `generalized_indefinite`，没有证书） | B 按对角缩放后的条件数超过约 1e8 时，分解 B 的零主元检测会报奇异，正定性没有定论 | 在配置中写 `"problem": "generalized_definite"`（此时不再检验 B）；或改善网格、单位，使 B 不那么病态 |
+| 设了 `zero_filter_tol = 0`，告警说零带被放宽 | A 奇异，零带放宽到约 ±1e-11·scale；谱中有极大特征值时，里面可能有很小而非零的特征值 | 看告警中的个数；需要它们时关闭零带（< 0），或缩小极大的特征值（[FORMATS](../FORMATS.md) §2） |
+| σ 恰在重特征值上，求解比 σ 稍偏时慢 | 在那里分解只分得出这几个副本，其余的对要由收缩重跑补上：k 多于重数时算子作用约为 2–4 倍，分解多约 4 次 | 把 σ 移开与邻近特征值间距的百分之几 |
 | 证书多次收缩重跑、迭代时间长 | 目标窗口边缘有重特征值或密集簇 | 正常现象：证书正在补齐副本；`slices[].reruns` 与日志的 `certificate` 事件记录了每一轮 |
 
 ## 事件日志
@@ -84,6 +87,7 @@ EOF
 | `cluster_check`、`cluster_split`、`cluster_part_failed` | smallest / largest 的第 k 个特征值落在一簇内：求得的特征值的散布与分解的分辨率（`width` 以内算相等）、簇内切点的搜索（计数次数、切点）、切出的片失败而改为整簇求解 |
 | `purify`、`pairs_inside`、`interval_by_scale` | 端点附近的对：以一次算子作用消去沿极大特征值方向的分量（前后与所需精度之比）、残差是否证实各对在窗口内、窄区间按谱的尺度重解 |
 | `orthonormalize`、`nearest_by_windows`、`zero_band_widened` | 找到的向量重新正交化（之前与之后的损失、去掉的重复向量数）、nearest 的对什么也不能证明时按窗口再解一次、放宽的零带滤掉的特征值中有几个与零分不开 |
+| `count_check`、`count_check_pairs`、`count_check_failed` | 舍入可能改变的端点计数的核对：改正前后的计数、有无定论、离奇异矩阵的距离是舍入误差的多少倍（`margin`）、镶边的列数；不能证实在端点哪一侧的对数；核对没有做成的原因 |
 | `rescue`、`singular_shift`、`zero_cluster` | 残差修正（每轮一条：修正的对数、接受与拒绝的步数、本轮前后的最大后向误差）、奇异位移与零簇处理 |
 
 ## 独立复核

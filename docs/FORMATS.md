@@ -123,6 +123,11 @@ data/refs/<name>/ref.json        {"kind","note","count","complete","window"}
 - `zero_filter_tol`：< 0（默认）关闭；否则 |λ| ≤ zero_filter_tol·scale 为非物理零模，靠位移放置排除
   （HEP/GHEP 由惯性在两个计数点间切掉零带，计入报告 `zero_modes_filtered`；GHIEP 零簇本来就不被
   需要，零带取 max(zero_filter_tol, 1e-8)·scale）。用于零附近密集谱 / 低频击穿场景。
+  - 边界处 K 奇异（有特征值恰在边界上）时，边界向带内移动，至多移动带宽的 1/10：|λ| 在 0.9–1 倍带宽之间的特征值可能被返回。
+  - 设为 0（或小于约 1e-11）而 A 奇异时，零带放宽到计数能分辨的约 ±1e-11·scale，并告警（`zero_band_widened`）。scale 由最大的
+    特征值决定；谱中有极大的特征值（罚项、悬殊的系数）时，这个范围内可能有并非零的特征值，它们也被滤掉：与零分得开的使
+    证书不通过、`success = false`；离零不到 16 倍分解分辨率的与零分不开，**仍报告成功**，只有告警写明个数与范围。要这样的特征
+    值时关闭零带（< 0），或先缩小极大的特征值。
 - `inertia_check`：off 关闭 nearest 的证书；interval / smallest / largest 本身由惯性计数构成，off 被
   忽略（告警）。
 - `certificate`（P5）：nearest 目标（HEP/GHEP）的完备性检验方法，DESIGN §3.6-8。
@@ -199,7 +204,7 @@ FP64 cuBLAS 卸载到 GPU，CUDA 库运行时加载；默认 off，auto 只在�
 | 文件 | 内容 |
 |---|---|
 | `eigenvalues.npy` | 形状 (m,)，float64，实特征值（HEP/GHEP 为全部），按目标排序（nearest：离 σ 由近到远；interval/smallest：升序；largest：降序） |
-| `eigenvectors.npy` | 形状 (n, m)，Fortran 序；矩阵为复数时 complex128，否则 float64；HEP/GHEP 为 B-正交归一：`success = true` 时 max\|XᴴBX − I\| ≤ 1e-8（一般为舍入量级；超过 1e-9 就重新正交化，做不到 1e-8 则 `success = false` 并告警）；GHIEP 为 2-范数归一 |
+| `eigenvectors.npy` | 形状 (n, m)，Fortran 序；矩阵为复数时 complex128，否则 float64；HEP/GHEP 为 B-正交归一：`success = true` 时 max\|XᴴBX − I\| ≤ 1e-8（一般为舍入量级；超过 1e-9 就重新正交化，做不到 1e-8 则 `success = false` 并告警；以双精度算出，B 按对角缩放后的条件数超过约 1e8 时，更高精度下的真值可以略大，随机铅笔中见过 2e-7）；GHIEP 为 2-范数归一 |
 | `complex_eigenvalues.npy` | 仅 GHIEP 出现真复特征值时存在，形状 (c,)，complex128 |
 | `complex_eigenvectors.npy` | 同上，形状 (n, c) |
 | `report.json` | `SolveReport` 的全部字段（键名同 C++ 字段名），外加 `schema_version: 1` |
@@ -253,7 +258,7 @@ seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[
   分解：端点两侧已知的计数相等时，端点的计数由 ν 的单调性推得，`note` 逐个写明（DESIGN §3.6-9）。GHIEP：`performed = false`，
   note 说明不可用；关闭证书的 nearest：`performed = false`，note 为 "disabled by configuration"。
   `passed`：计数时 count_inertia == count_found，并且窗口内的每个对都达标、向量 B-正交归一到 1e-8、残差证实它属于
-  窗口内的特征值（DESIGN §3.6-8、§3.6-8b）；这与 `success` 无关，`success = false` 时 `passed = true` 的陈述同样成立。随机检验时检验通过（声称半径内没有未找到的特征值，κ 有
+  窗口内的特征值，nearest 的窗口在 σ 两侧都不近于返回的最远的对（DESIGN §3.6-8、§3.6-8b）；这与 `success` 无关，`success = false` 时 `passed = true` 的陈述同样成立。随机检验时检验通过（声称半径内没有未找到的特征值，κ 有
   证明）。`passed` 总是证明：筛查结果从不作为结论报告（DESIGN §3.6-8）。P5 新增（最后下结论的检验）：
   - `method`：`"exact"`（双精度 Sylvester 计数；窗口目标恒为此）、`"exact_single"`（单精度计数，依单精度
     计数规则）、`"randomized"`（随机排除检验）、`"none"`（未做：GHIEP、关闭证书）。
@@ -534,7 +539,8 @@ hsolve 不在内部平移或缩放矩阵（S 是 MUMPS 的缩放，已写在文�
   外存因子或计数器得到的、关了零主元检测的，或分解已被后来的覆盖，则为导出另做一次（报告 `factorizations`）。端点紧挨一个
   特征值（有零主元，或窗口目标有一对算出的特征值离它不到 2e-9·max(scale, |s|)，窄窗口中不超过窗口宽的 2e-3）时，把端点向
   窗口外移 1e-6、1e-8、1e-4 倍 max(scale, |s|)（部分簇旁的端点向窗口内移，离开那个簇），计数必须不变；都不行时用原端点的
-  分解。写出的负主元数总与证书的计数相等，窗口内的对数总等于 `count`，否则不写。
+  分解。写出的负主元数总与证书的计数相等，窗口内的对数总等于 `count`，否则不写。证书的计数由核对改正过时（DESIGN §3.6-8b
+  「端点计数的核对」），附近没有一个分解给出这个数，声明就写不出来，求解结果不受影响。
 - 证书所及的范围全在零带内时没有可声明的窗口，不写。
 
 **失败**：开始求解之后，导出的失败（磁盘满、内存不足、证书未通过等）不影响求解结果；报告 `certificate_export.written = false`、
@@ -550,6 +556,8 @@ hsolve 不在内部平移或缩放矩阵（S 是 MUMPS 的缩放，已写在文�
 前沿头部、KEEP 值逐项核对）。`HS_MUMPS=env` 的构建没有这个入口，拒绝此选项；遇到未知的布局（二型前沿、ScaLAPACK 根、
 BLR、外存、单精度因子）不猜测，按失败处理。
 
-`python -m tools.eval.check_claim DIR A.npz [B.npz]` 按本节读一个目录：检查全部长度、偏移、下标、排列与补零，由 D 重数
-负主元，以随机向量估计 ‖PS(A − sB)SPᴴ − LDLᴴ‖，并核对窗口内的对数与残差。它用于发现写错的文件，**不是证明**——
+`python -m tools.eval.check_claim DIR A.npz [B.npz] [--tol T]` 按本节读一个目录：检查全部长度、偏移、下标、排列与补零，由 D 重数
+负主元，以随机向量估计 ‖PS(A − sB)SPᴴ − LDLᴴ‖，并核对窗口内的特征对：个数；每对的后向误差
+‖Ax − λBx‖₂ / ((‖A‖∞ + |λ|‖B‖∞)‖x‖₂) 不超过 `--tol`（默认 1e-10；求解用了更大的 `tol` 时要给出）；窗口内的向量
+max|XᴴBX − I| ≤ 1e-8（同一个向量两次、别的对的组合因此都会被发现），各加上计算的舍入。它用于发现写错的文件，**不是证明**——
 证明需要误差的严格上界。退出码：0 一致，1 有矛盾，2 没有完整的声明目录（或用法错误）。
