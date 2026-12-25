@@ -679,6 +679,27 @@ TEST_F(CertificateExportFailures, NoClaimWithoutAPassedCertificate) {
   EXPECT_FALSE(fs::exists(dir.path() / "claim"));
 }
 
+// The slices lost one pair, or a pair misses the tolerance: the counts and factors are right, but
+// no claim says that the pairs belong to them.
+TEST_F(CertificateExportFailures, NoClaimForAnIncompleteWindow) {
+  const CsrMatrix<double> a = hs::test::laplacian_2d<double>(20, 21);
+  for (const bool lost : {true, false}) {
+    const TempDir dir;
+    hs::SolverConfig cfg = nearest(dir.path() / "claim", 1.0, 5);
+    cfg.target.mode = hs::TargetMode::Interval;
+    cfg.target.lower = 0.9;
+    cfg.target.upper = 1.4;
+    if (lost)
+      cfg.certificate_fault_drop = 1;
+    else
+      cfg.tol = 1e-18;
+    const auto sol = hs::solve<double>(a, nullptr, cfg);
+    EXPECT_FALSE(sol.report.certificate.passed);
+    EXPECT_FALSE(sol.report.certificate_export.written);
+    EXPECT_FALSE(fs::exists(dir.path() / "claim"));
+  }
+}
+
 // The environment's MUMPS cannot give its factors: said before the solve, nothing is left behind.
 TEST(CertificateExportConfig, RefusedWithoutThePatchedMumps) {
   const std::string why = hs::test::factor_view_obstacle();

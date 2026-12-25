@@ -34,7 +34,8 @@ EOF
 | `randomized` | true | 随机排除检验通过：漏掉声称半径内特征值的概率不超过 `failure_probability`（默认 ≤ 1e-12） | 无；需要确定性证明时用 `--certificate exact` |
 | `none` | false | 未做检验：B 不定（GHIEP，Sylvester 惯性不能计数，`note` 写明「证书不可用」），或配置关闭了证书 | GHIEP 无法认证；关闭时 `success` 只代表残差达标 |
 | 任意 | false，`note` 以 `not completed` 开头 | 证书的计数分解失败（通常是内存不足），已收敛的对照常返回但**未经认证**，`success = false` | 提高 `--memory-budget-gb`，或改用 `--certificate auto`；`statement` 写明原因 |
-| `exact` | false，计数与找到数不等 | 收缩重跑之后仍缺对（极少见） | 看事件日志中的 `certificate` 与 `rescue` 事件；请按 Bug 模板报告 |
+| `exact` | false，计数与找到数不等 | 收缩重跑之后仍缺对，或有的对残差超过 `tol`（照常返回，不计入找到数）（极少见） | 看事件日志中的 `certificate` 与 `rescue` 事件；请按 Bug 模板报告 |
+| `exact` | false，计数与找到数相等 | 个数相符但不能证明没有遗漏：有的对的残差够到窗口之外的特征值，或向量不能 B-正交归一到 1e-8；`warnings` 写明是哪一种 | 多见于有极大特征值（罚项、悬殊的系数）的谱或很病态的 B：缩小前者，或移动窗口的端点 |
 
 区间与两端目标的证书由每一片的计数组成，`slices[]` 中逐片列出窗口、位移、要求数 `count_inertia`、找到数
 `count_found` 与是否通过。
@@ -81,7 +82,8 @@ EOF
 | `slicing_model`、`slice`、`slices` | 谱切片的规划与每一片 |
 | `null_space_probe`、`edge_run`、`radius_search`、`count_inferred` | 零带旁的 nearest：σ 近旁有无零空间的试探、零带边界处的短运行、窗口半径的搜索（首个半径、计数的半径个数、窗口内的个数）、由两侧相等的计数推得的计数 |
 | `cluster_check`、`cluster_split`、`cluster_part_failed` | smallest / largest 的第 k 个特征值落在一簇内：求得的特征值的散布与分解的分辨率（`width` 以内算相等）、簇内切点的搜索（计数次数、切点）、切出的片失败而改为整簇求解 |
-| `purify`、`pairs_inside`、`interval_by_scale` | 端点附近的对：以一次算子作用消去沿极大特征值方向的分量（前后与所需精度之比；nearest 为前后离特征值的最远距离）、残差是否证实各对在窗口内、窄区间按谱的尺度重解 |
+| `purify`、`pairs_inside`、`interval_by_scale` | 端点附近的对：以一次算子作用消去沿极大特征值方向的分量（前后与所需精度之比）、残差是否证实各对在窗口内、窄区间按谱的尺度重解 |
+| `orthonormalize`、`nearest_by_windows` | 找到的向量重新正交化（之前与之后的损失、去掉的重复向量数）、nearest 的对什么也不能证明时按窗口再解一次 |
 | `rescue`、`singular_shift`、`zero_cluster` | 残差修正（每轮一条：修正的对数、接受与拒绝的步数、本轮前后的最大后向误差）、奇异位移与零簇处理 |
 
 ## 独立复核

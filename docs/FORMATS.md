@@ -141,7 +141,7 @@ data/refs/<name>/ref.json        {"kind","note","count","complete","window"}
 - `certificate_delta`（P5）：∈ (0, 1)，默认 1e-12；随机检验失败概率的上界 δ（在运行前决定块步数）。
 - `certificate_fault_drop`（P5）：整数 ≥ 0，默认 0；**只用于测试与测量的故障注入**：nearest 目标第一次
   Krylov 运行后、完备性检验之前删掉这么多已找到的对（先删最大重特征值的副本、留一个，再删最远的选中对），
-  检验须发现它们缺失、重跑须找回。
+  检验须发现它们缺失、重跑须找回。interval / smallest / largest 目标在全部切片解完之后删掉这么多对，证书须不通过。
 - `certificate_fault_count`（P8）：整数 0..255，默认 0；**只用于测试与测量的故障注入**，各位相加：1 = 每个
   InertiaCounter 的工作内存上限 ICNTL(23) 设为 1 MB（其计数在 MUMPS 内以 INFO −19 失败）；2 = 主分解对象上的计数
   失败；4 = 计数器的计数余量为 0（被预判放不下，不尝试）；8 = σ 处的重分解（证书收缩重跑前、随机检验前）失败。
@@ -199,7 +199,7 @@ FP64 cuBLAS 卸载到 GPU，CUDA 库运行时加载；默认 off，auto 只在�
 | 文件 | 内容 |
 |---|---|
 | `eigenvalues.npy` | 形状 (m,)，float64，实特征值（HEP/GHEP 为全部），按目标排序（nearest：离 σ 由近到远；interval/smallest：升序；largest：降序） |
-| `eigenvectors.npy` | 形状 (n, m)，Fortran 序；矩阵为复数时 complex128，否则 float64；HEP/GHEP 为 B-正交归一，GHIEP 为 2-范数归一 |
+| `eigenvectors.npy` | 形状 (n, m)，Fortran 序；矩阵为复数时 complex128，否则 float64；HEP/GHEP 为 B-正交归一：`success = true` 时 max\|XᴴBX − I\| ≤ 1e-8（一般为舍入量级；超过 1e-9 就重新正交化，做不到 1e-8 则 `success = false` 并告警）；GHIEP 为 2-范数归一 |
 | `complex_eigenvalues.npy` | 仅 GHIEP 出现真复特征值时存在，形状 (c,)，complex128 |
 | `complex_eigenvectors.npy` | 同上，形状 (n, c) |
 | `report.json` | `SolveReport` 的全部字段（键名同 C++ 字段名），外加 `schema_version: 1` |
@@ -245,15 +245,15 @@ seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[
 - `certificate.lower / upper`：±∞ 写作 `null`（smallest：lower = null；largest：upper = null）。
   `count_inertia` 是按 Sylvester 惯性**要求**的个数（smallest/largest 结束于数值相等的大簇内时为簇前
   个数加仍需的副本数，`note` 给出计数证实含有整簇的区间；「数值相等」指比分解的分辨率更近，与谱的尺度无关，DESIGN
-  §3.6-8b）；`count_found` 是窗口内不同 B-正交向量数。窗口目标的端点上（离端点 δ =
+  §3.6-8b）；`count_found` 是窗口内达标（η ≤ tol）且彼此无关的特征对数：残差超过 tol 的对可能只是别的特征向量的组合，照常返回但不计入。窗口目标的端点上（离端点 δ =
   1e-9·max(scale, |端点|) 以内，窄窗口中不超过窗口宽的 1e-3）的特征值按端点的计数归属：计数把它算进窗口时，它的值可能
   在 [lower, upper]
   外至多 δ，仍计入 `count_found` 并返回——前提是端点外 2δ 处的确认计数表明那里没有别的特征值；计数把它留在
   窗口外时，值落在端点内侧的对既不计入也不返回（DESIGN §3.6-8b）。转交窗口的 nearest 有时不在窗口端点上
   分解：端点两侧已知的计数相等时，端点的计数由 ν 的单调性推得，`note` 逐个写明（DESIGN §3.6-9）。GHIEP：`performed = false`，
   note 说明不可用；关闭证书的 nearest：`performed = false`，note 为 "disabled by configuration"。
-  `passed`：计数时 count_inertia == count_found，并且每个对的残差证实它属于窗口内的特征值（DESIGN §3.6-8、
-  §3.6-8b）；随机检验时检验通过（声称半径内没有未找到的特征值，κ 有
+  `passed`：计数时 count_inertia == count_found，并且窗口内的每个对都达标、向量 B-正交归一到 1e-8、残差证实它属于
+  窗口内的特征值（DESIGN §3.6-8、§3.6-8b）；这与 `success` 无关，`success = false` 时 `passed = true` 的陈述同样成立。随机检验时检验通过（声称半径内没有未找到的特征值，κ 有
   证明）。`passed` 总是证明：筛查结果从不作为结论报告（DESIGN §3.6-8）。P5 新增（最后下结论的检验）：
   - `method`：`"exact"`（双精度 Sylvester 计数；窗口目标恒为此）、`"exact_single"`（单精度计数，依单精度
     计数规则）、`"randomized"`（随机排除检验）、`"none"`（未做：GHIEP、关闭证书）。

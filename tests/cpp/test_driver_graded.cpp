@@ -11,6 +11,8 @@
 #include <cmath>
 #include <random>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "hsolve/factor.hpp"
@@ -59,9 +61,33 @@ std::string warnings(const hs::Solution<T>& s) {
   return out;
 }
 
-// Certified, and the eigenvalues are `want` to the absolute error tol.
+// max |X^H B X - I| (b == nullptr: B = I).
 template <class T>
-void expect_result(const hs::Solution<T>& s, std::vector<double> want, double tol) {
+double orthonormality_loss(const hs::Solution<T>& s, const hs::CsrMatrix<T>* b) {
+  const auto& x = s.eigenvectors;
+  std::vector<T> bx(static_cast<std::size_t>(x.rows()));
+  double loss = 0.0;
+  for (index_t j = 0; j < x.cols(); ++j) {
+    if (b)
+      hs::spmv(*b, x.col(j), bx.data());
+    else
+      std::copy_n(x.col(j), x.rows(), bx.begin());
+    for (index_t i = 0; i <= j; ++i) {
+      T sum(i == j ? -1.0 : 0.0);
+      for (index_t r = 0; r < x.rows(); ++r)
+        sum += hs::conj_if(x(r, i)) * bx[static_cast<std::size_t>(r)];
+      loss = std::max(loss, std::abs(sum));
+    }
+  }
+  return loss;
+}
+
+// Certified, the eigenvalues are `want` to the absolute error tol, and the eigenvectors are
+// B-orthonormal as docs/FORMATS.md promises.
+template <class T>
+void expect_result(const hs::Solution<T>& s, std::vector<double> want, double tol,
+                   const hs::CsrMatrix<T>* b = nullptr) {
+  EXPECT_LE(orthonormality_loss(s, b), 1e-8) << warnings(s);
   const auto& r = s.report;
   EXPECT_TRUE(r.success) << warnings(s);
   EXPECT_TRUE(r.certificate.passed) << warnings(s);
@@ -92,6 +118,36 @@ std::pair<hs::CsrMatrix<T>, hs::CsrMatrix<T>> scaled_pencil(hs::CsrMatrix<T> a) 
   return {a, hs::csr_from_coo<T>(a.nrows, a.nrows, r, c, v)};
 }
 
+// Blocks of neighbouring eigenvalues lam: A = S^H L S and B = S^H S.
+template <class T>
+std::pair<hs::CsrMatrix<T>, hs::CsrMatrix<T>> block_pencil(const std::vector<double>& lam,
+                                                           index_t block, unsigned seed) {
+  const auto n = static_cast<index_t>(lam.size());
+  std::mt19937_64 gen(seed);
+  std::normal_distribution<double> normal;
+  std::vector<index_t> r, c;
+  std::vector<T> va, vb;
+  for (index_t at = 0; at < n; at += block) {
+    const index_t m = std::min(block, n - at);
+    std::vector<T> sq(static_cast<std::size_t>(m * m));
+    for (index_t i = 0; i < m; ++i)
+      for (index_t j = 0; j < m; ++j)
+        sq[static_cast<std::size_t>(i * m + j)] = T(0.3 * normal(gen) + (i == j ? 1.0 : 0.0));
+    for (index_t i = 0; i < m; ++i)
+      for (index_t j = 0; j < m; ++j) {
+        T a{}, b{};
+        for (index_t q = 0; q < m; ++q) {
+          const T w =
+              sq[static_cast<std::size_t>(q * m + i)] * sq[static_cast<std::size_t>(q * m + j)];
+          a += T(lam[static_cast<std::size_t>(at + q)]) * w;
+          b += w;
+        }
+        r.push_back(at + i), c.push_back(at + j), va.push_back(a), vb.push_back(b);
+      }
+  }
+  return {hs::csr_from_coo<T>(n, n, r, c, va), hs::csr_from_coo<T>(n, n, r, c, vb)};
+}
+
 template <class T>
 class GradedTyped : public ::testing::Test {};
 using Scalars = ::testing::Types<double, cplx>;
@@ -114,7 +170,7 @@ TYPED_TEST(GradedTyped, SmallestBesideHugeEigenvalues) {
     EXPECT_EQ(s.report.zero_modes_filtered, 80);
     EXPECT_LE(s.report.certificate.count_inertia, 21) << "not cut near the 5th eigenvalue";
     const auto [da, db] = scaled_pencil(a);
-    expect_result(hs::solve(da, &db, cfg), want, 1e-9);
+    expect_result(hs::solve(da, &db, cfg), want, 1e-9, &db);
   }
 }
 
@@ -259,6 +315,7 @@ TYPED_TEST(GradedTyped, PairsFromBeyondACutDoNotCount) {
     const auto s = hs::solve(a, &b, cfg_for(TargetMode::Largest, 31));
     ASSERT_EQ(s.eigenvalues.size(), 31u) << warnings(s);
     EXPECT_TRUE(s.report.success) << warnings(s);
+    EXPECT_LE(orthonormality_loss(s, &b), 1e-8) << warnings(s);
     std::vector<double> got = s.eigenvalues;
     std::sort(got.begin(), got.end());
     for (std::size_t i = 0; i < top.size(); ++i) EXPECT_NEAR(got[i + 3], top[i], 1e-5) << i;
@@ -302,7 +359,8 @@ TEST(Graded, IntervalsBesideHugeEigenvalues) {
 // Nearest: the run's pairs carry components along the eigenvectors of the huge eigenvalues, small
 // enough for the residual tolerance, large enough to turn a pair into the eigenvector of none.
 // hsolve 1.1.0 counted such pairs as eigenvalues found: with a B that is not diagonal the
-// certificate passed on most of these pencils with some of the five nearest missing.
+// certificate passed on most of these pencils with some of the five nearest missing. sigma is an
+// eigenvalue: these are solved by windows, with shifts beside it.
 TYPED_TEST(GradedTyped, NearestBesideHugeEigenvalues) {
   using T = TypeParam;
   constexpr index_t kBlock = 6;
@@ -311,34 +369,9 @@ TYPED_TEST(GradedTyped, NearestBesideHugeEigenvalues) {
   for (int i = 0; i < 200; ++i) lam.push_back(std::pow(10.0, -2.0 + 4.0 * i / 199.0));
   const std::vector<double> small = lam;
   lam = joined(lam, huge);
-  const auto n = static_cast<index_t>(lam.size());
   int passed = 0;
   for (unsigned seed = 0; seed < 8; ++seed) {
-    // Blocks of neighbouring eigenvalues: A = S^H L S and B = S^H S.
-    std::mt19937_64 gen(seed);
-    std::normal_distribution<double> normal;
-    std::vector<index_t> r, c;
-    std::vector<T> va, vb;
-    for (index_t at = 0; at < n; at += kBlock) {
-      const index_t m = std::min(kBlock, n - at);
-      std::vector<T> sq(static_cast<std::size_t>(m * m));
-      for (index_t i = 0; i < m; ++i)
-        for (index_t j = 0; j < m; ++j)
-          sq[static_cast<std::size_t>(i * m + j)] = T(0.3 * normal(gen) + (i == j ? 1.0 : 0.0));
-      for (index_t i = 0; i < m; ++i)
-        for (index_t j = 0; j < m; ++j) {
-          T a{}, b{};
-          for (index_t q = 0; q < m; ++q) {
-            const T w =
-                sq[static_cast<std::size_t>(q * m + i)] * sq[static_cast<std::size_t>(q * m + j)];
-            a += T(lam[static_cast<std::size_t>(at + q)]) * w;
-            b += w;
-          }
-          r.push_back(at + i), c.push_back(at + j), va.push_back(a), vb.push_back(b);
-        }
-    }
-    const auto a = hs::csr_from_coo<T>(n, n, r, c, va);
-    const auto b = hs::csr_from_coo<T>(n, n, r, c, vb);
+    const auto [a, b] = block_pencil<T>(lam, kBlock, seed);
     const std::size_t at = 40 + 20 * seed;
     auto cfg = cfg_for(TargetMode::Nearest, 5);
     cfg.target.sigma = small[at];
@@ -351,9 +384,60 @@ TYPED_TEST(GradedTyped, NearestBesideHugeEigenvalues) {
     }
     ++passed;
     // Five consecutive ones; the spacing is 4.7 % of the value.
-    expect_result(s, {small.begin() + at - 2, small.begin() + at + 3}, 0.01 * small[at]);
+    expect_result(s, {small.begin() + at - 2, small.begin() + at + 3}, 0.01 * small[at], &b);
   }
-  EXPECT_GE(passed, 6) << "of 8";
+  EXPECT_EQ(passed, 8);
+}
+
+// A = W^H diag(lam) W and B = W^H W with W(i, i - 1) = 1 (complex: i) inside blocks: tridiagonal,
+// every entry exact. The order of lam is 0, stride, 2 stride, ... modulo n.
+template <class T>
+std::pair<hs::CsrMatrix<T>, hs::CsrMatrix<T>> chain_pencil(const std::vector<double>& lam,
+                                                           index_t block, std::size_t stride) {
+  T link(1.0);
+  if constexpr (!std::is_same_v<T, double>) link = T(0.0, 1.0);
+  const auto n = static_cast<index_t>(lam.size());
+  std::vector<index_t> r, c;
+  std::vector<T> va, vb;
+  const auto put = [&](index_t i, index_t j, T a, T b) {
+    r.push_back(i), c.push_back(j), va.push_back(a), vb.push_back(b);
+  };
+  const auto at = [&](index_t i) { return lam[static_cast<std::size_t>(i) * stride % lam.size()]; };
+  for (index_t i = 0; i < n; ++i) {
+    put(i, i, T(at(i)), T(1.0));
+    if (i % block == 0) continue;
+    put(i, i - 1, link * at(i), link);
+    put(i - 1, i, hs::conj_if(link) * at(i), hs::conj_if(link));
+    put(i - 1, i - 1, T(at(i)), T(1.0));  // csr_from_coo adds
+  }
+  return {hs::csr_from_coo<T>(n, n, r, c, va), hs::csr_from_coo<T>(n, n, r, c, vb)};
+}
+
+// Pairs at the end of a window are corrected there one by one. The run had mixed the neighbours of
+// an eigenvector into each other through the components along the huge eigenvectors: the corrected
+// ones are then no longer orthogonal to those left as they were, although every residual is within
+// the tolerance. The whole set is made B-orthonormal again; without that the loss is up to 1e-4
+// here, with success.
+TYPED_TEST(GradedTyped, CorrectedVectorsAreOrthogonalToTheOthers) {
+  using T = TypeParam;
+  const double huge = std::ldexp(1.0, 36);
+  std::vector<double> wide, close;
+  for (int i = 0; i < 200; ++i) {
+    wide.push_back(1.0 + 0.5 * i);
+    close.push_back(1.0 + 0.5 * (i / 5) + std::ldexp(1.0, -9) * (i % 5));
+  }
+  for (const auto& small : {wide, close}) {
+    const auto lam =
+        joined(small, {huge, 1.75 * huge, 2.25 * huge, 3.0 * huge, small.back() + 1.0});
+    for (const index_t block : {12, 30}) {
+      for (const std::size_t stride : {7, 57, 101}) {
+        SCOPED_TRACE("blocks of " + std::to_string(block) + ", stride " + std::to_string(stride));
+        const auto [a, b] = chain_pencil<T>(lam, block, stride);
+        const auto s = hs::solve(a, &b, cfg_for(TargetMode::Smallest, 20));
+        expect_result(s, {small.begin(), small.begin() + 20}, 1e-3, &b);
+      }
+    }
+  }
 }
 
 }  // namespace

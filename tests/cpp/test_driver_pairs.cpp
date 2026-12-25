@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Lin Zihan and the hsolve contributors
-// Making computed eigenvectors B-orthonormal (driver/projection.hpp: orthonormalize_b,
-// ritz_vectors_b).
+// What a certificate says about the pairs themselves (DESIGN §3.6-8): as many as the count says,
+// all within the residual tolerance, none a combination of others, and B-orthonormal
+// (driver/projection.hpp: orthonormalize_b, ritz_vectors_b).
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
+#include <nlohmann/json.hpp>
 #include <random>
+#include <string>
 #include <vector>
 
 #include "driver/projection.hpp"
 #include "hsolve/solver.hpp"
+#include "hsolve/util.hpp"
 #include "support/fixtures.hpp"
 
 namespace {
@@ -18,6 +23,7 @@ namespace {
 using hs::cplx;
 using hs::DenseMatrix;
 using hs::index_t;
+using hs::TargetMode;
 using hs::driver::kDependentPart;
 using hs::driver::kOrthonormal;
 
@@ -144,6 +150,117 @@ TYPED_TEST(DriverPairs, RitzVectorsSeparateMixedColumns) {
   EXPECT_NEAR(std::abs(c.dot(c.x, 7, unit, 7)), 1.0, 1e-13);
   EXPECT_NEAR(std::abs(c.dot(c.x, 33, unit, 33)), 1.0, 1e-13);
   for (const index_t j : {0, 6, 34}) EXPECT_EQ(c.distance(unit, j, j), 0.0) << j;
+}
+
+// ------------------------------------------------------------------------------ the driver
+
+hs::SolverConfig config(TargetMode mode, index_t k) {
+  hs::SolverConfig cfg;
+  cfg.threads = 2;
+  cfg.memory_budget_gb = 4.0;
+  cfg.target.mode = mode;
+  cfg.target.k = k;
+  cfg.target.sigma = 1.0;
+  cfg.target.lower = 0.9;
+  cfg.target.upper = 1.4;
+  return cfg;
+}
+
+template <class T>
+bool warned(const hs::Solution<T>& s, const std::string& text) {
+  return std::any_of(s.report.warnings.begin(), s.report.warnings.end(),
+                     [&](const std::string& w) { return w.find(text) != std::string::npos; });
+}
+
+std::vector<nlohmann::json> events(const std::string& path, const std::string& name) {
+  std::vector<nlohmann::json> out;
+  std::ifstream in(path);
+  for (std::string line; std::getline(in, line);) {
+    const auto j = nlohmann::json::parse(line);
+    if (j.value("event", "") == name) out.push_back(j);
+  }
+  return out;
+}
+
+// The slices lost one pair: the counts say so.
+TYPED_TEST(DriverPairs, OnePairShortFailsTheCertificateOfWindows) {
+  const auto a = hs::test::laplacian_2d<TypeParam>(20, 21);
+  for (const auto mode : {TargetMode::Interval, TargetMode::Smallest, TargetMode::Largest}) {
+    SCOPED_TRACE(static_cast<int>(mode));
+    auto cfg = config(mode, 12);
+    const auto whole = hs::solve(a, nullptr, cfg);
+    EXPECT_TRUE(whole.report.success);
+    EXPECT_TRUE(whole.report.certificate.passed);
+    cfg.certificate_fault_drop = 1;
+    const auto s = hs::solve(a, nullptr, cfg);
+    const auto& c = s.report.certificate;
+    EXPECT_EQ(c.count_found, c.count_inertia - 1);
+    EXPECT_FALSE(c.passed);
+    EXPECT_FALSE(c.rigorous);
+    EXPECT_EQ(c.failure_probability, 1.0);
+    EXPECT_FALSE(s.report.success);
+    EXPECT_TRUE(warned(s, "certificate failed")) << c.statement;
+  }
+}
+
+// Pairs above the tolerance (here: one that nothing meets) prove nothing, however many they are.
+TYPED_TEST(DriverPairs, PairsAboveTheToleranceDoNotCount) {
+  const auto a = hs::test::laplacian_2d<TypeParam>(20, 21);
+  for (const auto mode :
+       {TargetMode::Interval, TargetMode::Smallest, TargetMode::Largest, TargetMode::Nearest}) {
+    for (const auto method : {hs::CertificateMode::Exact, hs::CertificateMode::Randomized}) {
+      SCOPED_TRACE(static_cast<int>(mode));
+      auto cfg = config(mode, 12);
+      cfg.tol = 1e-18;
+      cfg.certificate = method;
+      const auto s = hs::solve(a, nullptr, cfg);
+      const auto& c = s.report.certificate;
+      EXPECT_FALSE(s.report.success);
+      EXPECT_FALSE(c.passed) << c.statement;
+      EXPECT_FALSE(c.rigorous);
+      EXPECT_EQ(c.failure_probability, 1.0);
+      if (c.count_inertia >= 0) {
+        EXPECT_LT(c.count_found, c.count_inertia);
+      }
+      EXPECT_FALSE(s.eigenvalues.empty());  // returned, not accepted
+    }
+  }
+}
+
+// Five or nine copies of each eigenvalue and slices of about nine: next to a cut both slices find
+// the copies on it. Each counts once - decided among the pairs at the cut, not by orthonormalizing
+// the whole result - and is no substitute for a pair that its slice lacks (hsolve 1.1.0 took those
+// just outside a slice for its own, and the certificate failed on such spectra).
+TEST(DriverPairsSlices, CopiesFoundByTwoSlicesCountOnce) {
+  for (const index_t copies : {5, 9}) {
+    for (std::uint64_t seed = 0; seed < 3; ++seed) {
+      SCOPED_TRACE(std::to_string(copies) + " copies, seed " + std::to_string(seed));
+      std::vector<double> lam;
+      for (int v = 1; v <= 16; ++v) lam.insert(lam.end(), static_cast<std::size_t>(copies), v);
+      for (int i = 0; i < 60; ++i) lam.push_back(21.0 + 0.37 * i);
+      const auto a = hs::test::prescribed_spectrum<double>(lam, 4, seed);
+      auto cfg = config(TargetMode::Smallest, 5 * copies);
+      cfg.slice_size = 9;
+      const std::string path = ::testing::TempDir() + "/driver_pairs_copies.jsonl";
+      hs::Solution<double> s;
+      {
+        hs::Logger log(0, path);
+        s = hs::solve(a, nullptr, cfg, &log);
+      }
+      EXPECT_TRUE(s.report.success);
+      EXPECT_TRUE(s.report.certificate.passed);
+      EXPECT_EQ(s.report.certificate.count_found, s.report.certificate.count_inertia);
+      std::vector<double> got = s.eigenvalues;
+      std::sort(got.begin(), got.end());
+      ASSERT_EQ(got.size(), static_cast<std::size_t>(5 * copies));
+      for (std::size_t i = 0; i < got.size(); ++i)
+        EXPECT_NEAR(got[i], 1.0 + static_cast<double>(i / static_cast<std::size_t>(copies)), 1e-10);
+      const auto removed = events(path, "deduplicate");
+      ASSERT_EQ(removed.size(), 1u);
+      EXPECT_GT(removed[0].at("removed").get<int>(), 0);
+      EXPECT_TRUE(events(path, "orthonormalize").empty());
+    }
+  }
 }
 
 }  // namespace

@@ -184,6 +184,8 @@ struct SolverConfig {
   /// largest multiple eigenvalue among the selected pairs (one copy always stays), then the
   /// farthest selected ones with their Ritz hints - so that the solve must find them missing (a
   /// check detecting a copy, or fewer than k selected pairs) and the deflated rerun recover them.
+  /// Interval / smallest / largest: this many pairs are removed after the slices are solved, and
+  /// the certificate must fail.
   index_t certificate_fault_drop = 0;
   /// FAULT INJECTION, for tests only (false = off): the result of an attempt with inexact factors
   /// (single precision, BLR) is not accepted - its first pair is marked above tol - so that the
