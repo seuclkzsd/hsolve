@@ -44,14 +44,14 @@ PEC 立方腔（n = 92,256）求 21 个特征值、目标集里有 3、6、12 �
 用容器镜像，不需要编译（内置样例：求解 → 独立评测 → 打印结果表）：
 
 ```bash
-docker run --rm ghcr.io/seuclkzsd/hsolve:1.1.0 demo
+docker run --rm ghcr.io/seuclkzsd/hsolve:1.2.0 demo
 ```
 
 或者下载可移植的二进制包，求解自己的矩阵：
 
 ```bash
-curl -LO https://github.com/seuclkzsd/hsolve/releases/download/v1.1.0/hsolve-1.1.0-linux-x86_64.tar.gz
-tar -xzf hsolve-1.1.0-linux-x86_64.tar.gz && cd hsolve-1.1.0-linux-x86_64
+curl -LO https://github.com/seuclkzsd/hsolve/releases/download/v1.2.0/hsolve-1.2.0-linux-x86_64.tar.gz
+tar -xzf hsolve-1.2.0-linux-x86_64.tar.gz && cd hsolve-1.2.0-linux-x86_64
 ./bin/hsolve --A A.npz --B B.npz --sigma 0.5 --k 10 --out out/     # σ = 0.5 附近最近的 10 个特征对
 ```
 
@@ -185,7 +185,7 @@ V100 与 16 核，两个百万阶测例各 5 次运行，[P10 GPU 记录](result
   author  = {Lin, Zihan},
   title   = {hsolve: a certified shift-invert eigensolver for large sparse Hermitian (indefinite) eigenproblems from electromagnetic simulation},
   year    = {2026},
-  version = {1.1.0},
+  version = {1.2.0},
   url     = {https://github.com/seuclkzsd/hsolve},
   license = {Apache-2.0}
 }
@@ -221,11 +221,7 @@ CeCILL-C；其它第三方组件的许可证与分发方式见 [NOTICE](NOTICE) 
 - 已验证的平台是 Linux x86-64；BLAS hook 的 SIMD 内核针对 AVX-512 / AVX2，其它 CPU 走可移植路径（aarch64 验证见路线图 2027Q1）。
 - 单节点共享内存求解；跨节点的分布式求解尚未支持（路线图 2027Q3）。GPU 卸载只覆盖分解中的大稠密更新，收益限于百万阶问题。
 - 结构识别快速路径（可分离 / Bloch 周期的 curl-curl 候选）默认关闭，上文的数字都不依赖它。
-- 在人工构造的极端压力输入上（3–25 重的特征值簇与位移相距 2⁻²²–2⁻³²，矩阵尺度 2^±16），残差修正有时达不到 1e-10 的
-  后向误差或补算不全。开发阶段 P34 用 0.9.0（P29）的求解器测了 60 个此类输入：通过 27 个；其余 33 个中 32 个报告
-  `success = false`（退出码 1），1 个被 30 s 时限终止、没有写出报告；没有一个报告成功而结果有误。这 32 个报告中有 29 个
-  的 `certificate.passed` 仍为 true：证书只覆盖它计数的窗口（由找到的特征对围成），窗口内的惯性计数与找到的向量数相等，
-  但残差验收没有通过——28 个返回的特征对少于要求的 k 个，10 个有特征对的后向误差超过 `tol`（两者可兼有）。这样的结果
-  不可用：是否可用以 `success`（退出码 0）为准，不能只看证书。1.0 没有在这 60 个输入上重测，它的残差修正代码与 0.9.0
-  相同（`src/driver/definite.cpp`，P34 的补丁可以原样应用到 1.0 的源码）。改进已在原型中通过全部 60 个输入，计划在 1.1
-  合入（[P34 记录](results/p34_measurements.md)）。
+- 在人工构造的极端压力输入上（3–25 重的特征值簇与位移相距 2⁻²²–2⁻³²，矩阵尺度 2^±16），1.0 及更早版本的残差修正有时达不到
+  1e-10 的后向误差或补算不全：60 个此类输入中 0.9.0 通过 27 个（[P34 记录](results/p34_measurements.md)），1.0 的残差修正通过
+  28 个。1.1.0 合入了改进，在 1.1.0 上测得 60 个全部通过（[重测记录](results/stress-rescue.md)）。结果是否可用以 `success`
+  （退出码 0）为准，不能只看证书。

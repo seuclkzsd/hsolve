@@ -54,14 +54,14 @@ are 0.61–3.22 for tuned SLEPc and 1.30–4.19 for default SLEPc
 With the container image, nothing to compile (bundled samples: solve → independent evaluation → result table):
 
 ```bash
-docker run --rm ghcr.io/seuclkzsd/hsolve:1.1.0 demo
+docker run --rm ghcr.io/seuclkzsd/hsolve:1.2.0 demo
 ```
 
 Or download the portable binary package and solve your own matrices:
 
 ```bash
-curl -LO https://github.com/seuclkzsd/hsolve/releases/download/v1.1.0/hsolve-1.1.0-linux-x86_64.tar.gz
-tar -xzf hsolve-1.1.0-linux-x86_64.tar.gz && cd hsolve-1.1.0-linux-x86_64
+curl -LO https://github.com/seuclkzsd/hsolve/releases/download/v1.2.0/hsolve-1.2.0-linux-x86_64.tar.gz
+tar -xzf hsolve-1.2.0-linux-x86_64.tar.gz && cd hsolve-1.2.0-linux-x86_64
 ./bin/hsolve --A A.npz --B B.npz --sigma 0.5 --k 10 --out out/     # the 10 eigenpairs nearest to σ = 0.5
 ```
 
@@ -209,7 +209,7 @@ Please cite hsolve as described in [CITATION.cff](CITATION.cff) ("Cite this repo
   author  = {Lin, Zihan},
   title   = {hsolve: a certified shift-invert eigensolver for large sparse Hermitian (indefinite) eigenproblems from electromagnetic simulation},
   year    = {2026},
-  version = {1.1.0},
+  version = {1.2.0},
   url     = {https://github.com/seuclkzsd/hsolve},
   license = {Apache-2.0}
 }
@@ -236,6 +236,9 @@ hsolve won the First Prize at the 2026 Shanghai Open Source Software Application
   proof that does not depend on them needs the exported certificate ([FORMATS](docs/FORMATS.md) §6) and a checker written
   for that format; this repository only has `tools.eval.check_claim`, which tests the files for consistency and proves nothing. With a condition number of
   the diagonally scaled B above about 1e8, a positive definite B can be taken for indefinite; there is no certificate then.
+- Versions up to 1.1.0 could return wrong eigenvalues with a passed certificate on spectra with huge eigenvalues (penalty
+  terms, coefficients of very different size). If your problems have them, upgrade and check earlier results again
+  ([CHANGELOG](CHANGELOG.md), in Chinese).
 - Beside huge eigenvalues the wanted ones are only as accurate as about `tol` times the scale of the spectrum, whatever their
   own size. Where a penalty term reaches about 1e14 |σ|, its own rounding is as large as the distances from σ, and `nearest`
   can exchange the k-th nearest eigenvalue for one a little farther away and still report success (68 of 4500 small random
@@ -257,13 +260,7 @@ hsolve won the First Prize at the 2026 Shanghai Open Source Software Application
 - The structure-recognition fast path (separable / Bloch-periodic curl-curl candidates) is off by default; none of the
   numbers above relies on it.
 - On constructed extreme stress inputs (3- to 25-fold eigenvalue clusters 2⁻²²–2⁻³² away from the shift, matrix scales
-  2^±16) the residual correction can fall short of the 1e-10 backward error or of the missing pairs. Development stage
-  P34 ran the 0.9.0 (P29) solver on 60 such inputs: 27 pass; of the other 33, 32 report `success = false` (exit code 1)
-  and 1 was stopped by the 30 s limit before writing a report; none reports success with a wrong result. 29 of those 32
-  reports still have `certificate.passed = true`: the certificate covers only the window it counted (bounded by the pairs
-  found), and in that window the inertia count equals the number of vectors found, but the residual acceptance failed -
-  28 returned fewer than the k pairs asked for and 10 have pairs with a backward error above `tol` (some both). Such a
-  result is not usable: `success` (exit code 0) decides, not the certificate alone. 1.0 was not re-run on these 60
-  inputs; its residual-correction code is that of 0.9.0 (`src/driver/definite.cpp`; the P34 patch applies to the 1.0
-  sources unchanged). An improvement that passes all 60 has been validated in a prototype and is planned for 1.1
-  ([P34 record](results/p34_measurements.md)).
+  2^±16) the residual correction of 1.0 and earlier could fall short of the 1e-10 backward error or of the missing pairs:
+  of 60 such inputs 0.9.0 passed 27 ([P34 record](results/p34_measurements.md)) and the residual correction of 1.0 passed
+  28. 1.1.0 merged the improvement; measured with 1.1.0, all 60 pass ([record](results/stress-rescue.md), in Chinese).
+  Whether a result is usable is decided by `success` (exit code 0), not by the certificate alone.

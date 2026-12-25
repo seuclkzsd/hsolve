@@ -194,8 +194,7 @@ require.
   CeCILL-C license (their headers describe two L0 block-size controls, avoiding redundant atomic
   writes to pivot extrema, parallel local RHS scatter, L D L^H of complex Hermitian matrices in
   zmumps, and read access to the factors in memory). THE MUMPS LIBRARIES OF hsolve's DEFAULT BUILD
-  ARE THEREFORE A MODIFIED VERSION OF MUMPS 5.8.2 (modified by those patches); `hsolve --version`
-  names the install, whose BUILD-INFO.txt lists the patches.
+  ARE THEREFORE A MODIFIED VERSION OF MUMPS 5.8.2 (modified by those patches).
   HS_MUMPS=env tools/dev/build.sh links the environment's unmodified
   conda-forge mumps-seq instead.
 

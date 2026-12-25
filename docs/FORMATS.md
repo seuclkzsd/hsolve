@@ -259,7 +259,8 @@ seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[
   note 说明不可用；关闭证书的 nearest：`performed = false`，note 为 "disabled by configuration"。
   `passed`：计数时 count_inertia == count_found，并且窗口内的每个对都达标、向量 B-正交归一到 1e-8、残差证实它属于
   窗口内的特征值，nearest 的窗口在 σ 两侧都不近于返回的最远的对（DESIGN §3.6-8、§3.6-8b）；这与 `success` 无关，`success = false` 时 `passed = true` 的陈述同样成立。随机检验时检验通过（声称半径内没有未找到的特征值，κ 有
-  证明）。`passed` 总是证明：筛查结果从不作为结论报告（DESIGN §3.6-8）。P5 新增（最后下结论的检验）：
+  证明）。筛查结果从不作为 `passed` 的结论报告（DESIGN §3.6-8）。`passed` 以分解向后稳定为前提；谱中有极大的特征值时，舍入对计数的
+  影响按测得的误差判断，不是严格的上界（DESIGN §3.6-8b）。P5 新增（最后下结论的检验）：
   - `method`：`"exact"`（双精度 Sylvester 计数；窗口目标恒为此）、`"exact_single"`（单精度计数，依单精度
     计数规则）、`"randomized"`（随机排除检验）、`"none"`（未做：GHIEP、关闭证书）。
   - `rigorous`：`passed` 是否为证明——计数通过时 true（exact_single 在规则假定的单精度 LDLᵀ 后向误差之下，
