@@ -131,6 +131,48 @@ std::vector<double> sensitivity(const ExactPencil<T>& p) {
   return out;
 }
 
+/// The eigenvalues before `level`, as smallest (side = 1) or largest (side = -1) comes to them, of
+/// which the result s does not contain the eigenvectors. Left out are those that the certificate
+/// states as equal to others or as zero, and those that rounding of the entries can move there.
+template <class T>
+std::vector<double> missing_before(const ExactPencil<T>& p, const hs::Solution<T>& s, double level,
+                                   double side) {
+  const auto at = [](index_t i) { return static_cast<std::size_t>(i); };
+  const std::string& note = s.report.certificate.note;
+  const auto numbers = [&](const char* start, const char* format, double& u, double& v) {
+    const auto said = note.find(start);
+    if (said == std::string::npos) return false;
+    EXPECT_EQ(std::sscanf(note.c_str() + said, format, &u, &v), 2) << note;
+    return true;
+  };
+  double centre = 0.0, width = -1.0, zero_lo = 0.0, zero_hi = 0.0;
+  numbers("(all in ", "(all in %lf +- %lf)", centre, width);
+  const bool zeros = numbers("zero band (", "zero band (%lf, %lf)", zero_lo, zero_hi);
+  const auto moved = sensitivity(p);
+  double group = 0.0;
+  for (std::size_t j = 0; j < moved.size(); ++j)
+    if (p.lam_of_x[j] == level || (zeros && p.lam_of_x[j] == 0.0)) group = std::max(group, moved[j]);
+  std::vector<double> missing;
+  for (index_t j = 0; j < p.x.cols(); ++j) {
+    const double l = p.lam_of_x[at(j)], margin = 100.0 * std::max(group, moved[at(j)]);
+    if (!(side * (level - l) > margin) || std::abs(l - centre) <= width) continue;
+    if (zeros && l > zero_lo - margin && l < zero_hi + margin) continue;
+    // How much of its eigenvector is in the span of the result.
+    std::vector<T> bx(p.lam.size(), T(0));
+    for (index_t i = 0; i < p.b.nrows; ++i)
+      for (auto e = p.b.rowptr[at(i)]; e < p.b.rowptr[at(i) + 1]; ++e)
+        bx[at(i)] += p.b.values[at(e)] * p.x(p.b.colind[at(e)], j);
+    double part = 0.0;
+    for (index_t q = 0; q < s.eigenvectors.cols(); ++q) {
+      T c(0);
+      for (index_t i = 0; i < p.b.nrows; ++i) c += hs::conj_if(bx[at(i)]) * s.eigenvectors(i, q);
+      part += std::norm(c);
+    }
+    if (!(part > 0.5)) missing.push_back(l);
+  }
+  return missing;
+}
+
 /// A few levels with several copies of each between 0.5 and 60, and `huge` eigenvalues of up to
 /// 2^exponent.
 std::vector<double> levels_and_huge(Random& r, index_t n, double unit, int huge, int exponent) {
@@ -350,36 +392,8 @@ TYPED_TEST(CountsTyped, CutsInsideAClusterAreChecked) {
       const auto s = hs::solve(p.a, &p.b, cfg);
       if (!s.report.success) continue;
       ++succeeded;
-      double centre = 0.0, width = -1.0;
-      const auto said = s.report.certificate.note.find("(all in ");
-      if (said != std::string::npos) {
-        ASSERT_EQ(std::sscanf(s.report.certificate.note.c_str() + said, "(all in %lf +- %lf)",
-                              &centre, &width),
-                  2);
-      }
-      const auto moved = sensitivity(p);
-      double group = 0.0;
-      for (std::size_t j = 0; j < moved.size(); ++j)
-        if (p.lam_of_x[j] == level) group = std::max(group, moved[j]);
-      for (index_t j = 0; j < p.x.cols(); ++j) {
-        const double l = p.lam_of_x[at(j)];
-        // Outside the group, and told apart from it by the entries and by the certificate.
-        if (!(side * (level - l) > 100.0 * std::max(group, moved[at(j)]))) continue;
-        if (std::abs(l - centre) <= width) continue;
-        // How much of its eigenvector is in the span of the result.
-        std::vector<T> bx(p.lam.size(), T(0));
-        for (index_t i = 0; i < p.b.nrows; ++i)
-          for (auto e = p.b.rowptr[at(i)]; e < p.b.rowptr[at(i) + 1]; ++e)
-            bx[at(i)] += p.b.values[at(e)] * p.x(p.b.colind[at(e)], j);
-        double part = 0.0;
-        for (index_t q = 0; q < s.eigenvectors.cols(); ++q) {
-          T c(0);
-          for (index_t i = 0; i < p.b.nrows; ++i)
-            c += hs::conj_if(bx[at(i)]) * s.eigenvectors(i, q);
-          part += std::norm(c);
-        }
-        EXPECT_GT(part, 0.5) << "seed " << seed << ": " << l << " is missing beside " << level;
-      }
+      for (const double l : missing_before(p, s, level, side))
+        ADD_FAILURE() << "seed " << seed << ": " << l << " is missing beside " << level;
     } catch (const hs::Error&) {  // B too close to singular
     }
   }
@@ -607,6 +621,127 @@ TEST(DoubleDouble, KeepsWhatADoubleLoses) {
   DoubleDouble sum(1e16);
   for (int i = 0; i < 1000; ++i) sum = sum + DoubleDouble(0.125);
   EXPECT_EQ(hs::linalg::to_scalar(sum - DoubleDouble(1e16)), 125.0);
+}
+
+// The same with three eigenvalues far away on that side, which are a window of their own: a wrong
+// count between them and the group hid the eigenvalue that lies there.
+TYPED_TEST(CountsTyped, NothingIsLeftOutBetweenTwoWindows) {
+  using T = TypeParam;
+  const auto at = [](index_t i) { return static_cast<std::size_t>(i); };
+  int succeeded = 0;
+  std::vector<unsigned> seeds(40);
+  std::iota(seeds.begin(), seeds.end(), 1u);
+  for (unsigned seed : seeds) {
+    Random r(20000 + seed);
+    const double unit = std::ldexp(1.0, -6 - r.below(7));
+    const int n = 80 + r.below(120), huge = r.below(2) == 0 ? 4 : 20;
+    const int copies = 40 + r.below(n - huge - 55);
+    const double side = r.below(2) == 0 ? 1.0 : -1.0;  // smallest : largest
+    const double level = unit * std::floor((2.0 + 58.0 * r.real()) / unit);
+    std::vector<double> lam(at(copies), level);
+    lam.push_back(level - side * unit * std::ceil(std::pow(10.0, -2.0 + 2.5 * r.real()) / unit));
+    for (int i = 0; i < 3; ++i)
+      lam.push_back(level - side * unit * std::ceil((100.0 + 50.0 * r.real()) / unit));
+    while (static_cast<int>(lam.size()) < n - huge)
+      lam.push_back(level + side * unit * std::ceil((0.5 + 39.5 * r.real()) / unit));
+    const int exponent = 30 + r.below(7);
+    for (int i = 0; i < huge; ++i)
+      lam.push_back(side * std::floor(std::ldexp(0.3 + 0.7 * r.real(), exponent)));
+    const int chain = 5 + 3 * r.below(3);
+    const int big = 1 + r.below(3);
+    const auto p = exact_pencil<T>(r, lam, unit, chain, big);
+    auto cfg = config();
+    cfg.zero_filter_tol = -1.0;
+    cfg.target.mode = side > 0 ? TargetMode::Smallest : TargetMode::Largest;
+    cfg.target.k = 5 + r.below(6);
+    try {
+      const auto s = hs::solve(p.a, &p.b, cfg);
+      if (!s.report.success) continue;
+      ++succeeded;
+      for (const double l : missing_before(p, s, level, side))
+        ADD_FAILURE() << "seed " << seed << ": " << l << " is missing beside " << level;
+    } catch (const hs::Error&) {  // B too close to singular
+    }
+  }
+  EXPECT_GT(succeeded, static_cast<int>(seeds.size()) * 2 / 3);
+}
+
+// Smallest with a zero band and one eigenvalue below it (largest: above): a wrong count at that end
+// of the band makes it one of the zeros, and no window is left whose end would be checked.
+TYPED_TEST(CountsTyped, NothingIsLeftOutBehindTheZeroBand) {
+  using T = TypeParam;
+  int succeeded = 0;
+  std::vector<unsigned> seeds(40);
+  std::iota(seeds.begin(), seeds.end(), 1u);
+  for (unsigned seed : seeds) {
+    Random r(30000 + seed);
+    const double unit = 0x1p-10;
+    const double side = r.below(2) == 0 ? 1.0 : -1.0;  // smallest : largest
+    std::vector<double> lam(static_cast<std::size_t>(5 + r.below(40)), 0.0);
+    lam.push_back(-side * unit * std::ceil(std::pow(10.0, -2.0 + 2.0 * r.real()) / unit));
+    double level = 1e300;
+    for (int i = 30 + r.below(60); i > 0; --i) {
+      const double v = unit * std::ceil((0.5 + 59.5 * r.real()) / unit);
+      level = std::min(level, v);
+      lam.push_back(side * v);
+    }
+    const int exponent = 30 + r.below(7);
+    for (int i = 0; i < 4; ++i)
+      lam.push_back(side * std::floor(std::ldexp(0.3 + 0.7 * r.real(), exponent)));
+    const int chain = 5 + 3 * r.below(3);
+    const int big = 1 + r.below(3);
+    const auto p = exact_pencil<T>(r, lam, unit, chain, big);
+    auto cfg = config();
+    cfg.zero_filter_tol = r.below(2) == 0 ? 1e-13 : 1e-12;
+    cfg.target.mode = side > 0 ? TargetMode::Smallest : TargetMode::Largest;
+    cfg.target.k = 2 + r.below(8);
+    try {
+      const auto s = hs::solve(p.a, &p.b, cfg);
+      if (!s.report.success) continue;
+      ++succeeded;
+      for (const double l : missing_before(p, s, side * level, side))
+        ADD_FAILURE() << "seed " << seed << ": " << l << " is missing";
+    } catch (const hs::Error&) {  // B too close to singular
+    }
+  }
+  EXPECT_GT(succeeded, static_cast<int>(seeds.size()) / 2);
+}
+
+// The first eigenvalues beyond the zero band are a large group of copies, away from the band: the
+// window of the group begins in the gap, where the count is that of the zeros.
+TYPED_TEST(CountsTyped, AGroupAwayFromTheZeroBand) {
+  using T = TypeParam;
+  struct Case {
+    int zeros, copies, others;
+    double level;
+    index_t k;
+  };
+  for (const Case& c : {Case{60, 100, 300, 5.0, 5}, Case{4, 24, 60, 1.0, 2}}) {
+    for (const int before : {0, 3}) {  // eigenvalues on the other side of the band
+      for (const double side : {1.0, -1.0}) {
+        std::vector<double> lam(static_cast<std::size_t>(c.zeros), 0.0);
+        lam.insert(lam.end(), static_cast<std::size_t>(c.copies), side * c.level);
+        for (int i = 0; i < c.others; ++i) lam.push_back(side * (c.level + 1.0 + 0.125 * i));
+        for (int i = 0; i < before; ++i) lam.push_back(-side * (2.0 + i));
+        const auto a = hs::test::prescribed_spectrum<T>(lam, 4, 11);
+        auto cfg = config();
+        cfg.zero_filter_tol = 1e-8;
+        cfg.target.mode = side > 0 ? TargetMode::Smallest : TargetMode::Largest;
+        cfg.target.k = c.k + before;
+        const auto s = hs::solve<T>(a, nullptr, cfg);
+        const std::string what = std::to_string(c.zeros) + " zeros, " + std::to_string(before) +
+                                 " before, side " + std::to_string(side);
+        EXPECT_TRUE(s.report.success) << what;
+        EXPECT_TRUE(s.report.certificate.passed) << what;
+        for (const auto& w : s.report.warnings)
+          EXPECT_EQ(w.find("outside the windows"), std::string::npos) << what << ": " << w;
+        ASSERT_EQ(static_cast<index_t>(s.eigenvalues.size()), cfg.target.k) << what;
+        int copies = 0;
+        for (const double l : s.eigenvalues) copies += std::abs(l - side * c.level) < 1e-8;
+        EXPECT_EQ(copies, static_cast<int>(c.k)) << what;
+      }
+    }
+  }
 }
 
 }  // namespace

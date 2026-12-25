@@ -1738,6 +1738,8 @@ class WindowSolver {
   std::vector<EdgeRun<T>> edge_runs_;  ///< nearest target: the runs at the band's edges
   std::vector<std::pair<double, CheckedCount>> checked_;  ///< the ends that check_ends() checked
   std::vector<double> sound_;  ///< the ends that it takes as they were counted
+  /// Smallest / largest: the two ends of the zero band where the target reaches across it.
+  std::vector<CountPoint> band_ends_;
 };
 
 template <class T>
@@ -1847,17 +1849,23 @@ bool WindowSolver<T>::check_ends(std::vector<Window>& windows, double around) {
     if (k.nu == p.nu) return;
     for (CountPoint& q : known_)
       if (q.s == p.s) q.nu = k.nu;
+    for (CountPoint& q : band_ends_)
+      if (q.s == p.s) q.nu = k.nu;
     for (Window& w : windows)
       for (CountPoint* q : {&w.lo, &w.hi})
         if (q->s == p.s) q->nu = k.nu;
   };
-  std::vector<std::pair<CountPoint, double>> ends;  // with the width of the window
+  std::vector<std::pair<CountPoint, double>> ends, outer;  // with the width of the window
   const bool smallest = c_.cfg.target.mode == TargetMode::Smallest;
+  double reach = 0.0;
   for (const Window& w : windows) {
+    for (const double s : {w.lo.s, w.hi.s})
+      if (std::isfinite(s)) reach = std::max(reach, std::abs(s));
     if (w.want >= 0) {
-      // Where no window lies beyond the cluster, its end says that nothing is there.
+      // The near end of a cluster says that nothing lies between it and the window or the zero band
+      // before it. Where it is the end of that window as well, the narrower of the two decides.
       const CountPoint& p = smallest ? w.lo : w.hi;
-      if (std::isfinite(p.s) && p.nu == (smallest ? 0 : n_)) ends.emplace_back(p, std::abs(p.s));
+      if (std::isfinite(p.s)) outer.emplace_back(p, std::abs(p.s));
       continue;
     }
     // An open window: its eigenvalues reach as far as its one end is from zero.
@@ -1868,6 +1876,9 @@ bool WindowSolver<T>::check_ends(std::vector<Window>& windows, double around) {
     for (const CountPoint& p : {w.lo, w.hi})
       if (std::isfinite(p.s)) ends.emplace_back(p, width);
   }
+  // Eigenvalues on the wrong side of an end of the zero band would pass for zeros.
+  for (const CountPoint& p : band_ends_) outer.emplace_back(p, std::max(reach, std::abs(p.s)));
+  ends.insert(ends.end(), outer.begin(), outer.end());
   // First the end whose factors are held, last those whose counts follow from others.
   const double held = c_.held.shift;
   const auto rank = [&](const CountPoint& p) { return p.s == held ? 0 : p.inferred ? 2 : 1; };
@@ -3709,6 +3720,7 @@ Solution<T> WindowSolver<T>::solve() {
           if (neg.nu > 0) windows.push_back({minus_inf(), neg});
           a = pos;
           need = k - neg.nu;
+          band_ends_ = {neg, pos};
         }
       } else {
         const index_t above = n_ - pos.nu;
@@ -3718,6 +3730,7 @@ Solution<T> WindowSolver<T>::solve() {
           if (above > 0) windows.push_back({pos, plus_inf()});
           b = neg;
           need = k - above;
+          band_ends_ = {neg, pos};
         }
       }
       if (need > b.nu - a.nu) {
@@ -3943,9 +3956,15 @@ Solution<T> WindowSolver<T>::solve() {
     std::vector<Window> counted = parts;
     double lo = kInf, hi = -kInf;
     for (const Window& w : counted) lo = std::min(lo, w.lo.s), hi = std::max(hi, w.hi.s);
-    const bool sure = check_ends(counted, hi - lo);
+    bool sure = check_ends(counted, hi - lo);
     index_t holds = 0;
-    for (const Window& w : counted) holds += w.required();
+    for (const Window& w : counted) {
+      holds += w.required();
+      // Nor may an eigenvalue lie between the near end of the cluster and that of the parts.
+      if (mode == TargetMode::Smallest ? w.lo.s == lo && w.lo.nu != s.lo.nu
+                                       : w.hi.s == hi && w.hi.nu != s.hi.nu)
+        sure = false;
+    }
     if (holds < s.required() || (!sure && need_bytes <= 0.9 * budget_left(c_))) {
       c_.rep.warnings.resize(warned);
       return false;
@@ -4053,16 +4072,25 @@ Solution<T> WindowSolver<T>::solve() {
   certain = check_ends(windows) && certain;
   tally_windows();
   if (mode != TargetMode::Interval && required < std::min(planned, k)) certain = false;
-  // Smallest / largest: nothing may lie beyond the outermost window, by the corrected counts too.
+  // Smallest / largest: from that end of the spectrum to the last window, every eigenvalue lies in a
+  // window or in the zero band, by the corrected counts too.
   if (mode == TargetMode::Smallest || mode == TargetMode::Largest) {
+    std::vector<Window> covered = windows;
+    if (!band_ends_.empty()) covered.push_back({band_ends_.front(), band_ends_.back()});
+    std::sort(covered.begin(), covered.end(),
+              [](const Window& p, const Window& q) { return p.lo.s < q.lo.s; });
     const bool low = mode == TargetMode::Smallest;
-    const CountPoint& outer = low ? windows.front().lo : windows.back().hi;
-    if (std::isfinite(outer.s) && outer.nu != (low ? 0 : n_) &&
-        !(band_ >= 0 && outer.s == (low ? band_hi_ : band_lo_))) {
+    if (!low) std::reverse(covered.begin(), covered.end());
+    index_t nu = low ? 0 : n_, left_out = 0;
+    for (const Window& w : covered) {
+      left_out += std::abs((low ? w.lo.nu : w.hi.nu) - nu);
+      nu = low ? w.hi.nu : w.lo.nu;
+    }
+    if (left_out > 0) {
       certain = false;
-      warn(c_, "certificate: " + std::to_string(low ? outer.nu : n_ - outer.nu) +
-                   " eigenvalue(s) lie beyond the outermost window end " + fmt(outer.s) +
-                   " and are not returned");
+      warn(c_, "certificate: by the checked counts " + std::to_string(left_out) +
+                   " eigenvalue(s) lie outside the windows, " + (low ? "below" : "above") +
+                   " the last of them, and are not returned");
     }
   }
   describe_windows();
