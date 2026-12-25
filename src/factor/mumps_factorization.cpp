@@ -152,7 +152,7 @@ MumpsFactorization<T, U>::MumpsFactorization(const FactorOptions& options)
 // 1-based pivot positions of the n vertices of a complex K, or of the 2n variables (i, n+i) of its
 // embedding: whichever is given, the one this object's MUMPS matrix needs. n -> 2n eliminates the
 // two variables of a vertex one after the other; 2n -> n takes the vertices in the order of the
-// first of their two variables. Any other size is left to the check in analyze().
+// later of their two variables. Any other size is left to the check in analyze().
 template <class T, class U>
 std::vector<int> MumpsFactorization<T, U>::converted_order(std::vector<int> order, index_t n) {
   if constexpr (is_complex_v<T>) {
