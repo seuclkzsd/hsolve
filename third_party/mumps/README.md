@@ -30,5 +30,5 @@ every unpack. `HS_MUMPS=env tools/dev/build.sh` links the environment's unmodifi
 
 The patches are modifications of MUMPS and are distributed under the same CeCILL-C license. Binaries
 built from them carry the notice in `LICENSE` and the information that MUMPS was modified by those
-patches (`THIRD_PARTY_NOTICES` §3.1; `hsolve --version` names the MUMPS install, whose
-`BUILD-INFO.txt` lists the patches).
+patches (`THIRD_PARTY_NOTICES` §3.1; in a source build `hsolve --version` names the MUMPS
+install, whose `BUILD-INFO.txt` lists the patches).

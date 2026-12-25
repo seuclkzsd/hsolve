@@ -26,8 +26,8 @@ MUMPS 5.8.2                       CeCILL-C (parts BSD-3-Clause; PORD under its o
     mumps-5.8.2-local-scatter.patch, mumps-5.8.2-hermitian.patch,
     mumps-5.8.2-factor-view.patch). These patches are
     modifications of MUMPS and are distributed under the CeCILL-C license, not under Apache-2.0.
-    The resulting MUMPS libraries are a modified version of MUMPS 5.8.2; `hsolve --version` names
-    the install, whose BUILD-INFO.txt lists the patches.
+    The resulting MUMPS libraries are a modified version of MUMPS 5.8.2 (modified by the
+    patches named above).
 
 Adapted into hsolve's own sources
 ---------------------------------

@@ -12,7 +12,7 @@
 不需要编译，适合先看效果：
 
 ```bash
-docker run --rm ghcr.io/seuclkzsd/hsolve:1.1.0 demo
+docker run --rm ghcr.io/seuclkzsd/hsolve:1.2.0 demo
 ```
 
 镜像内置样例：依次求解、用独立评测器复核，并打印结果表。
@@ -20,13 +20,13 @@ docker run --rm ghcr.io/seuclkzsd/hsolve:1.1.0 demo
 ### Release 二进制包
 
 ```bash
-curl -LO https://github.com/seuclkzsd/hsolve/releases/download/v1.1.0/hsolve-1.1.0-linux-x86_64.tar.gz
-curl -LO https://github.com/seuclkzsd/hsolve/releases/download/v1.1.0/SHA256SUMS
-sha256sum -c SHA256SUMS && tar -xzf hsolve-1.1.0-linux-x86_64.tar.gz
+curl -LO https://github.com/seuclkzsd/hsolve/releases/download/v1.2.0/hsolve-1.2.0-linux-x86_64.tar.gz
+curl -LO https://github.com/seuclkzsd/hsolve/releases/download/v1.2.0/SHA256SUMS
+sha256sum -c SHA256SUMS && tar -xzf hsolve-1.2.0-linux-x86_64.tar.gz
 ```
 
 压缩包是可移植构建（不依赖构建机的指令集，glibc ≥ 2.17），解压到任意目录即可运行
-`hsolve-1.1.0-linux-x86_64/bin/hsolve`，不需要 conda 或 root；包内的目录结构见[安装与运行](../INSTALL.md#2-二进制包)。
+`hsolve-1.2.0-linux-x86_64/bin/hsolve`，不需要 conda 或 root；包内的目录结构见[安装与运行](../INSTALL.md#2-二进制包)。
 
 ### 从源码构建
 
