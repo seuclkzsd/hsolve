@@ -159,7 +159,7 @@ index_t rayleigh_ritz_definite(DenseMatrix<T>& x, DenseMatrix<T>& ax, DenseMatri
   make_hermitian(h);
   const auto fm = static_cast<fint>(m);
   std::vector<double> mu(static_cast<std::size_t>(m));
-  lapack::heevd('U', fm, h.data(), fm, mu.data());  // h <- V
+  lapack::heev('V', 'U', fm, h.data(), fm, mu.data());  // h <- V
   std::vector<index_t> keep;
   for (index_t q = 0; q < m; ++q)
     if (mu[q] > drop_tol * mu.back() && mu[q] > 0.0) keep.push_back(q);
@@ -174,7 +174,7 @@ index_t rayleigh_ritz_definite(DenseMatrix<T>& x, DenseMatrix<T>& ax, DenseMatri
   linalg::gram(m, r, y.data(), y.ld(), gy.data(), gy.ld(), gr.data(), gr.ld());
   make_hermitian(gr);
   std::vector<double> theta(static_cast<std::size_t>(r));
-  lapack::heevd('U', static_cast<fint>(r), gr.data(), static_cast<fint>(r), theta.data());
+  lapack::heev('V', 'U', static_cast<fint>(r), gr.data(), static_cast<fint>(r), theta.data());
   DenseMatrix<T> coef(m, r);
   linalg::multiply(m, r, r, y.data(), y.ld(), gr.data(), gr.ld(), coef.data(), coef.ld());
   replace_by_product(x, coef);
@@ -251,7 +251,7 @@ void ritz_vectors_b(const CsrMatrix<T>& a, DenseMatrix<T>& x, const std::vector<
   const auto m = static_cast<fint>(sorted.size());
   DenseMatrix<T> q = projected(&a, x, sorted);
   std::vector<double> theta(sorted.size());
-  lapack::heevd('U', m, q.data(), m, theta.data());
+  lapack::heev('V', 'U', m, q.data(), m, theta.data());
   DenseMatrix<T> now;
   by_rows(x, sorted, [&](index_t rows, DenseMatrix<T>& part) -> const DenseMatrix<T>& {
     now.resize(part.rows(), part.cols());

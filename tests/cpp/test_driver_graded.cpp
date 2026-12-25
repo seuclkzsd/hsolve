@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <random>
 #include <string>
 #include <type_traits>
@@ -438,6 +439,116 @@ TYPED_TEST(GradedTyped, CorrectedVectorsAreOrthogonalToTheOthers) {
       }
     }
   }
+}
+
+/// A symmetric tridiagonal pencil: diagonals and the entries beside them.
+struct Tridiagonal {
+  std::vector<double> a, a1, b, b1;
+
+  /// Eigenvalues below s, from the pivots of A - s B in extended precision.
+  int below(long double s) const {
+    int count = 0;
+    long double pivot = 1.0L;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+      const long double off = i == 0 ? 0.0L : a1[i - 1] - s * b1[i - 1];
+      pivot = a[i] - s * b[i] - off * off / pivot;
+      if (pivot == 0.0L) pivot = 1e-300L;
+      if (pivot < 0.0L) ++count;
+    }
+    return count;
+  }
+  double eigenvalue(int i) const {  // by bisection
+    long double lo = -1.0L, hi = 1.0L;
+    while (below(lo) > i) lo *= 4.0L;
+    while (below(hi) <= i) hi *= 4.0L;
+    for (int step = 0; step < 100; ++step) {
+      const long double mid = 0.5L * (lo + hi);
+      (below(mid) > i ? hi : lo) = mid;
+    }
+    return static_cast<double>(0.5L * (lo + hi));
+  }
+};
+
+// Nodes held by penalty terms of 1e12 times the other entries and more. With such an eigenvalue in
+// the same projected problem, divide and conquer gets the small ones only to eps times the huge
+// one, and the k nearest were chosen by these values: 556 of 4500 of these problems succeeded with
+// a nearer eigenvalue missing. With QL 68 do (1.1.0: 84), where the rounding of the penalty itself
+// is about as large as the distances from sigma (README, limitations).
+TEST(Graded, NearestBesidePenaltyTerms) {
+  constexpr unsigned kSeeds = 300;
+  const auto at = [](int i) { return static_cast<std::size_t>(i); };
+  int succeeded = 0, wrong = 0;
+  for (unsigned seed = 1; seed <= kSeeds; ++seed) {
+    std::mt19937_64 gen(seed);
+    const auto real = [&] { return static_cast<double>(gen() >> 11) * 0x1p-53; };
+    const auto pick = [&](int m) { return static_cast<int>(gen() % static_cast<unsigned>(m)); };
+    const int n = 35 + pick(55), ratio = pick(5), contrast = pick(6);
+    const std::vector<double> zeros(at(n), 0.0);
+    Tridiagonal t{zeros, zeros, zeros, zeros};
+    for (int e = 0; e <= n; ++e) {  // linear elements between fixed ends
+      const double h = std::ldexp(1.0, -pick(ratio + 1));
+      const double m = h * (1 + pick(4));
+      const double stiff = std::ldexp(1.0, pick(contrast + 1)) / h;
+      if (e > 0) t.a[at(e - 1)] += stiff, t.b[at(e - 1)] += 2.0 * m;
+      if (e < n) t.a[at(e)] += stiff, t.b[at(e)] += 2.0 * m;
+      if (e > 0 && e < n) t.a1[at(e - 1)] = -stiff, t.b1[at(e - 1)] = m;
+    }
+    const double mean = std::accumulate(t.a.begin(), t.a.end(), 0.0) / n;
+    const double penalty = mean * std::pow(10.0, 11.5 + 2.5 * real());
+    for (int i = std::vector<int>{1, 2, 6}[at(pick(3))]; i > 0; --i) t.a[at(pick(n))] += penalty;
+    auto cfg = cfg_for(TargetMode::Nearest, std::vector<index_t>{1, 2, 3, 5, 8}[at(pick(5))]);
+    cfg.threads = 1;
+    const int k = static_cast<int>(cfg.target.k), near = pick(n * 2 / 3);
+    const double l0 = t.eigenvalue(near), l1 = t.eigenvalue(near + 1);
+    const double sigma = l0 + (pick(3) == 0 ? 1e-3 : real()) * (l1 - l0);
+    cfg.target.sigma = sigma;
+    std::vector<double> exact;  // those around sigma, the nearest first
+    const int here = t.below(sigma);
+    for (int i = std::max(0, here - k - 5); i < std::min(n, here + k + 5); ++i)
+      exact.push_back(t.eigenvalue(i));
+    std::sort(exact.begin(), exact.end(),
+              [&](double x, double y) { return std::abs(x - sigma) < std::abs(y - sigma); });
+
+    std::vector<index_t> r, c;
+    std::vector<double> va, vb;
+    const auto put = [&](int i, int j, double x, double y) {
+      r.push_back(i), c.push_back(j), va.push_back(x), vb.push_back(y);
+    };
+    for (int i = 0; i < n; ++i) {
+      put(i, i, t.a[at(i)], t.b[at(i)]);
+      if (i + 1 == n) continue;
+      put(i, i + 1, t.a1[at(i)], t.b1[at(i)]);
+      put(i + 1, i, t.a1[at(i)], t.b1[at(i)]);
+    }
+    const auto a = hs::csr_from_coo<double>(n, n, r, c, va);
+    const auto b = hs::csr_from_coo<double>(n, n, r, c, vb);
+    try {
+      const auto s = hs::solve(a, &b, cfg);
+      if (!s.report.success) continue;
+      ++succeeded;
+      ASSERT_EQ(s.eigenvectors.cols(), cfg.target.k);
+      // The Rayleigh quotient of a vector, off by the square of its error, says whose it is.
+      bool another = false;
+      for (index_t j = 0; j < s.eigenvectors.cols(); ++j) {
+        const double* x = s.eigenvectors.col(j);
+        long double xax = 0.0L, xbx = 0.0L;
+        for (int i = 0; i < n; ++i) {
+          const long double xi = x[i], next = i + 1 < n ? 2.0L * x[i + 1] : 0.0L;
+          xax += xi * (t.a[at(i)] * xi + t.a1[at(i)] * next);
+          xbx += xi * (t.b[at(i)] * xi + t.b1[at(i)] * next);
+        }
+        const auto l = static_cast<double>(xax / xbx);
+        const auto its = std::min_element(exact.begin(), exact.end(), [&](double p, double q) {
+          return std::abs(p - l) < std::abs(q - l);
+        });
+        another = another || its - exact.begin() >= k;
+      }
+      if (another) ++wrong;
+    } catch (const hs::Error&) {
+    }
+  }
+  EXPECT_GT(succeeded, static_cast<int>(kSeeds) * 9 / 10);
+  EXPECT_LE(wrong, static_cast<int>(kSeeds) / 25);
 }
 
 }  // namespace
