@@ -404,19 +404,24 @@ struct InertiaCertificate {
                                ///< certificate not completed because no count was possible)
   index_t count_found = -1;    ///< distinct (B-orthogonal) computed eigenvectors in the window
   index_t endpoint_moves = 0;  ///< endpoints moved because inertia came back invalid
-  bool passed = false;         ///< counts: count_inertia == count_found; randomized: the exclusion
+  bool passed = false;         ///< counts: count_inertia == count_found, the residual of every pair
+                               ///< places it inside, and for Nearest the window reaches as far as
+                               ///< the k-th pair on both sides of sigma; randomized: the exclusion
                                ///< check passed (no further eigenvalue within the window radius,
-                               ///< kappa of B proven). Always a proof (rigorous): screening
-                               ///< results are never reported as the verdict
+                               ///< kappa of B proven). Screening results are never reported as the
+                               ///< verdict. A proof up to rounding: the effect of rounding on a
+                               ///< count is measured (DESIGN §3.6-8b), not bounded; an exported
+                               ///< certificate can be verified rigorously by another program
   std::string note;            ///< e.g. "not available for GHIEP"; "not completed: no inertia count
                                ///< possible ..." when every count source failed (P8; a window
                                ///< target names the slices it could not solve)
   /// "exact" (double Sylvester counts), "exact_single" (single-precision counts under the
   /// perturbation rule of verify.hpp), "randomized" (exclusion check), "none" (not performed).
   std::string method = "none";
-  /// passed is a proof: true for counts (exact_single: under the rule's assumed backward error,
-  /// stated); for the randomized check when its kappa is proven (B = I, diagonal or diagonally
-  /// dominant B) or its Krylov space covered the complement. false when not passed.
+  /// passed is a proof (up to rounding, see passed): true for counts (exact_single: under the
+  /// rule's assumed backward error, stated); for the randomized check when its kappa is proven (B =
+  /// I, diagonal or diagonally dominant B) or its Krylov space covered the complement. false when
+  /// not passed.
   bool rigorous = false;
   /// Bound on P(passed although a pair within the claimed radius is missing): 0 for counts, the
   /// achieved delta(s) of the randomized check (<= SolverConfig::certificate_delta), 1 = no statement.

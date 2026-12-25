@@ -262,6 +262,15 @@ void ritz_vectors_b(const CsrMatrix<T>& a, DenseMatrix<T>& x, const std::vector<
   });
 }
 
+template <class T>
+double residual_reach(index_t n, const T* x, const T* ax, const T* bx, double l,
+                      const std::vector<double>& b_diag) {
+  double r2 = 0.0;
+  for (index_t i = 0; i < n; ++i)
+    r2 += abs2(ax[i] - T(l) * bx[i]) / b_diag[static_cast<std::size_t>(i)];
+  return kResidualReach * std::sqrt(r2 / std::real(linalg::dot(n, x, bx)));
+}
+
 #define HS_INSTANTIATE_PROJECTION(T)                                                            \
   template void apply_block<T>(const CsrMatrix<T>*, const DenseMatrix<T>&, DenseMatrix<T>&);    \
   template index_t orthonormalize_columns<T>(DenseMatrix<T>&, double);                          \
@@ -273,6 +282,11 @@ void ritz_vectors_b(const CsrMatrix<T>& a, DenseMatrix<T>& x, const std::vector<
                                              std::vector<double>&, double);
 HS_FOR_EACH_SCALAR(HS_INSTANTIATE_PROJECTION)
 #undef HS_INSTANTIATE_PROJECTION
+
+template double residual_reach<double>(index_t, const double*, const double*, const double*, double,
+                                       const std::vector<double>&);
+template double residual_reach<cplx>(index_t, const cplx*, const cplx*, const cplx*, double,
+                                     const std::vector<double>&);
 
 template PairMetrics pair_metrics<double, double>(const double*, const double*, const double*, index_t, double,
                                                   double, double);

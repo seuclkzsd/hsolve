@@ -131,6 +131,10 @@ DenseMatrix<T>& unreturned_vectors(Ctx& c) {
 void warn(Ctx& c, const std::string& msg);
 void event(Ctx& c, const std::string& name, std::initializer_list<LogField> fields);
 std::string fmt(double x);
+/// With every digit, for a number that a proven statement is about (fmt gives 6 digits).
+std::string fmt_exact(double x);
+/// Six digits, rounded away from zero: for the bound in such a statement.
+std::string fmt_bound(double x);
 
 /// The memory of this process the budget is charged with (DESIGN §3.6-3): resident memory, or the
 /// address space / VmData when the budget derives from RLIMIT_AS / RLIMIT_DATA

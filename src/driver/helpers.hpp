@@ -236,10 +236,11 @@ int slice_helpers_fitting(double avail, double need, int usable);
 /// budget leaves (predicted before the problem is sent, then with what the helpers report). The
 /// helpers drop the problem whenever it was sent: declined, or after their counts. A helper whose
 /// count fails is abandoned and the leader makes that count itself (true is returned). a, b: moved
-/// outward like count_below's s.
+/// outward like count_below's s. off_a, off_b: counted without null-pivot detection.
 template <class T>
-bool concurrent_counts(Ctx& c, CountSource<T>& counts, double& a, double& b, double step, index_t& nu_a,
-                       index_t& nu_b, double factorize_s);
+bool concurrent_counts(Ctx& c, CountSource<T>& counts, double& a, double& b, double step,
+                       index_t& nu_a, index_t& nu_b, double factorize_s, bool* off_a = nullptr,
+                       bool* off_b = nullptr);
 
 // ------------------------------------------------------------------------------ helper side
 

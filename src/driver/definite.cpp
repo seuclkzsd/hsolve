@@ -54,6 +54,7 @@
 #include "driver/certificate.hpp"
 #include "driver/claim_export.hpp"
 #include "driver/cluster_split.hpp"
+#include "driver/count_check.hpp"
 #include "driver/helpers.hpp"
 #include "driver/internal.hpp"
 #include "driver/projection.hpp"
@@ -260,11 +261,15 @@ template <class T>
 struct DefiniteRun {
   Block<T> all;                    ///< every Ritz pair returned (after Rayleigh-Ritz), lambda ascending
   std::vector<double> ritz_hints;  ///< all Ritz values of the final Krylov bases mapped to lambda
+  index_t runs = 0;                ///< Lanczos runs so far
   index_t restarts = 0;
   index_t applies = 0;
   bool converged = false;
   index_t max_restarts = 0;  ///< > 0: at most this many per run (else SolverConfig::max_restarts)
 };
+
+/// Between the seeds of a run and its rerun; no multiple of the randomized certificate's step.
+constexpr std::uint64_t kRerunSeedStep = 1000003;
 
 const char* which_name(Which w) {
   switch (w) {
@@ -296,7 +301,9 @@ void lanczos_run(Ctx& c, SparseFactorization<T>& fac, const ShiftedPencil<T>& pe
   ko.max_restarts =
       out.max_restarts > 0 ? std::min(out.max_restarts, c.cfg.max_restarts) : c.cfg.max_restarts;
   ko.tol = c.cfg.tol * c.cfg.inner_tol_factor;
-  ko.seed = c.cfg.seed + static_cast<std::uint64_t>(out.restarts);  // fresh start for reruns
+  // A fresh start for every rerun: the deflated copies of a multiple eigenvalue are the projections
+  // of the first run's random vectors, so the same vectors have no part in the missing copies.
+  ko.seed = c.cfg.seed + kRerunSeedStep * static_cast<std::uint64_t>(out.runs++);
   ko.deflation = deflation;
   ko.block_size = std::max<index_t>(p, 1);
   ko.lead_nev = lead < nev ? lead : 0;
@@ -577,18 +584,37 @@ HermitianEigResult<T> rough_run(Ctx& c, SparseFactorization<T>& fac, const Shift
   return lanczos_krylov_schur<T>(op, b_op.get(), which, ko);
 }
 
-/// An eigenvalue lies within this many residuals (in the norm scaled by diag(B)) of each computed
-/// one: 1 for a diagonal B; a mass matrix is within a factor of 16 of its diagonal.
-constexpr double kResidualReach = 4.0;
-
 constexpr const char* kNotPlaced =
     "certificate: the residuals of pairs next to an end of the window reach eigenvalues beyond it; "
     "the number of pairs does not prove that none is missing";
+
+/// The end of a window lies on an eigenvalue as closely as its count can be checked (check_count).
+inline std::string unsure_count(double s) {
+  return "certificate: the count at the window end " + fmt(s) +
+         " proves nothing: the rounding errors of the factorization can move an eigenvalue across "
+         "it";
+}
+constexpr const char* kUnsurePair =
+    "the rounding errors of the factorization can have moved a pair found in the window across its "
+    "end; the number of pairs does not prove that none is missing";
 
 inline std::string not_orthonormal(double loss) {
   return "the eigenvectors are B-orthonormal only to " + fmt(loss) +
          " (allowed: " + fmt(kOrthonormalLimit) +
          "): B is too ill-conditioned, or vectors are missing";
+}
+
+/// A nearest target's window proves that the pairs in it are the nearest ones only if it reaches as
+/// far from sigma on both sides as the farthest of them, r. beyond: whether eigenvalues lie below
+/// the window, above it.
+inline bool window_reaches(const InertiaCertificate& cert, double sigma, double r,
+                           const std::pair<bool, bool>& beyond, double slack) {
+  return (!beyond.first || cert.lower <= sigma - r + slack) &&
+         (!beyond.second || cert.upper >= sigma + r - slack);
+}
+inline std::string short_window(double r) {
+  return "the window ends nearer to sigma than the farthest pair, at a distance of " + fmt(r) +
+         ": others may lie nearer";
 }
 
 template <class T>
@@ -599,16 +625,6 @@ std::vector<double> b_diagonal(const ShiftedPencil<T>& pencil) {
       for (index_t q = b->rowptr[i]; q < b->rowptr[i + 1]; ++q)
         if (b->colind[q] == i) diag[static_cast<std::size_t>(i)] = std::real(b->values[q]);
   return diag;
-}
-
-// How far from l an eigenvalue can be, by the residual of the pair (l, x).
-template <class T>
-double residual_reach(index_t n, const T* x, const T* ax, const T* bx, double l,
-                      const std::vector<double>& b_diag) {
-  double r2 = 0.0;
-  for (index_t i = 0; i < n; ++i)
-    r2 += abs2(ax[i] - T(l) * bx[i]) / b_diag[static_cast<std::size_t>(i)];
-  return kResidualReach * std::sqrt(r2 / std::real(linalg::dot(n, x, bx)));
 }
 
 // blk = K(shift)^-1 B x with the factorization held (that of `shift`), then Rayleigh-Ritz. False:
@@ -886,6 +902,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
   CountSource<T> counts(fac, pencil, on_counter,
                         c.claim ? MainFactors::KeepWithinCap : MainFactors::Release);
   ClaimWindow claimed;
+  CheckedCount at_a, at_b;  // the counts at the window's ends, if made without detection
   NearestCertifier<T> fast(c, pencil, fac, sigma, detection_off, scale, n2a, n2b, timings);
   // A count or rerun factorization that fails (MUMPS out of memory or another MUMPS error) never
   // ends the solve: counts move to the other source (CountSource), and when no count can be made,
@@ -1035,6 +1052,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       // Exact counts: on the certifier's InertiaCounter when its single counts built one (no
       // second analysis; a window it counted to check single counts is not counted again).
       index_t nu_a = 0, nu_b = 0;
+      bool off_a = false, off_b = false;
       bool on_certifier = false;
       const index_t helper_counts = c.rep.parallel.helper_counts;
       try {
@@ -1047,17 +1065,27 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
           const double step = 1e-9 * std::max(scale, std::abs(t.sigma));
           // Multi-process solves: nu(a) and nu(b) on two helper processes at once (DESIGN §3.9);
           // otherwise both here, one after the other.
-          if (!concurrent_counts(c, counts, a_end, b_end, step, nu_a, nu_b, timings.factorize_s)) {
+          if (!concurrent_counts(c, counts, a_end, b_end, step, nu_a, nu_b, timings.factorize_s,
+                                 &off_a, &off_b)) {
             bool near_a = false, near_b = false;
-            nu_a = count_below(c, counts, a_end, -1.0, step, nullptr, /*s_is_gap=*/true, &near_a);
+            nu_a = count_below(c, counts, a_end, -1.0, step, &off_a, /*s_is_gap=*/true, &near_a);
             if (c.claim) {
               c.claim->restart();
               c.claim->keep(c, fac, a_end);
             }
-            nu_b = count_below(c, counts, b_end, +1.0, step, nullptr, /*s_is_gap=*/true, &near_b);
+            nu_b = count_below(c, counts, b_end, +1.0, step, &off_b, /*s_is_gap=*/true, &near_b);
             claimed = {{a_end, nu_a, near_a}, {b_end, nu_b, near_b}};
           }
         }
+        const auto checked = [&](double s, bool off, index_t nu) {
+          return count_needs_check(c, pencil, s, off, b_end - a_end)
+                     ? check_count(c, pencil, fac, s, nu)
+                     : CheckedCount{true, nu, 0.0};
+        };
+        at_b = checked(b_end, off_b, nu_b);  // first: its factors may still be held
+        at_a = checked(a_end, off_a, nu_a);
+        claimed.lower.nu = nu_a = at_a.nu;
+        claimed.upper.nu = nu_b = at_b.nu;
       } catch (const CountFailure& e) {
         const index_t found = found_in(a_end, b_end);
         fast.record_not_completed(a_end, b_end, found, e.what());
@@ -1120,6 +1148,10 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
                                {"count_found", static_cast<std::int64_t>(found)}, {"passed", cert.passed},
                                {"short_by", static_cast<std::int64_t>(short_by)}});
       if (!placed && (short_by == 0 || round == 2)) break;  // solved again by windows
+      if (!(at_a.certain && at_b.certain)) {
+        cert.passed = false;
+        break;
+      }
       if (cert.count_inertia < cert.count_found && round < 2 && repeat_rerun_moved()) continue;
       if (cert.count_inertia < cert.count_found || round == 2) break;
       if (cert.count_inertia == cert.count_found) {
@@ -1143,6 +1175,10 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       --round;
       continue;
     }
+    // Still so many: selected pairs above tol, whose values can be anything, put the window there
+    // (sigma on a multiple eigenvalue: 10734 missing for k = 6). The short pairs first; the next
+    // round checks the window around them.
+    if (short_by > 0 && window_missing > std::max<index_t>(4 * k, 64)) missing = rerun_short();
     if (!rerun_warning.empty()) warn(c, rerun_warning);
     // Deflation basis of the rerun: the converged pairs of run.all (converged_columns, as before)
     // with its selected columns replaced by sel - the rescue corrected sel, not run.all, and the
@@ -1279,6 +1315,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
   const bool orthonormal = ortho.left <= kOrthonormalLimit;
   if (!orthonormal) warn(c, not_orthonormal(ortho.left));
   std::string flaw;  // why the counts, though they agree, prove nothing
+  const bool certain = cert.count_inertia < 0 || (at_a.certain && at_b.certain);
   if (cert.performed && cert.passed) {
     index_t found = 0, inside = 0;
     for (index_t j = 0; j < sel.size(); ++j) {
@@ -1299,6 +1336,26 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       flaw = "the eigenvectors found in the window are not B-orthonormal";
     else if (changed && (below > cleared.first || above > cleared.second))
       placed = false;
+    if (flaw.empty() && placed) {
+      const std::size_t last = std::min(sel.lambda.size(), static_cast<std::size_t>(k));
+      const double r = last > 0 ? std::abs(sel.lambda[last - 1] - t.sigma) : 0.0;
+      if (!window_reaches(cert, t.sigma, r, {true, true}, kCountRounding * std::max(scale, r)))
+        flaw = short_window(r);
+    }
+    if (flaw.empty() && placed && cert.count_inertia >= 0 &&
+        (at_a.error > 0.0 || at_b.error > 0.0)) {
+      std::vector<index_t> cols;
+      for (index_t j = 0; j < sel.size(); ++j)
+        if (const double l = sel.lambda[static_cast<std::size_t>(j)];
+            l >= cert.lower && l <= cert.upper)
+          cols.push_back(j);
+      const Block<T> in_window = take_columns(sel, cols);
+      if ((at_a.error > 0.0 && pairs_outside(c, pencil, fac, cert.lower, 1.0, at_a.error,
+                                             in_window.lambda, in_window.x) > 0) ||
+          (at_b.error > 0.0 && pairs_outside(c, pencil, fac, cert.upper, -1.0, at_b.error,
+                                             in_window.lambda, in_window.x) > 0))
+        flaw = kUnsurePair;
+    }
     if (!flaw.empty() || !placed) {
       cert.passed = false;
       cert.count_found = found;
@@ -1320,6 +1377,9 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     } else if (!flaw.empty()) {
       warn(c, "certificate failed: " + flaw);
       cert.statement += "; NOT passed: " + flaw;
+    } else if (!certain) {
+      warn(c, unsure_count(at_a.certain ? cert.upper : cert.lower));
+      cert.statement += "; NOT passed: rounding errors can have changed the counts";
     } else if (cert.count_inertia < 0)
       warn(c, "certificate failed: the " + cert.method + " check still finds eigenvalues missing near sigma");
     else if (cert.count_inertia < cert.count_found)
@@ -1357,8 +1417,10 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
   rep.op_applies = run.applies;
   // Where the spectrum's scale hides the distances between its eigenvalues, windows do better.
   if (cert.performed && !rep.success && !not_completed && !inexact_factor(fac.options()) &&
-      (!placed || !flaw.empty() || !orthonormal || is_narrow(cert.upper - cert.lower, scale))) {
-    const bool window = cert.count_inertia >= k && cert.count_inertia <= 2 * k + kWindowExtra;
+      (!placed || !certain || !flaw.empty() || !orthonormal ||
+       is_narrow(cert.upper - cert.lower, scale))) {
+    const bool window =
+        certain && cert.count_inertia >= k && cert.count_inertia <= 2 * k + kWindowExtra;
     over = BandHandOver{false,
                         true,
                         run.ritz_hints,
@@ -1549,6 +1611,12 @@ class WindowSolver {
   /// count(), but without a factorization where known counts on both sides of s agree.
   CountPoint count_or_infer(double s, double outward, double max_step = kInf, bool in_gap = false);
   void remember(const CountPoint& p);
+  /// Checks the counts at the ends of the windows where rounding errors can have changed them
+  /// (count_needs_check), and corrects them (check_count). false: one of them stays open.
+  bool check_ends(std::vector<Window>& windows);
+  /// Whether all pairs found in w belong to eigenvalues in w, as far as rounding errors at its ends
+  /// make that a question (pairs_outside).
+  bool pairs_proven(const Window& w);
   CountPoint minus_inf() const { return {-kInf, 0, false, false}; }
   CountPoint plus_inf() const { return {kInf, n_, false, false}; }
   double width_min(double x, double y) const {
@@ -1667,6 +1735,7 @@ class WindowSolver {
   index_t restarts_ = 0, applies_ = 0;
   BandHandOver plain_;                 ///< nearest target: see set_nearest()
   std::vector<EdgeRun<T>> edge_runs_;  ///< nearest target: the runs at the band's edges
+  std::vector<std::pair<double, CheckedCount>> checked_;  ///< the ends that check_ends() looked at
 };
 
 template <class T>
@@ -1726,6 +1795,84 @@ CountPoint WindowSolver<T>::count_or_infer(double s, double outward, double max_
   remember(p);
   event(c_, "count_inferred", {{"s", s}, {"nu", static_cast<std::int64_t>(below)}});
   return p;
+}
+
+template <class T>
+bool WindowSolver<T>::check_ends(std::vector<Window>& windows) {
+  bool certain = true;
+  // The count at s if checked counts prove it: none below or all below, or the same on both sides.
+  const auto proven = [&](double s) {
+    CheckedCount below{true, 0, 0.0}, above{true, n_, 0.0};
+    for (const auto& [at, k] : checked_) {
+      if (!k.certain) continue;
+      if (at < s && k.nu >= below.nu) below = k;
+      if (at > s && k.nu <= above.nu) above = k;
+    }
+    return CheckedCount{below.nu == above.nu, below.nu, std::max(below.error, above.error)};
+  };
+  const auto check_end = [&](CountPoint p, double width) {
+    for (const auto& known : checked_)
+      if (known.first == p.s) return;
+    if (!count_needs_check(c_, pencil_, p.s, p.detection_off, width)) return;
+    CheckedCount k = proven(p.s);
+    if (!k.certain) k = check_count(c_, pencil_, fac_, p.s, p.nu);
+    checked_.emplace_back(p.s, k);
+    if (!k.certain) {
+      warn(c_, unsure_count(p.s));
+      certain = false;
+    }
+    if (k.nu == p.nu) return;
+    for (CountPoint& q : known_)
+      if (q.s == p.s) q.nu = k.nu;
+    for (Window& w : windows)
+      for (CountPoint* q : {&w.lo, &w.hi})
+        if (q->s == p.s) q->nu = k.nu;
+  };
+  std::vector<std::pair<CountPoint, double>> ends;  // with the width of the window
+  for (const Window& w : windows) {
+    if (w.want >= 0) continue;
+    // An open window: its eigenvalues reach as far as its one end is from zero.
+    const double lo = w.lo.s, hi = w.hi.s;
+    const double width = std::isfinite(hi - lo) ? hi - lo
+                         : std::isfinite(lo)    ? std::abs(lo)
+                                                : std::abs(hi);
+    for (const CountPoint& p : {w.lo, w.hi})
+      if (std::isfinite(p.s)) ends.emplace_back(p, width);
+  }
+  // First the end whose factors are held, last those whose counts follow from others.
+  const double held = c_.held.shift;
+  const auto rank = [&](const CountPoint& p) { return p.s == held ? 0 : p.inferred ? 2 : 1; };
+  std::stable_sort(ends.begin(), ends.end(), [&](const auto& p, const auto& q) {
+    return rank(p.first) < rank(q.first);
+  });
+  for (const auto& [p, width] : ends) check_end(p, width);
+  for (Window& w : windows)
+    if (w.count() < std::max<index_t>(w.want, 0)) {  // the other end of a cluster is not checked
+      certain = false;
+      w.hi.nu = w.lo.nu + std::max<index_t>(w.want, 0);
+    }
+  return certain;
+}
+
+template <class T>
+bool WindowSolver<T>::pairs_proven(const Window& w) {
+  for (const auto& [s, count] : checked_) {
+    if (w.want >= 0 || !(count.error > 0.0) || (s != w.lo.s && s != w.hi.s)) continue;
+    std::vector<double> lambda;
+    std::vector<index_t> cols;
+    for (index_t j = 0; j < pool_.used; ++j) {
+      const double l = pool_.lambda[static_cast<std::size_t>(j)];
+      if (l < w.lo.s || l > w.hi.s) continue;
+      lambda.push_back(l);
+      cols.push_back(j);
+    }
+    DenseMatrix<T> x(n_, static_cast<index_t>(cols.size()));
+    for (std::size_t j = 0; j < cols.size(); ++j)
+      std::copy_n(pool_.x.col(cols[j]), n_, x.col(static_cast<index_t>(j)));
+    if (pairs_outside(c_, pencil_, fac_, s, s == w.lo.s ? 1.0 : -1.0, count.error, lambda, x) > 0)
+      return false;
+  }
+  return true;
 }
 
 template <class T>
@@ -2763,8 +2910,8 @@ bool WindowSolver<T>::run_slice(const Slice& s, index_t id, ClusterCheck* cluste
     }
     if (inside >= s.want)
       warn(c_, "the target ends inside a cluster of " + std::to_string(count) +
-                   " numerically equal eigenvalues " + fmt(check.centre) + " +- " +
-                   fmt(check.width) + ": " + std::to_string(s.want) +
+                   " numerically equal eigenvalues " + fmt_exact(check.centre) + " +- " +
+                   fmt_bound(check.width) + ": " + std::to_string(s.want) +
                    " of its copies are returned (a null space? see zero_filter_tol)");
     in_cl.resize(std::min(in_cl.size(), static_cast<std::size_t>(s.want)));
     keep_pairs(in_cl);
@@ -3384,6 +3531,8 @@ Solution<T> WindowSolver<T>::solve() {
   // ---- 1. Target windows with exact counts at their ends. The zero band (|lambda| <= band) is
   //         cut out between two counted points, so filtering and counting agree exactly.
   std::vector<Window> windows;
+  std::pair<bool, bool> beyond{false, false};  // nearest: eigenvalues below, above the window
+  bool certain = true;                         // the counts at the ends of the windows (check_ends)
   const index_t k = t.k;
   bool short_warned = false;  // "fewer eigenvalues than k" already explained
   std::string inferred_note;  // nearest: window ends without a factorization of their own
@@ -3501,6 +3650,7 @@ Solution<T> WindowSolver<T>::solve() {
     }
     rep.certificate.lower = lo.s;
     rep.certificate.upper = hi.s;
+    beyond = {lo.nu > 0, hi.nu < n_};
     for (const CountPoint* p : {&lo, &hi})
       if (p->inferred)
         inferred_note += "; nu(" + fmt(p->s) + ") = " + std::to_string(p->nu) +
@@ -3584,6 +3734,14 @@ Solution<T> WindowSolver<T>::solve() {
     }
   };
   tally_windows();
+  const index_t planned = required;
+  certain = check_ends(windows);
+  tally_windows();
+  if (band_ >= 0 && windows.size() == 2 && windows[0].hi.s == band_lo_ &&
+      windows[1].lo.s == band_hi_)
+    rep.zero_modes_filtered = windows[1].lo.nu - windows[0].hi.nu;
+  // Counted anew, the window may hold fewer than k: then it is too small, not the spectrum.
+  if (mode != TargetMode::Interval && required < std::min(planned, k)) certain = false;
   for (const auto& w : windows) {  // whichever end the main object still holds
     keep_factors(w.lo);
     keep_factors(w.hi);
@@ -3614,9 +3772,11 @@ Solution<T> WindowSolver<T>::solve() {
     for (const auto& w : windows)
       if (w.want >= 0)
         clusters +=
-            (clusters.empty() ? "" : "; ") + std::string("cluster [") + fmt(w.lo.s) + ", " +
-            fmt(w.hi.s) + "] of " + std::to_string(w.count()) + " numerically equal eigenvalues" +
-            (w.proven >= 0 ? " (all in " + fmt(w.focus) + " +- " + fmt(w.proven) + ")" : "") +
+            (clusters.empty() ? "" : "; ") + std::string("cluster [") + fmt_exact(w.lo.s) + ", " +
+            fmt_exact(w.hi.s) + "] of " + std::to_string(w.count()) +
+            " numerically equal eigenvalues" +
+            (w.proven >= 0 ? " (all in " + fmt_exact(w.focus) + " +- " + fmt_bound(w.proven) + ")"
+                           : "") +
             ": " + std::to_string(w.want) + " required";
     if (!clusters.empty()) {
       cert.note = note_before_clusters.empty() ? clusters : note_before_clusters + "; " + clusters;
@@ -3641,7 +3801,7 @@ Solution<T> WindowSolver<T>::solve() {
   if (total == 0) {
     sol.eigenvectors.resize(n_, 0);
     cert.count_found = 0;
-    cert.passed = band_doubt.empty();
+    cert.passed = band_doubt.empty() && certain;
     if (cert.note.empty()) cert.note = "window is empty";
     if (cert.passed) claim_windows(windows, {});
     rep.success = cert.passed && mode == TargetMode::Interval;
@@ -3921,7 +4081,12 @@ Solution<T> WindowSolver<T>::solve() {
   if (!placed) warn(c_, kNotPlaced);
   const bool orthonormal = loss <= kOrthonormalLimit;
   if (!orthonormal) warn(c_, not_orthonormal(loss));
-  cert.passed = cert.passed && placed && orthonormal && loose == 0 && band_doubt.empty();
+  cert.passed = cert.passed && placed && orthonormal && loose == 0 && band_doubt.empty() && certain;
+  if (cert.passed && !std::all_of(windows.begin(), windows.end(),
+                                  [&](const Window& w) { return pairs_proven(w); })) {
+    cert.passed = false;
+    warn(c_, std::string("certificate: ") + kUnsurePair);
+  }
   event(c_, "certificate", {{"lower", cert.lower}, {"upper", cert.upper},
                             {"count_inertia", static_cast<std::int64_t>(cert.count_inertia)},
                             {"count_found", static_cast<std::int64_t>(cert.count_found)}, {"passed", cert.passed}});
@@ -3964,6 +4129,15 @@ Solution<T> WindowSolver<T>::solve() {
     std::stable_sort(in.begin(), in.end(), [&](index_t p, index_t q) {
       return std::abs(pool_.lambda[p] - t.sigma) < std::abs(pool_.lambda[q] - t.sigma);
     });
+  if (mode == TargetMode::Nearest && cert.passed && !in.empty()) {
+    // The window of a plain run lies around the wrong pairs if their values were wrong.
+    const index_t last = in[std::min(in.size(), static_cast<std::size_t>(k)) - 1];
+    const double r = std::abs(pool_.lambda[static_cast<std::size_t>(last)] - t.sigma);
+    if (!window_reaches(cert, t.sigma, r, beyond, kCountRounding * std::max(scale_, r))) {
+      cert.passed = false;
+      warn(c_, "certificate: " + short_window(r));
+    }
+  }
   if (cert.passed) {
     // The certified windows of the subspace bound (DESIGN §3.6-8c), with the pairs found in them
     // beyond k, which the target does not return.

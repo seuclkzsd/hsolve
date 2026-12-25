@@ -58,11 +58,25 @@ void event(Ctx& c, const std::string& name, std::initializer_list<LogField> fiel
   if (c.log) c.log->event(name, fields);
 }
 
-std::string fmt(double x) {
+namespace {
+std::string with_digits(double x, int digits) {
   std::ostringstream os;
-  os.precision(6);
+  os.precision(digits);
   os << x;
   return os.str();
+}
+}  // namespace
+
+std::string fmt(double x) {
+  return with_digits(x, 6);
+}
+
+std::string fmt_exact(double x) {
+  return with_digits(x, std::numeric_limits<double>::max_digits10);
+}
+
+std::string fmt_bound(double x) {
+  return with_digits(x * (1.0 + 1e-5), 6);
 }
 
 double memory_in_use(const Ctx& c) {

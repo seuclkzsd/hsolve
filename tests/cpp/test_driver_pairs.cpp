@@ -79,6 +79,41 @@ struct Columns {
   }
 };
 
+// The only eigenvalue of (3 B, B) is 3. For a B within a factor of 16 of its diagonal no pair, with
+// whatever value and vector, may say that every eigenvalue is nearer to l than that.
+TYPED_TEST(DriverPairs, AResidualReachesTheNextEigenvalue) {
+  using T = TypeParam;
+  constexpr index_t n = 200;
+  const double off = 0.468;  // the scaled B has the eigenvalues 1 - 2 off cos(..) >= 1 / 16
+  std::vector<double> d(n);
+  for (index_t i = 0; i < n; ++i) d[static_cast<std::size_t>(i)] = std::pow(10.0, (i * 7) % 5 - 2);
+  std::mt19937_64 g(3);
+  for (int kind = 0; kind < 12; ++kind) {
+    std::vector<T> x(n), ax(n), bx(n);
+    for (index_t i = 0; i < n; ++i) {
+      const auto at = static_cast<std::size_t>(i);
+      // Eigenvectors of the scaled B, from the smallest eigenvalue on, and random vectors.
+      const T v = kind < 6 ? T(std::sin(M_PI * (1 + 39 * kind) * (i + 1) / (n + 1)))
+                           : random_scalar(g, static_cast<T*>(nullptr));
+      x[at] = v / T(std::sqrt(d[at]));
+    }
+    const auto scaled = [&](index_t i) {
+      return i < 0 || i >= n
+                 ? T(0)
+                 : x[static_cast<std::size_t>(i)] * T(std::sqrt(d[static_cast<std::size_t>(i)]));
+    };
+    for (index_t i = 0; i < n; ++i) {
+      const auto at = static_cast<std::size_t>(i);
+      bx[at] = T(std::sqrt(d[at])) * (scaled(i) - T(off) * (scaled(i - 1) + scaled(i + 1)));
+      ax[at] = T(3.0) * bx[at];
+    }
+    for (const double l : {-7.0, 2.999, 3.0 + 1e-6, 1e5})
+      EXPECT_GE(hs::driver::residual_reach(n, x.data(), ax.data(), bx.data(), l, d),
+                (1.0 - 1e-6) * std::abs(l - 3.0))
+          << kind;
+  }
+}
+
 TYPED_TEST(DriverPairs, OrthonormalColumnsStayAsTheyAre) {
   using T = TypeParam;
   Columns<T> c(40);  // more than one of the blocks of columns

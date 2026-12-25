@@ -70,8 +70,8 @@ int slice_helpers_fitting(double avail, double need, int usable) {
 // counts, the helpers drop it (Helpers::drop): the leader's own counts (all of them, or the one a
 // failed helper could not make) then see the budget hs::solve would see.
 template <class T>
-bool concurrent_counts(Ctx& c, CountSource<T>& counts, double& a, double& b, double step, index_t& nu_a,
-                       index_t& nu_b, double factorize_s) {
+bool concurrent_counts(Ctx& c, CountSource<T>& counts, double& a, double& b, double step,
+                       index_t& nu_a, index_t& nu_b, double factorize_s, bool* off_a, bool* off_b) {
   if (!c.helpers || !c.helpers->shared() || c.helpers->options().helper_counts == Toggle::Off) return false;
   Helpers& hp = *c.helpers;
   int h[2] = {0, 0};
@@ -156,8 +156,10 @@ bool concurrent_counts(Ctx& c, CountSource<T>& counts, double& a, double& b, dou
     hp.drop(c, "helper counts done");  // before a count of the leader's below, and before a rerun
   }
   index_t* nu[2] = {&nu_a, &nu_b};
+  bool* off[2] = {off_a, off_b};
   for (int k = 0; k < 2; ++k) {
     if (reply[k].error.ok) {
+      if (off[k]) *off[k] = reply[k].detection_off;
       *nu[k] = reply[k].nu;
       *at[k] = reply[k].s;
       c.rep.certificate.endpoint_moves += reply[k].endpoint_moves;
@@ -178,7 +180,7 @@ bool concurrent_counts(Ctx& c, CountSource<T>& counts, double& a, double& b, dou
     ++c.rep.parallel.fallbacks;
     warn(c, "multi-process solve: helper " + std::to_string(h[k]) + " could not count (" + why +
                 "); the leader counts instead");
-    *nu[k] = count_below(c, counts, *at[k], task[k].outward, step, nullptr, /*s_is_gap=*/true);
+    *nu[k] = count_below(c, counts, *at[k], task[k].outward, step, off[k], /*s_is_gap=*/true);
   }
   return true;
 }
@@ -215,11 +217,11 @@ CountReply count_on_helper(Ctx& c, InertiaCounter<T>& counter, const CountTask& 
   return r;
 }
 
-#define HS_INSTANTIATE_HELPERS(T)                                                                         \
-  template double helper_problem_bytes<T>(const ShiftedPencil<T>&);                                       \
-  template double helper_footprint_bytes<T>(const ShiftedPencil<T>&);                                     \
-  template bool concurrent_counts<T>(Ctx&, CountSource<T>&, double&, double&, double, index_t&, index_t&,    \
-                                    double);                                                              \
+#define HS_INSTANTIATE_HELPERS(T)                                                               \
+  template double helper_problem_bytes<T>(const ShiftedPencil<T>&);                             \
+  template double helper_footprint_bytes<T>(const ShiftedPencil<T>&);                           \
+  template bool concurrent_counts<T>(Ctx&, CountSource<T>&, double&, double&, double, index_t&, \
+                                     index_t&, double, bool*, bool*);                           \
   template CountReply count_on_helper<T>(Ctx&, InertiaCounter<T>&, const CountTask&);
 HS_FOR_EACH_SCALAR(HS_INSTANTIATE_HELPERS)
 #undef HS_INSTANTIATE_HELPERS

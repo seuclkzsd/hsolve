@@ -101,6 +101,10 @@ list(FILTER HSOLVE_SOURCES EXCLUDE REGEX "/src/(blas|gpu)/")
 # libhsolve's multi-process sessions (src/parallel) are MPI-free.
 list(FILTER HSOLVE_SOURCES EXCLUDE REGEX "/src/mpi/")
 add_library(hsolve ${HSOLVE_SOURCES})
+# Error-free sums and products of doubles (src/linalg/double_double.hpp): no fused operations.
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/driver/count_check.cpp"
+                            "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_driver_counts.cpp"
+  PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 target_include_directories(hsolve
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -230,6 +234,10 @@ if(HSOLVE_BUILD_TESTS)
   enable_testing()
   find_package(GTest REQUIRED)
   include(GoogleTest)
+  # The logs that tests write (testing::TempDir): in the build, not in a /tmp shared with the tests
+  # of other builds and users.
+  set(_hs_test_tmp "${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
+  file(MAKE_DIRECTORY "${_hs_test_tmp}")
   # Shared test fixtures (dense reference operators, known-spectrum generators).
   file(GLOB HSOLVE_TEST_SUPPORT_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/support/*.cpp")
   add_library(hsolve_test_support STATIC ${HSOLVE_TEST_SUPPORT_SOURCES})
@@ -252,10 +260,10 @@ if(HSOLVE_BUILD_TESTS)
       # alone, so that tests beside it on a small machine (a 4-CPU CI runner, ctest -j4) do not
       # inflate that time and turn "too cheap for the helpers" into "worth it".
       gtest_discover_tests(${name} TEST_PREFIX "${name}." DISCOVERY_MODE PRE_TEST
-        PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1" RUN_SERIAL TRUE)
+        PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1;TEST_TMPDIR=${_hs_test_tmp}" RUN_SERIAL TRUE)
     else()
       gtest_discover_tests(${name} TEST_PREFIX "${name}." DISCOVERY_MODE PRE_TEST
-        PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1")
+        PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1;TEST_TMPDIR=${_hs_test_tmp}")
     endif()
   endforeach()
   # Multi-process sessions over MPI (tests/cpp/mpi/): every test program runs as an MPI job of 1, 2
@@ -274,7 +282,7 @@ if(HSOLVE_BUILD_TESTS)
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${ranks} ${HSOLVE_MPIEXEC_TEST_FLAGS}
                          $<TARGET_FILE:${name}>)
         set_tests_properties(${name}.ranks${ranks} PROPERTIES
-          ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1" TIMEOUT 600 PROCESSORS ${ranks})
+          ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1;TEST_TMPDIR=${_hs_test_tmp}" TIMEOUT 600 PROCESSORS ${ranks})
       endforeach()
     endforeach()
     add_test(NAME test_mpi_cli.helper_log_failure

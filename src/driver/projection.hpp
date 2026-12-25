@@ -27,6 +27,15 @@ template <class T, class L>
 PairMetrics pair_metrics(const T* ax, const T* bx, const T* x, index_t n, L lambda, double norm2_a,
                          double norm2_b);
 
+/// An eigenvalue lies within this many residuals (in the norm scaled by diag(B)) of each computed
+/// one: 1 for a diagonal B; a mass matrix is within a factor of 16 of its diagonal.
+inline constexpr double kResidualReach = 4.0;
+
+/// How far from l an eigenvalue can be, by the residual of the pair (l, x).
+template <class T>
+double residual_reach(index_t n, const T* x, const T* ax, const T* bx, double l,
+                      const std::vector<double>& b_diag);
+
 /// Euclidean orthonormalization of the columns of W in place (CGS2); columns whose norm drops
 /// below drop_tol * (original norm) are removed. Returns the number of kept columns (W resized).
 template <class T>
