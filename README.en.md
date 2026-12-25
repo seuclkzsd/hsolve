@@ -235,6 +235,12 @@ hsolve won the First Prize at the 2026 Shanghai Open Source Software Application
   ([DESIGN](docs/DESIGN.md) §3.6-8b). It measures the rounding errors it judges by; they are not a rigorous bound. For a
   proof that does not depend on them, export the claim and give it to an independent checker. With a condition number of
   the diagonally scaled B above about 1e8, a positive definite B can be taken for indefinite; there is no certificate then.
+- Beside huge eigenvalues the wanted ones are only as accurate as about `tol` times the scale of the spectrum, whatever their
+  own size. Where a penalty term reaches about 1e14 |σ|, its own rounding is as large as the distances from σ, and `nearest`
+  can exchange the k-th nearest eigenvalue for one a little farther away and still report success (68 of about 4500 such
+  small random problems; 1.1.0: 84). It was not seen with penalties below 1e12 |σ|; eliminating the constrained
+  unknowns avoids it altogether. Where a warning or the certificate's `note` says that the eigenvalues in a range are numerically
+  equal, any of them may be returned.
 - Only Hermitian problems are solved; non-Hermitian input (e.g. complex symmetric PML) is rejected.
 - The native LDLᴴ of complex Hermitian matrices covers full-rank factorizations in double precision on the CPU; single
   precision, BLR, `--gpu on` and an unpatched MUMPS (`HS_MUMPS=env`) still go through a real symmetric embedding of order

@@ -558,8 +558,10 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
   （`test_lanczos_bitwise.cpp` 对 base e95db77 钉住每种标量 12 种配置的输出哈希）；更大的投影问题用分治法，
   只差舍入。
 - **投影特征问题**（`lapack::heevd`）：需要特征向量时用分治法（?syevd / ?heevd；个别矩阵上不收敛，这时以
-  保存的副本改用 QL），阶数 ≤ `kHeevdMinOrder` = 32 时用 QL（?syev / ?heev，两者在此处相交）。4 线程（`bench_heevd_orders`）：实数 100 / 200 / 500 阶快约 2 / 4 / 9 倍，
-  复数 200 / 500 阶快 6 / 11 倍，正交性不差于 QL。工作区约 2m² 个标量，计入内存估计（§3.6-3）。`?syev('N')` 的
+  保存的副本改用 QL），阶数 ≤ `kHeevdMinOrder` = 32 时用 QL（?syev / ?heev，两者在此处相交）。只用于 Krylov 过程的投影矩阵；Rayleigh-Ritz 步
+  （`driver/projection.cpp`）一律用 QL：块里有极大的特征值（罚项）时，分治法给出的小特征值只准到 eps 乘最大的那个，nearest
+  便按错误的值取舍。4 线程（`bench_heevd_orders`）：实数 100 / 200 / 500 阶快约 2 / 4 / 9 倍，
+  复数 200 / 500 阶快 6 / 11 倍，正交性不差于 QL。工作区与保存的副本约 3m² 个标量，计入内存估计（§3.6-3）。`?syev('N')` 的
   调用不变。
 - **`KrylovSchurOptions::lead_nev`**（P5c 集成，单向量与块模式都有；`krylov_schur_general` 对非零值抛
   InvalidInput）：0 < lead_nev < nev 时，按 which 排名最前的 lead_nev 个 Ritz 对全部收敛即结束运行（单向量在
@@ -911,7 +913,7 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
    **无固定特征值个数上限**（P2 的 max(2000, n/2) 已废）。
    **块基的运行时适配**（P4）：HEP/GHEP 每次运行前 `fit_block_size` 把 p 减半（告警），直到
    `lanczos_basis_columns`（p = 1：d + ncv + 2；p > 1：d + 块布局 ncv + 2p，块布局放不下时 d + n_free + 2）
-   加调用方保留的列（候选块 X、AX、BX 与返回向量：4·nev，重跑另加 3d）的字节，再加投影问题的 4m² 个标量
+   加调用方保留的列（候选块 X、AX、BX 与返回向量：4·nev，重跑另加 3d）的字节，再加投影问题的 5m² 个标量
    （`projected_scalars`），≤ 0.9·(budget − 当前占用)。例外（P5c）：nearest 与切片的自动块宽减到不低于预留的块宽
    （规则的 8 → 4）时不告警，只记事件
    `block_size_fit`（想要的与用的块宽、可用 MB）；再往下减、以及显式块宽与重跑的任何减半仍告警。
@@ -1319,6 +1321,12 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
        K 离奇异超过 0.9 倍测得值时没有一个计数是错的，这里取 4 倍。要严格的界，用导出的声明（8d）与检验程序。
      - 代价：核对一个端点要一次分解（计数的因子已被覆盖时）与 24 个右端的回代，有近奇异的向量时另加一次分析和分解。先核对
        因子还在的端点；两侧已核对的计数相等、或一侧已是 0 或 n 时直接推得，不再分解。
+     - 簇内的切点（`split_cluster`）和整簇的端点在求解中途才产生：在求解各段之前核对，各段按改正后的计数求；没有定论或改正后
+       不够 k 个时放弃这样切，改求整簇。例外：切点落在因舍入而散开的副本之间时，没有计数分得开它们；舍入误差
+       不到切开的整段的 1e-10 时也不必分开，照原来的计数用。结论之前对全部端点再过一遍（已核对的不重算），最外端之外按改正后的计数还有特征值时
+       证书不通过。
+     - 一个对够不够得着端点由残差估计（`kResidualReach` 倍，按 diag(B) 缩放），B 很病态时可能估小（见过 4 倍）；所以
+       上面的计数核对才是依据，这个估计只是补充。
        事件 `count_check`、`count_check_pairs`、`count_check_failed`。
    - **nearest 的窗口够不够远**（`window_reaches`）：[a, b] 证明返回的是最近的 k 个，要求它在 σ 两侧都伸到第 k 个对的
      距离 r。普通运行的窗口在修正之前由当时的值定出；修正改变了值，r 就可能超出窗口的一侧，那里更近的特征值无人数过。所以
