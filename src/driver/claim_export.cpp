@@ -84,6 +84,7 @@ ClaimExport::ClaimExport(const SolverConfig& cfg, bool helpers) : dir_(cfg.expor
   marker << "hsolve is writing this directory, or was interrupted\n";
   marker.close();
   if (!marker) {
+    fs::remove(dir_ / kMarker, ec);  // the destructor does not run
     if (!existed) fs::remove(dir_, ec);
     HS_THROW(Io, "export_certificate: cannot write to '" << dir_.string() << "'");
   }
