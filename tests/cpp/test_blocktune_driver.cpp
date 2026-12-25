@@ -329,8 +329,8 @@ TEST(BlocktuneDriver, SliceMemoryCountsTheProjectedProblem) {
   using hs::driver::projected_scalars;
   using hs::driver::slice_pairs_fitting;
   using hs::driver::slice_work_bytes;
-  EXPECT_EQ(projected_scalars(100), 4e4);
-  EXPECT_EQ(slice_work_bytes<double>(1000, 50), 8.0 * (7.0 * 1000 * 50 + 4.0 * 100 * 100));
+  EXPECT_EQ(projected_scalars(100), 5e4);
+  EXPECT_EQ(slice_work_bytes<double>(1000, 50), 8.0 * (7.0 * 1000 * 50 + 5.0 * 100 * 100));
   EXPECT_EQ(slice_work_bytes<cplx>(1000, 50), 2.0 * slice_work_bytes<double>(1000, 50));
   for (const index_t n : {200, 10000, 1000000}) {
     for (const double bytes : {0.0, 1e5, 1e8, 3e11}) {

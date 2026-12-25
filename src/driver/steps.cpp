@@ -1420,10 +1420,10 @@ index_t reserved_block_size(const SolverConfig& cfg) {
 
 template <class T>
 index_t slice_pairs_fitting(index_t n, double bytes) {
-  // slice_work_bytes(n, c) = (7 n c + 16 c^2) sizeof(T) = bytes, the positive root in a form
+  // slice_work_bytes(n, c) = (7 n c + 20 c^2) sizeof(T) = bytes, the positive root in a form
   // without cancellation.
   const double s = std::max(bytes, 0.0) / sizeof(T), b = 7.0 * static_cast<double>(n);
-  return static_cast<index_t>(2.0 * s / (b + std::sqrt(b * b + 4.0 * 16.0 * s)));
+  return static_cast<index_t>(2.0 * s / (b + std::sqrt(b * b + 4.0 * 20.0 * s)));
 }
 
 template <class T>

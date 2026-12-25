@@ -773,10 +773,11 @@ int team_size(int configured, const char* omp_num_threads, int max_threads, int 
 index_t lanczos_basis_columns(index_t n, index_t d, index_t nev, index_t ncv, index_t p);
 
 /// Scalars of T that a Rayleigh-Ritz step holds beside the basis, for a projected matrix of order
-/// m: the matrix, its eigenvectors and the workspace of divide and conquer (lapack::heevd), 4 m^2.
+/// m: the matrix, its eigenvectors, the workspace of divide and conquer and the copy of the matrix
+/// for a second try with QL (lapack::heevd), 5 m^2.
 /// Small beside the basis except on small operators with many wanted pairs.
 inline double projected_scalars(index_t m) {
-  return 4.0 * static_cast<double>(m) * static_cast<double>(m);
+  return 5.0 * static_cast<double>(m) * static_cast<double>(m);
 }
 
 /// Bytes of the working set of one spectrum slice of c pairs (order n): 7 n-vectors per pair (the
