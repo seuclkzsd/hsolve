@@ -332,6 +332,30 @@ TEST_F(FactorExportFormat, EveryByteOfATinyFile) {
     ASSERT_EQ(e.file->bytes[i], want[i]) << "byte " << i;
 }
 
+// A file whose D contradicts the count of the factorization proves the wrong thing: refused.
+TEST(FactorExportPivots, TheSignsOfDGiveTheCountOfMumps) {
+  const TempDir dir;
+  const int rows[] = {1, 2}, kind[] = {1, 1};
+  const double values[] = {2.0, 0.0, 0.5, -4.0};  // D = diag(2, -4), L(2, 1) = 0.5
+  hs::mumps::FactorView<double> f;
+  f.order = 2;
+  f.fronts = {{2, 2, rows, kind, values}};
+  f.negative_pivots = 1;
+  EXPECT_GT(hs::mumps::write_ldl_file(f, {}, dir.file("right")), 0u);
+  for (const int wrong : {0, 2}) {
+    f.negative_pivots = wrong;
+    const std::string path = dir.file("wrong" + std::to_string(wrong));
+    try {
+      hs::mumps::write_ldl_file(f, {}, path);
+      ADD_FAILURE() << "no error for " << wrong;
+    } catch (const hs::Error& e) {
+      EXPECT_EQ(e.code(), hs::Error::Code::Internal);
+      EXPECT_NE(std::string(e.what()).find("negative eigenvalues"), std::string::npos) << e.what();
+    }
+    EXPECT_FALSE(fs::exists(path));
+  }
+}
+
 TEST(FactorExportPivots, SignsOfTwoByTwoPivots) {
   using hs::mumps::negatives_2x2;
   EXPECT_EQ(negatives_2x2(0, 0, 1, 0), 1);
