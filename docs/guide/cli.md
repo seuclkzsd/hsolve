@@ -45,7 +45,7 @@ hsolve --A A.npz --B B.npz --config config.json --out out/         # 目标与�
 | 选项 | 默认 | 作用 |
 |---|---|---|
 | `--tol T` | 1e-10 | 验收阈值：每个特征对的后向误差 η ≤ T |
-| `--threads N` | 0 | OpenMP 线程数，0 = `OMP_NUM_THREADS` 或进程可用的全部核 |
+| `--threads N` | 0 | OpenMP 线程数，0 = `OMP_NUM_THREADS`；没有设置时用进程可用的全部核，小问题（n < 30000，复数 n < 10000）至多 8 个 |
 | `--memory-budget-gb G\|auto` | auto | 内存预算（GiB）。auto 取 cgroup、`HSOLVE_MEMORY_LIMIT_GB`、ulimit 与物理内存中最小上限的约 85%；放不下时改用外存分解，仍放不下则在分配前拒绝并报告估计值 |
 | `--precision double\|single\|auto` | double | 分解精度。single 的因子内存约为双精度的 0.5–0.7 倍、更慢，每次作用都受检查，未达标时自动以双精度重解；auto 只在双精度放不进内存时用单精度 |
 | `--certificate exact\|randomized\|auto\|off` | exact | nearest 目标（B 正定或 B = I）的完备性检验，见[算法原理](algorithms.md#完备性证书怎样知道没有漏) |
@@ -58,6 +58,7 @@ hsolve --A A.npz --B B.npz --config config.json --out out/         # 目标与�
 | `--version` | — | 打印版本与构建信息（编译选项、所用的 MUMPS 及其块参数）后退出，不需要 `--A` |
 | `--subspace-bound auto\|on\|off` | auto | 特征向量子空间夹角的后验上界（Davis–Kahan），证书通过时写入报告的 `subspace` 与 `pairs[].subspace_sin_bound`。auto：一般 B 的 λ_min(B) 只用廉价的证明（对角、Gershgorin、不完全 Cholesky），都不适用时用估计（`subspace.rigorous = false`）；on：廉价证明都不适用时再对 B − μ·diag(B) 做惯性计数（一到两次 B 的分解）来证明 λ_min(B)，计数证明不了时仍为估计，`subspace.note` 写明计数结果；off：不计算。计算时间计入 `time_verify_s`（[FORMATS](../FORMATS.md) §2） |
 | `--secure` | 关闭 | 数据保护模式：报告与日志不含文件路径，输入按形状、非零元数与 SHA-256 记录，输出文件权限 0600（[FORMATS](../FORMATS.md) §5） |
+| `--export-certificate DIR` | — | 把证书的依据写到新目录 DIR，供独立的程序检验：窗口两端 A − sB 的双精度 LDLᵀ（复厄密为 LDLᴴ）分解与窗口内的全部特征对。只用于 B 正定（或 B = I）；A、B 须逐位厄密；要求双精度因子放得进内存。没有写成时退出码为 1，求解结果不受影响（[FORMATS](../FORMATS.md) §6） |
 | `--structure-candidates off\|auto` | off | 实验性的结构识别快速路径，见下文 |
 
 结构识别快速路径（从矩阵中识别可分离的笛卡尔或 Bloch 周期 curl-curl 结构后直接构造候选向量）默认关闭，
@@ -85,7 +86,7 @@ Python 的 `hsolve.solve(...).config` 返回本次生效的完整配置，存成
 | 退出码 | 含义 | 结果文件 |
 |---|---|---|
 | 0 | 全部特征对达标，证书（适用时）通过 | 写出 |
-| 1 | 求解完成但未全部达标，或证书未通过 / 未完成 | 照常写出，`report.json` 说明原因 |
+| 1 | 求解完成但未全部达标，或证书未通过 / 未完成，或 `--export-certificate` 的目录没有写成 | 照常写出，`report.json` 说明原因 |
 | 2 | 错误：输入无效、不厄密、不支持的组合、内存预算不足等 | 不写结果文件；标准错误中为 `hsolve: error [<错误码>]: <说明>`，错误码同 Python 异常的 `code`（[Python 接口](../PYTHON.md#异常)） |
 
 ## 环境变量
@@ -105,4 +106,5 @@ Python 的 `hsolve.solve(...).config` 返回本次生效的完整配置，存成
   每个 socket 一个 helper 进程，同时做证书的两次计数、分担谱切片；结果与单进程相同。只有一个 NUMA 节点时，它直接
   运行普通的 `hsolve`。见[并行方案](../PARALLEL.md)。
 - `--gpu auto` 只在分解足够大（估计 ≥ 3e12 flops）时使用 GPU；每次惯性计数仍是双精度 LDLᵀ 的精确 Sylvester 惯性，
-  证书的条件与保证与 CPU 路径相同。`report.json` 的 `gpu` 对象记录是否卸载以及原因。
+  证书的条件与保证与 CPU 路径相同。`report.json` 的 `gpu` 对象记录是否卸载以及原因。复厄密问题的原生 LDLᴴ 没有 GPU
+  路径：`auto` 时在 CPU 上做，`on` 时改为分解 2n 阶实嵌入（运算量约两倍）。

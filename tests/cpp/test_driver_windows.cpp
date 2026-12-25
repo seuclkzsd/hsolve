@@ -386,6 +386,37 @@ TEST(DriverTargets, SmallestSkipsTheZeroBand) {
   EXPECT_EQ(s.report.zero_modes_filtered, 60);
 }
 
+TEST(DriverTargets, ThinZeroBandKeepsItsSides) {
+  // K(+-band) of a band much thinner than 1e-11 * scale is singular next to a null space, and the
+  // counts leave it by a step of that size: both edges crossed zero, the windows overlapped and
+  // held the null space twice. Smallest k then returned copies of zero with a passed certificate;
+  // the interval and the nearest target failed theirs. A band {0} is widened to what counts
+  // resolve.
+  std::vector<double> lam;
+  for (int i = 1; i <= 300; ++i) {
+    if (i % 3 == 1 && i <= 240) lam.push_back(0.0);  // 80 zeros, one in a block with 3 others
+    lam.push_back(0.3 + 0.01 * i);
+  }
+  auto a = hs::test::prescribed_spectrum<double>(lam, 4, 57);
+  const std::vector<double> want = {0.31, 0.32, 0.33, 0.34, 0.35};
+  for (double zft : {1e-9, 1e-11, 1e-12, 1e-13, 1e-14, 0.0}) {
+    auto ci = interval_cfg(-1.0, 0.355);
+    auto cn = base_cfg();
+    cn.target.k = 5;
+    for (auto cfg : {end_cfg(hs::TargetMode::Smallest, 5), ci, cn}) {
+      cfg.zero_filter_tol = zft;
+      auto s = hs::solve(a, nullptr, cfg);
+      expect_window_ok(s);
+      expect_same_set(s.eigenvalues, want, 1e-10);
+      EXPECT_EQ(s.report.zero_modes_filtered, 80) << zft;
+      bool widened = false;
+      for (const auto& w : s.report.warnings)
+        widened = widened || w.find("band is widened to") != std::string::npos;
+      EXPECT_EQ(widened, zft == 0.0) << zft;
+    }
+  }
+}
+
 TEST(DriverTargets, SmallestAcrossTheZeroBandFromBothSides) {
   // 3 negative eigenvalues, 50 zeros, positives: the 6 smallest outside the band are the 3
   // negatives and the 3 smallest positives. Largest with the band: mirror image.
@@ -521,10 +552,10 @@ TEST(DriverTargets, SmallestInsideALargeNullSpaceReturnsCopies) {
   }
 }
 
-TEST(DriverTargets, SmallestInsideCloseButDistinctEigenvaluesComputesThemAll) {
+TEST(DriverTargets, SmallestInsideCloseButDistinctEigenvaluesAreTheRightOnes) {
   // The 5 smallest end inside 40 close eigenvalues 1 + 1e-6 i: counts do not split them, but they
   // are not numerically equal, so the partial-cluster shortcut must not pick arbitrary members -
-  // the two verification counts fail and all 40 are computed; the 5 smallest are exact.
+  // a cut is searched between them, or all 40 are computed; the 5 smallest are exact.
   std::vector<double> lam = {0.2, 0.3, 0.4};
   for (int i = 0; i < 40; ++i) lam.push_back(1.0 + 1e-6 * i);
   for (int i = 1; i <= 300; ++i) lam.push_back(2.0 + 0.01 * i);
@@ -532,7 +563,8 @@ TEST(DriverTargets, SmallestInsideCloseButDistinctEigenvaluesComputesThemAll) {
   auto s = hs::solve(a, nullptr, end_cfg(hs::TargetMode::Smallest, 5));
   expect_window_ok(s);
   expect_same_set(s.eigenvalues, {lam.begin(), lam.begin() + 5}, 1e-12);
-  EXPECT_EQ(s.report.certificate.count_inertia, 43);
+  EXPECT_GE(s.report.certificate.count_inertia, 5);
+  EXPECT_LE(s.report.certificate.count_inertia, 43);
 }
 
 TEST(DriverSlicing, IntervalsAroundA30FoldEigenvalue) {

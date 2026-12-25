@@ -16,7 +16,8 @@
 // every file this process creates (results, report, log, MUMPS out-of-core files) is created with
 // mode 0600 (umask 077; result files that exist are replaced).
 //
-// Exit status: 0 = all pairs accepted (and certificate passed), 1 = finished but not successful,
+// Exit status: 0 = all pairs accepted (and certificate passed), 1 = finished but not successful (or
+// --export-certificate was asked for and could not be written),
 // 2 = error (message on stderr).
 #include "cli.hpp"
 
@@ -210,6 +211,12 @@ void print_summary(const hs::Solution<T>& sol) {
                 sub.failure_probability > 0.0 ? ", with the certificate's failure probability" : "");
   else if (sub.performed)
     std::printf("eigenvector subspace angles: no bound for every pair (%s)\n", sub.note.c_str());
+  const auto& e = r.certificate_export;
+  if (e.requested)
+    std::printf(
+        "certificate export: %s, %zu window(s), factorizations %.1f MB, %lld made for it, %.3fs\n",
+        e.written ? "written" : "NOT WRITTEN", e.windows.size(), static_cast<double>(e.bytes) / 1e6,
+        static_cast<long long>(e.factorizations), e.seconds);
   for (const auto& w : r.warnings) std::printf("warning: %s\n", w.c_str());
 }
 
@@ -225,7 +232,8 @@ int run_solve(const hs::CsrMatrix<T>& a, const hs::CsrMatrix<T>* b, const hs::So
     print_summary(sol);
     print_gpu(gpu);
   }
-  return sol.report.success ? 0 : 1;
+  const auto& e = sol.report.certificate_export;
+  return sol.report.success && (!e.requested || e.written) ? 0 : 1;
 }
 
 /// Rank 0 of a session: ends the helpers' serve() however the solve ends.
@@ -255,7 +263,7 @@ int hs::cli::run(int argc, char** argv, hs::Transport* peers) {
   std::vector<double> interval;
   int threads = -1;
   std::string precision, certificate, budget, gpu_mode, helper_counts = "auto", helper_slices = "auto";
-  std::string structure, subspace;
+  std::string structure, subspace, export_dir;
   bool verbose = false, quiet = false, version = false, secure = false;
 
   auto* o_a =
@@ -269,7 +277,9 @@ int hs::cli::run(int argc, char** argv, hs::Transport* peers) {
   auto* o_small = app.add_option("--smallest", smallest, "k algebraically smallest");
   auto* o_large = app.add_option("--largest", largest, "k algebraically largest");
   auto* o_tol = app.add_option("--tol", tol, "backward-error tolerance");
-  auto* o_threads = app.add_option("--threads", threads, "threads (0 = all available)");
+  auto* o_threads = app.add_option(
+      "--threads", threads,
+      "threads (0 = OMP_NUM_THREADS; if unset all available, at most 8 for small problems)");
   auto* o_budget = app.add_option("--memory-budget-gb", budget,
                                   "memory budget in GiB, or auto (default: a share of the smallest memory limit of "
                                   "the process - cgroup, HSOLVE_MEMORY_LIMIT_GB, rlimit, MemTotal)");
@@ -299,6 +309,11 @@ int hs::cli::run(int argc, char** argv, hs::Transport* peers) {
                                     "proven by an inertia count where no cheaper proof applies; when the count "
                                     "does not prove it, report.subspace.note says why) | off")
                          ->check(CLI::IsMember({"auto", "on", "off"}));
+  auto* o_export = app.add_option(
+      "--export-certificate", export_dir,
+      "write the certificate for an independent checker into this new directory: the "
+      "certified window, a factorization of A - s B at each of its ends and all "
+      "eigenpairs in it (docs/FORMATS.md section 6; default: off)");
   app.add_flag("--secure", secure,
                "data protection: no file system paths in the report and the log (inputs recorded by shape, nnz, "
                "dtype and SHA-256), files created with mode 0600 (docs/FORMATS.md section 5)");
@@ -393,6 +408,10 @@ int hs::cli::run(int argc, char** argv, hs::Transport* peers) {
     if (*o_cert) cfg = hs::parse_config("{\"certificate\": \"" + certificate + "\"}", cfg);
     if (*o_structure) cfg = hs::parse_config("{\"structure_candidates\": \"" + structure + "\"}", cfg);
     if (*o_subspace) cfg = hs::parse_config("{\"subspace_bound\": \"" + subspace + "\"}", cfg);
+    if (*o_export) {
+      if (export_dir.empty()) HS_THROW(InvalidInput, "--export-certificate needs a directory");
+      cfg.export_certificate = export_dir;
+    }
     if (secure) cfg.secure = true;
     // Re-validate the merged configuration (overrides bypass parse_config's checks otherwise).
     cfg = hs::parse_config(hs::config_to_json(cfg));
@@ -410,6 +429,10 @@ int hs::cli::run(int argc, char** argv, hs::Transport* peers) {
 
     // Create the output directory (and the log's directory) before anything writes into them.
     fs::create_directories(out_dir);
+    if (!cfg.export_certificate.empty() &&
+        fs::weakly_canonical(cfg.export_certificate) == fs::weakly_canonical(out_dir))
+      HS_THROW(InvalidInput,
+               "export_certificate: the directory of --out cannot be used; take one inside it");
     if (!log_path.empty() && fs::path(log_path).has_parent_path()) fs::create_directories(fs::path(log_path).parent_path());
     const OutputFile log_file(log_path, cfg.secure && !log_path.empty());
     hs::Logger log(quiet ? 0 : (verbose ? 2 : 1), log_path);
@@ -419,7 +442,8 @@ int hs::cli::run(int argc, char** argv, hs::Transport* peers) {
       log.event("start", {{"version", std::string(hs::version())}, {"A", a_path}, {"B", b_path}, {"out", out_dir}});
 
     hs::LoadOptions lo;
-    lo.hermitian_tol = cfg.hermitian_tol;
+    // An exported certificate is about the matrices in the files, not about their Hermitian parts.
+    lo.hermitian_tol = cfg.export_certificate.empty() ? cfg.hermitian_tol : 0.0;
     hs::LoadedMatrix la = hs::load_matrix(a_path, lo);
     std::vector<std::string> notes;
     for (const auto& n : la.notes) notes.push_back("A: " + n);

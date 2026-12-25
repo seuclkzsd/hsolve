@@ -34,8 +34,11 @@ constexpr double kLockTol = 4 * kLanczosEps;
 /// M-norm after projecting out D (and the earlier start columns).
 constexpr double kStartMinRatio = 1e-12;
 /// A random vector keeps most of its M-norm against an M-orthonormal basis that leaves room;
-/// losing more than this fraction means that M (b_inner) is not positive definite.
+/// losing more than this fraction kRandomTries times, or all of it at once, means that M (b_inner)
+/// is not positive definite. One vector can be in the span of [D V] with a valid M: a deflation
+/// block that a run with the same seed computed holds the projections of that run's vectors.
 constexpr double kRandomMinRatio = 1e-8;
+constexpr int kRandomTries = 3;
 
 /// Adds the lifetime of the scope to a counter.
 class ScopedTimer {
@@ -148,23 +151,29 @@ constexpr index_t kFreeSpaceFactor = 2;
 ///                  a multiple of p, clamped to [spare, ncv - p]).
 /// Requested ncv values (setup from options.ncv > 0) use only keep_fraction.
 ///   fast_ortho:    block steps try BlockOrthonormalizer::try_fast first (false: run() only, the
-///                  P3/P4 kernel). See "Block steps" in block_lanczos.cpp for the measurements.
+///                  P3/P4 kernel). See "Block steps" in block_lanczos.cpp for the measurements;
+///   skip_probes:   leave out convergence tests that cost more than they can save
+///                  (probe_schedule.hpp; false: a test at every block boundary from the first
+///                  probe on).
 struct BlockTuning {
   index_t extra_blocks = 4;
   index_t min_auto_ncv = 0;
   double keep_fraction = 0.5;
   bool fast_ortho = true;
+  bool skip_probes = true;
 };
 /// Invalid tuning values (extra_blocks or min_auto_ncv < 0, keep_fraction outside [0, 1]) are an
 /// internal error (HS_ASSERT, Error::Code::Internal).
 BlockDimensions block_dimensions(const LanczosSetup& setup, index_t p, bool auto_ncv,
                                  const BlockTuning& tuning = BlockTuning{});
 
-/// Which orthogonalization kernel the block steps of one run took (measurement and tests).
+/// Which orthogonalization kernel the block steps of one run took, and its Rayleigh-Ritz steps
+/// (measurement and tests).
 struct BlockRunStats {
   index_t fast_steps = 0;      ///< block steps accepted by BlockOrthonormalizer::try_fast
   index_t two_pass_steps = 0;  ///< block steps by run() (fast_ortho off, refused, or deflation)
   index_t fallbacks = 0;  ///< run() calls (start block included) that took the column-wise path
+  index_t rayleigh_ritz_steps = 0;  ///< convergence tests at block boundaries and cycle ends
 };
 
 /// Optional driver-only stopping test in the original eigenproblem. Once every wanted
@@ -179,10 +188,11 @@ struct OriginalResidualTest {
 
 /// Block Krylov-Schur, options.block_size > 1 (lanczos_krylov_schur_timed dispatches here). Same
 /// contract and timing semantics as lanczos_krylov_schur_timed. `tuning` (measurement use) changes
-/// only the basis layout and the step kernel; `stats` (may be nullptr) receives the kernel counts
-/// (all zero when the call is solved by the exact single-vector cycle, see BlockDimensions).
-/// The optional driver-only residual_test additionally permits its original-problem criterion
-/// to accept the wanted set; it is not used by the public eigensolver entry point.
+/// only the basis layout, the step kernel and the probed boundaries; `stats` (may be nullptr)
+/// receives the kernel counts (all zero when the call is solved by the exact single-vector cycle,
+/// see BlockDimensions). The optional driver-only residual_test additionally permits its
+/// original-problem criterion to accept the wanted set; it is not used by the public eigensolver
+/// entry point.
 template <class T>
 HermitianEigResult<T> block_lanczos_krylov_schur_timed(LinearOperator<T>& op,
                                                        LinearOperator<T>* b_inner, Which which,

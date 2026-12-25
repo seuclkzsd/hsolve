@@ -379,6 +379,100 @@ TEST(SeparableBloch, OriginalCertificateAndRerunRemainRequired) {
   EXPECT_EQ(solution.report.candidate_source, "iterative");
 }
 
+// The shift on a double eigenvalue and one found pair removed: the deflated rerun works with nearly
+// singular factors and may return pairs it already has. The count shows it, and the rerun is
+// repeated off the eigenvalue. The repetition is made once and may fail as well, so a solve may
+// still end without success, but rarely (with random pencils of this kind and one pair removed:
+// 2 of 100, in 1.1.0 29 of 100); one that reports success must be right.
+TEST(SeparableCurl, RerunAtADoubleEigenvalueIsRepeatedWhenItReturnsCopies) {
+  std::mt19937_64 random(20);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  int repeated = 0, refused = 0;
+  for (int trial = 0; trial < 20; ++trial) {
+    // x and y alike: the modes that exchange them are double.
+    const double alpha = 11.2 + u(random), mass = .3 + .1 * u(random);
+    const auto p =
+        assemble({5, 5, 6}, {alpha, alpha, 20.3 + u(random)}, {mass, mass, .7 + .1 * u(random)});
+    auto w = hs::test::dense_eigenvalues(p.a, &p.b);
+    std::sort(w.begin(), w.end());
+    std::size_t i = w.size() / 8;
+    while (i + 2 < w.size() && (w[i] < 1e-6 * w.back() || w[i + 1] - w[i] > 1e-9 * w.back())) ++i;
+    auto cfg = target(p, 4);
+    cfg.target.sigma = 0.5 * (w[i] + w[i + 1]);
+    std::vector<double> distance;
+    for (double x : w) distance.push_back(std::abs(x - cfg.target.sigma));
+    std::sort(distance.begin(), distance.end());
+    cfg.target.k = 4;
+    while (distance[cfg.target.k] - distance[cfg.target.k - 1] < 1e-8) ++cfg.target.k;
+    cfg.structure_candidates = hs::Toggle::Off;
+    cfg.certificate_fault_drop = 1;
+    const auto solution = hs::solve(p.a, &p.b, cfg);
+    SCOPED_TRACE(trial);
+    for (const auto& text : solution.report.warnings)
+      repeated += text.find("the deflated rerun returned pairs already found") != std::string::npos;
+    if (solution.report.success)
+      expect_reference(p, cfg, solution);
+    else
+      ++refused;
+  }
+  EXPECT_LE(refused, 2);
+  RecordProperty("repeated_reruns", repeated);
+  RecordProperty("refused", refused);
+}
+
+// The same beside a zero band: 1e-9 of the scale, and so wide that the shift is within 50
+// half-widths of it, where a rough probe for the null space comes before the run. Neither may
+// change what a rerun finds. Refusals as above.
+TEST(SeparableCurl, RerunAtADoubleEigenvalueBesideAZeroBand) {
+  std::mt19937_64 random(21);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  int repeated[2] = {0, 0}, refused = 0;
+  for (int trial = 0; trial < 20; ++trial) {
+    const double alpha = 11.2 + u(random), mass = .3 + .1 * u(random);
+    const auto p =
+        assemble({5, 5, 6}, {alpha, alpha, 20.3 + u(random)}, {mass, mass, .7 + .1 * u(random)});
+    auto w = hs::test::dense_eigenvalues(p.a, &p.b);
+    std::sort(w.begin(), w.end());
+    const double top = w.back();
+    w.erase(std::remove_if(w.begin(), w.end(), [&](double x) { return std::abs(x) < 1e-6 * top; }),
+            w.end());
+    std::size_t i = 0;
+    while (i + 2 < w.size() && w[i + 1] - w[i] > 1e-9 * top) ++i;
+    auto cfg = target(p, 4);
+    cfg.structure_candidates = hs::Toggle::Off;
+    cfg.certificate_fault_drop = 1;
+    cfg.target.sigma = 0.5 * (w[i] + w[i + 1]);
+    const auto distance = [&](double x) { return std::abs(x - cfg.target.sigma); };
+    std::sort(w.begin(), w.end(), [&](double x, double y) { return distance(x) < distance(y); });
+    cfg.target.k = 4;
+    while (distance(w[cfg.target.k]) - distance(w[cfg.target.k - 1]) < 1e-8) ++cfg.target.k;
+    std::vector<double> reference(w.begin(), w.begin() + cfg.target.k);
+    std::sort(reference.begin(), reference.end());
+    for (const bool wide : {false, true}) {
+      SCOPED_TRACE("trial " + std::to_string(trial) + (wide ? ", wide band" : ", narrow band"));
+      cfg.zero_filter_tol = wide ? cfg.target.sigma / 50.0 / top : 1e-9;
+      const auto solution = hs::solve(p.a, &p.b, cfg);
+      const auto& r = solution.report;
+      for (const auto& text : r.warnings)
+        repeated[wide] +=
+            text.find("the deflated rerun returned pairs already found") != std::string::npos;
+      if (!r.success) {
+        ++refused;
+        continue;
+      }
+      EXPECT_TRUE(r.certificate.passed && r.certificate.rigorous);
+      auto got = solution.eigenvalues;
+      std::sort(got.begin(), got.end());
+      ASSERT_EQ(got.size(), reference.size());
+      for (std::size_t j = 0; j < got.size(); ++j) EXPECT_NEAR(got[j], reference[j], 1e-9);
+    }
+  }
+  EXPECT_LE(refused, 2);
+  RecordProperty("repeated_reruns_narrow", repeated[0]);
+  RecordProperty("repeated_reruns_wide", repeated[1]);
+  RecordProperty("refused", refused);
+}
+
 // The structure-recognition path is off by default: a matrix it would accept takes exactly the
 // general path, as with the key off or an explicit method.
 TEST(SeparableCurl, OffByDefaultTakesTheGeneralPath) {

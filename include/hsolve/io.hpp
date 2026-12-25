@@ -76,6 +76,10 @@ void write_npy_vector(const std::filesystem::path& path, const std::vector<T>& v
 /// writer) records fortran_order False. T in {double, cplx}.
 template <class T>
 void write_npy_matrix(const std::filesystem::path& path, const DenseMatrix<T>& m);
+/// The same for the rows x (m.cols() + more.cols()) matrix [m more]; more may have no columns.
+template <class T>
+void write_npy_matrix(const std::filesystem::path& path, const DenseMatrix<T>& m,
+                      const DenseMatrix<T>& more);
 
 /// Convert a numeric NpyArray to a typed vector in payload order (Fortran order when
 /// fortran_order), T in {double, cplx, float, int32_t, int64_t}. Byte order ('<', '>', '|', '=')

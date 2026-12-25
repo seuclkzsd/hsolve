@@ -105,7 +105,7 @@ int run(const Args& args, const hs::SolverConfig& cfg_in, const hs::CsrMatrix<T>
   omp_set_num_threads(args.threads);
   const double sigma = cfg.target.sigma;
   const hs::FactorOptions fo = hs::driver::factor_options_from(cfg, 0.0);
-  const auto in = hs::driver::mumps_input_size(pencil);
+  const auto in = hs::driver::mumps_input_size(pencil, hs::resolved_complex_form<T>(fo));
   json out = {{"case", args.case_dir.filename().string()},
               {"n", pencil.order()},
               {"order", in.order},

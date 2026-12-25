@@ -1,0 +1,315 @@
+MUMPS 5.8.2: tell where the factors are (hsolve --export-certificate).
+
+The C interface keeps the Fortran structure of each instance in a SAVE array
+inside [dz]mumps_f77.F and offers no way to read the factors. This patch moves
+that array into a module of the same file and adds one function per double
+arithmetic, hsolve_[dz]mumps_factors, compiled against the same structure: it
+returns the addresses and lengths of the arrays that hold the factors after
+JOB=2 (IS, S, the arrays of the L0-OpenMP threads, the tree and the scaling).
+It copies and changes nothing, and nothing in MUMPS calls it: without the
+option the library behaves as before. hsolve reads the layout and checks it in
+src/factor/factor_view.cpp.
+
+Independent of the other patches. Tests: tests/cpp/test_factor_export.cpp.
+This is an hsolve modification of MUMPS, distributed under CeCILL-C.
+
+--- a/src/dmumps_f77.F
++++ b/src/dmumps_f77.F
+@@ -11,6 +11,28 @@
+ C  (see doc/CeCILL-C_V1-en.txt, doc/CeCILL-C_V1-fr.txt, and
+ C  https://cecill.info/licences/Licence_CeCILL-C_V1-en.html)
+ C
++C     hsolve: the instances, moved out of DMUMPS_F77 so that
++C     HSOLVE_DMUMPS_FACTORS below can find them.
++      MODULE DMUMPS_F77_INSTANCES
++      USE DMUMPS_STRUC_DEF
++      USE ISO_C_BINDING
++      IMPLICIT NONE
++      TYPE DMUMPS_STRUC_PTR
++          TYPE (DMUMPS_STRUC), POINTER :: PTR
++      END TYPE DMUMPS_STRUC_PTR
++      TYPE (DMUMPS_STRUC_PTR), DIMENSION (:), POINTER, SAVE ::
++     &  mumps_par_array
++      INTEGER, SAVE :: DMUMPS_STRUC_ARRAY_SIZE = 0
++C     Addresses and lengths of what an instance holds after JOB=2. Its
++C     C++ declaration is in hsolve's src/factor/factor_view.cpp.
++      TYPE, BIND(C) :: HSOLVE_FACTORS
++          INTEGER(C_INT) :: N, NSTEPS, L0_THREADS, PAD
++          INTEGER(C_INT64_T) :: LIS, LS
++          TYPE(C_PTR) :: KEEP, INFOG, IS, S, PTLUST_S, PTRFAC
++          TYPE(C_PTR) :: STEP, DAD_STEPS, L0_OMP_MAPPING
++          TYPE(C_PTR) :: ROWSCA, COLSCA
++      END TYPE HSOLVE_FACTORS
++      END MODULE DMUMPS_F77_INSTANCES
+       SUBROUTINE DMUMPS_F77( JOB, SYM, PAR, COMM_F77, N, NBLK, ICNTL,
+      &     CNTL, KEEP, DKEEP, KEEP8, NZ, NNZ, IRN, IRNhere, JCN,
+      &     JCNhere, A, Ahere, NZ_loc, NNZ_loc, IRN_loc, IRN_lochere,
+@@ -40,7 +62,9 @@
+ #endif
+      &     METIS_OPTIONS
+      &     )
+-      USE DMUMPS_STRUC_DEF
++      USE DMUMPS_F77_INSTANCES, ONLY: DMUMPS_STRUC,
++     &    DMUMPS_STRUC_PTR, mumps_par_array,
++     &    DMUMPS_STRUC_ARRAY_SIZE
+       IMPLICIT NONE
+       INTEGER OOC_PREFIX_MAX_LENGTH, OOC_TMPDIR_MAX_LENGTH
+       INTEGER PB_MAX_LENGTH
+@@ -94,15 +118,9 @@
+      &        SOL_lochere, RHS_lochere, IRHS_PTRhere, IRHS_SPARSEhere,
+      &        ISOL_lochere, IRHS_lochere
+       INCLUDE 'mpif.h'
+-      TYPE DMUMPS_STRUC_PTR
+-          TYPE (DMUMPS_STRUC), POINTER :: PTR
+-      END TYPE DMUMPS_STRUC_PTR
+       TYPE (DMUMPS_STRUC), POINTER :: mumps_par
+-      TYPE (DMUMPS_STRUC_PTR), DIMENSION (:), POINTER, SAVE ::
+-     &  mumps_par_array
+       TYPE (DMUMPS_STRUC_PTR), DIMENSION (:), POINTER ::
+      &  mumps_par_array_bis
+-      INTEGER, SAVE :: DMUMPS_STRUC_ARRAY_SIZE = 0
+       INTEGER, SAVE :: N_INSTANCES = 0
+       INTEGER I, Np, IERR
+       INTEGER(8) :: A_ELT_SIZE, NNZ_i
+@@ -461,3 +479,91 @@
+       END IF
+       RETURN
+       END SUBROUTINE DMUMPS_F77
++C
++C     hsolve: where instance INSTANCE holds the factors of its last
++C     JOB=2. Nothing is copied or changed; the addresses are valid until
++C     the instance's next job. L0_A(1:L0_CAPACITY) receives the arrays
++C     of the L0-OpenMP threads (L0_THREADS of them) and L0_LA their
++C     lengths. Returns 0; 1 no such instance; 2 no factors in memory;
++C     3 the structures do not have the expected sizes.
++      INTEGER(C_INT) FUNCTION HSOLVE_DMUMPS_FACTORS( INSTANCE, F,
++     &     L0_CAPACITY, L0_A, L0_LA )
++     &     BIND(C, NAME='hsolve_dmumps_factors') RESULT(IERR)
++      USE DMUMPS_F77_INSTANCES
++      USE DMUMPS_INTR_TYPES, ONLY: DMUMPS_INTR_STRUC
++      IMPLICIT NONE
++      INTEGER(C_INT), VALUE :: INSTANCE, L0_CAPACITY
++      TYPE (HSOLVE_FACTORS), INTENT(OUT) :: F
++      TYPE (C_PTR), INTENT(OUT) :: L0_A(L0_CAPACITY)
++      INTEGER(C_INT64_T), INTENT(OUT) :: L0_LA(L0_CAPACITY)
++      TYPE (DMUMPS_STRUC), POINTER :: id
++      TYPE (DMUMPS_INTR_STRUC) :: idintr
++      INTEGER :: I
++      DOUBLE PRECISION, DIMENSION(:), POINTER :: A
++      IERR = 1
++      IF ( INSTANCE .LE. 0 .OR. INSTANCE .GT.
++     &     DMUMPS_STRUC_ARRAY_SIZE ) RETURN
++      IF ( .NOT. associated(mumps_par_array(INSTANCE)%PTR) ) RETURN
++      id => mumps_par_array(INSTANCE)%PTR
++      IERR = 2
++      IF ( .NOT. ( associated(id%IS) .AND. associated(id%S)
++     &     .AND. associated(id%PTLUST_S) .AND. associated(id%PTRFAC)
++     &     .AND. associated(id%STEP) .AND. associated(id%DAD_STEPS)
++     &     .AND. associated(id%INTR_ENCODING) ) ) RETURN
++      IERR = 3
++      F%N          = id%N
++      F%NSTEPS     = id%KEEP(28)
++      F%L0_THREADS = 0
++      F%PAD        = 0
++      IF ( F%N .LE. 0 .OR. F%NSTEPS .LE. 0 ) RETURN
++      IF ( size(id%PTLUST_S) .LT. F%NSTEPS .OR.
++     &     size(id%PTRFAC) .LT. F%NSTEPS .OR.
++     &     size(id%DAD_STEPS) .LT. F%NSTEPS .OR.
++     &     size(id%STEP) .LT. F%N ) RETURN
++      F%LIS       = size(id%IS, kind=8)
++      F%LS        = size(id%S, kind=8)
++      IF ( F%LIS .LE. 0_8 .OR. F%LS .LE. 0_8 ) RETURN
++      F%KEEP      = c_loc(id%KEEP(1))
++      F%INFOG     = c_loc(id%INFOG(1))
++      F%IS        = c_loc(id%IS(1))
++      F%S         = c_loc(id%S(1))
++      F%PTLUST_S  = c_loc(id%PTLUST_S(1))
++      F%PTRFAC    = c_loc(id%PTRFAC(1))
++      F%STEP      = c_loc(id%STEP(1))
++      F%DAD_STEPS = c_loc(id%DAD_STEPS(1))
++      F%L0_OMP_MAPPING = C_NULL_PTR
++      F%ROWSCA    = C_NULL_PTR
++      F%COLSCA    = C_NULL_PTR
++C     KEEP(52)=0: no scaling was applied.
++      IF ( id%KEEP(52) .NE. 0 ) THEN
++        IF ( .NOT. associated(id%ROWSCA) .OR.
++     &       .NOT. associated(id%COLSCA) ) RETURN
++        IF ( size(id%ROWSCA) .LT. F%N .OR.
++     &       size(id%COLSCA) .LT. F%N ) RETURN
++        F%ROWSCA = c_loc(id%ROWSCA(1))
++        F%COLSCA = c_loc(id%COLSCA(1))
++      END IF
++C     KEEP(400)>0: the factors below the L0 layer are in the arrays of
++C     its threads.
++      IF ( id%KEEP(400) .GT. 0 ) THEN
++        IF ( .NOT. associated(id%L0_OMP_MAPPING) ) RETURN
++        IF ( size(id%L0_OMP_MAPPING) .LT. F%NSTEPS ) RETURN
++        IF ( size(id%INTR_ENCODING) .NE.
++     &       size(transfer(idintr, id%INTR_ENCODING)) ) RETURN
++C       This copies the array descriptors, not the arrays.
++        idintr = transfer(id%INTR_ENCODING, idintr)
++        IF ( .NOT. associated(idintr%L0_OMP_FACTORS) ) RETURN
++        F%L0_OMP_MAPPING = c_loc(id%L0_OMP_MAPPING(1))
++        F%L0_THREADS = size(idintr%L0_OMP_FACTORS)
++        DO I = 1, min(L0_CAPACITY, F%L0_THREADS)
++          L0_A(I)  = C_NULL_PTR
++          L0_LA(I) = 0_8
++          A => idintr%L0_OMP_FACTORS(I)%A
++          IF ( .NOT. associated(A) ) CYCLE
++          L0_LA(I) = size(A, kind=8)
++          IF ( L0_LA(I) .GT. 0_8 ) L0_A(I) = c_loc(A(1))
++        END DO
++      END IF
++      IERR = 0
++      RETURN
++      END FUNCTION HSOLVE_DMUMPS_FACTORS
+--- a/src/zmumps_f77.F
++++ b/src/zmumps_f77.F
+@@ -11,6 +11,28 @@
+ C  (see doc/CeCILL-C_V1-en.txt, doc/CeCILL-C_V1-fr.txt, and
+ C  https://cecill.info/licences/Licence_CeCILL-C_V1-en.html)
+ C
++C     hsolve: the instances, moved out of ZMUMPS_F77 so that
++C     HSOLVE_ZMUMPS_FACTORS below can find them.
++      MODULE ZMUMPS_F77_INSTANCES
++      USE ZMUMPS_STRUC_DEF
++      USE ISO_C_BINDING
++      IMPLICIT NONE
++      TYPE ZMUMPS_STRUC_PTR
++          TYPE (ZMUMPS_STRUC), POINTER :: PTR
++      END TYPE ZMUMPS_STRUC_PTR
++      TYPE (ZMUMPS_STRUC_PTR), DIMENSION (:), POINTER, SAVE ::
++     &  mumps_par_array
++      INTEGER, SAVE :: ZMUMPS_STRUC_ARRAY_SIZE = 0
++C     Addresses and lengths of what an instance holds after JOB=2. Its
++C     C++ declaration is in hsolve's src/factor/factor_view.cpp.
++      TYPE, BIND(C) :: HSOLVE_FACTORS
++          INTEGER(C_INT) :: N, NSTEPS, L0_THREADS, PAD
++          INTEGER(C_INT64_T) :: LIS, LS
++          TYPE(C_PTR) :: KEEP, INFOG, IS, S, PTLUST_S, PTRFAC
++          TYPE(C_PTR) :: STEP, DAD_STEPS, L0_OMP_MAPPING
++          TYPE(C_PTR) :: ROWSCA, COLSCA
++      END TYPE HSOLVE_FACTORS
++      END MODULE ZMUMPS_F77_INSTANCES
+       SUBROUTINE ZMUMPS_F77( JOB, SYM, PAR, COMM_F77, N, NBLK, ICNTL,
+      &     CNTL, KEEP, DKEEP, KEEP8, NZ, NNZ, IRN, IRNhere, JCN,
+      &     JCNhere, A, Ahere, NZ_loc, NNZ_loc, IRN_loc, IRN_lochere,
+@@ -40,7 +62,9 @@
+ #endif
+      &     METIS_OPTIONS
+      &     )
+-      USE ZMUMPS_STRUC_DEF
++      USE ZMUMPS_F77_INSTANCES, ONLY: ZMUMPS_STRUC,
++     &    ZMUMPS_STRUC_PTR, mumps_par_array,
++     &    ZMUMPS_STRUC_ARRAY_SIZE
+       IMPLICIT NONE
+       INTEGER OOC_PREFIX_MAX_LENGTH, OOC_TMPDIR_MAX_LENGTH
+       INTEGER PB_MAX_LENGTH
+@@ -94,15 +118,9 @@
+      &        SOL_lochere, RHS_lochere, IRHS_PTRhere, IRHS_SPARSEhere,
+      &        ISOL_lochere, IRHS_lochere
+       INCLUDE 'mpif.h'
+-      TYPE ZMUMPS_STRUC_PTR
+-          TYPE (ZMUMPS_STRUC), POINTER :: PTR
+-      END TYPE ZMUMPS_STRUC_PTR
+       TYPE (ZMUMPS_STRUC), POINTER :: mumps_par
+-      TYPE (ZMUMPS_STRUC_PTR), DIMENSION (:), POINTER, SAVE ::
+-     &  mumps_par_array
+       TYPE (ZMUMPS_STRUC_PTR), DIMENSION (:), POINTER ::
+      &  mumps_par_array_bis
+-      INTEGER, SAVE :: ZMUMPS_STRUC_ARRAY_SIZE = 0
+       INTEGER, SAVE :: N_INSTANCES = 0
+       INTEGER I, Np, IERR
+       INTEGER(8) :: A_ELT_SIZE, NNZ_i
+@@ -461,3 +479,91 @@
+       END IF
+       RETURN
+       END SUBROUTINE ZMUMPS_F77
++C
++C     hsolve: where instance INSTANCE holds the factors of its last
++C     JOB=2. Nothing is copied or changed; the addresses are valid until
++C     the instance's next job. L0_A(1:L0_CAPACITY) receives the arrays
++C     of the L0-OpenMP threads (L0_THREADS of them) and L0_LA their
++C     lengths. Returns 0; 1 no such instance; 2 no factors in memory;
++C     3 the structures do not have the expected sizes.
++      INTEGER(C_INT) FUNCTION HSOLVE_ZMUMPS_FACTORS( INSTANCE, F,
++     &     L0_CAPACITY, L0_A, L0_LA )
++     &     BIND(C, NAME='hsolve_zmumps_factors') RESULT(IERR)
++      USE ZMUMPS_F77_INSTANCES
++      USE ZMUMPS_INTR_TYPES, ONLY: ZMUMPS_INTR_STRUC
++      IMPLICIT NONE
++      INTEGER(C_INT), VALUE :: INSTANCE, L0_CAPACITY
++      TYPE (HSOLVE_FACTORS), INTENT(OUT) :: F
++      TYPE (C_PTR), INTENT(OUT) :: L0_A(L0_CAPACITY)
++      INTEGER(C_INT64_T), INTENT(OUT) :: L0_LA(L0_CAPACITY)
++      TYPE (ZMUMPS_STRUC), POINTER :: id
++      TYPE (ZMUMPS_INTR_STRUC) :: idintr
++      INTEGER :: I
++      COMPLEX(kind=8), DIMENSION(:), POINTER :: A
++      IERR = 1
++      IF ( INSTANCE .LE. 0 .OR. INSTANCE .GT.
++     &     ZMUMPS_STRUC_ARRAY_SIZE ) RETURN
++      IF ( .NOT. associated(mumps_par_array(INSTANCE)%PTR) ) RETURN
++      id => mumps_par_array(INSTANCE)%PTR
++      IERR = 2
++      IF ( .NOT. ( associated(id%IS) .AND. associated(id%S)
++     &     .AND. associated(id%PTLUST_S) .AND. associated(id%PTRFAC)
++     &     .AND. associated(id%STEP) .AND. associated(id%DAD_STEPS)
++     &     .AND. associated(id%INTR_ENCODING) ) ) RETURN
++      IERR = 3
++      F%N          = id%N
++      F%NSTEPS     = id%KEEP(28)
++      F%L0_THREADS = 0
++      F%PAD        = 0
++      IF ( F%N .LE. 0 .OR. F%NSTEPS .LE. 0 ) RETURN
++      IF ( size(id%PTLUST_S) .LT. F%NSTEPS .OR.
++     &     size(id%PTRFAC) .LT. F%NSTEPS .OR.
++     &     size(id%DAD_STEPS) .LT. F%NSTEPS .OR.
++     &     size(id%STEP) .LT. F%N ) RETURN
++      F%LIS       = size(id%IS, kind=8)
++      F%LS        = size(id%S, kind=8)
++      IF ( F%LIS .LE. 0_8 .OR. F%LS .LE. 0_8 ) RETURN
++      F%KEEP      = c_loc(id%KEEP(1))
++      F%INFOG     = c_loc(id%INFOG(1))
++      F%IS        = c_loc(id%IS(1))
++      F%S         = c_loc(id%S(1))
++      F%PTLUST_S  = c_loc(id%PTLUST_S(1))
++      F%PTRFAC    = c_loc(id%PTRFAC(1))
++      F%STEP      = c_loc(id%STEP(1))
++      F%DAD_STEPS = c_loc(id%DAD_STEPS(1))
++      F%L0_OMP_MAPPING = C_NULL_PTR
++      F%ROWSCA    = C_NULL_PTR
++      F%COLSCA    = C_NULL_PTR
++C     KEEP(52)=0: no scaling was applied.
++      IF ( id%KEEP(52) .NE. 0 ) THEN
++        IF ( .NOT. associated(id%ROWSCA) .OR.
++     &       .NOT. associated(id%COLSCA) ) RETURN
++        IF ( size(id%ROWSCA) .LT. F%N .OR.
++     &       size(id%COLSCA) .LT. F%N ) RETURN
++        F%ROWSCA = c_loc(id%ROWSCA(1))
++        F%COLSCA = c_loc(id%COLSCA(1))
++      END IF
++C     KEEP(400)>0: the factors below the L0 layer are in the arrays of
++C     its threads.
++      IF ( id%KEEP(400) .GT. 0 ) THEN
++        IF ( .NOT. associated(id%L0_OMP_MAPPING) ) RETURN
++        IF ( size(id%L0_OMP_MAPPING) .LT. F%NSTEPS ) RETURN
++        IF ( size(id%INTR_ENCODING) .NE.
++     &       size(transfer(idintr, id%INTR_ENCODING)) ) RETURN
++C       This copies the array descriptors, not the arrays.
++        idintr = transfer(id%INTR_ENCODING, idintr)
++        IF ( .NOT. associated(idintr%L0_OMP_FACTORS) ) RETURN
++        F%L0_OMP_MAPPING = c_loc(id%L0_OMP_MAPPING(1))
++        F%L0_THREADS = size(idintr%L0_OMP_FACTORS)
++        DO I = 1, min(L0_CAPACITY, F%L0_THREADS)
++          L0_A(I)  = C_NULL_PTR
++          L0_LA(I) = 0_8
++          A => idintr%L0_OMP_FACTORS(I)%A
++          IF ( .NOT. associated(A) ) CYCLE
++          L0_LA(I) = size(A, kind=8)
++          IF ( L0_LA(I) .GT. 0_8 ) L0_A(I) = c_loc(A(1))
++        END DO
++      END IF
++      IERR = 0
++      RETURN
++      END FUNCTION HSOLVE_ZMUMPS_FACTORS

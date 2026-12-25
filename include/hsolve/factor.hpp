@@ -5,16 +5,22 @@
 //
 // One factorization path, always with inertia:
 //   * real T    : MUMPS SYM=2 (LDL^T, 2x2 pivots) on the pencil's upper pattern.
-//   * complex T : MUMPS has no Hermitian LDL^H (complex SYM=2 means complex-SYMMETRIC), so K is
-//                 factorized through its real symmetric embedding E = [[Re K, -Im K],[Im K, Re K]]
-//                 (order 2n, SYM=2). Solves: E [Re x; Im x] = [Re b; Im b]. inertia(K) = inertia(E)/2.
-//                 Flops and memory match a complex LU of K; inertia comes for free. Real or
-//                 imaginary parts that are exactly zero in both A and B (hence for every real
-//                 alpha, beta) are left out of E's pattern. That pays off only when Im K
-//                 vanishes on whole regions of the graph: with Im K == 0 E decouples into two
-//                 copies of Re K (2-D grid, n = 1e5: 0.9 GFlop, 134 MB vs 3.5 GFlop, 209 MB
-//                 with every coupling complex), while phases on every tenth grid row already
-//                 cost as much as a fully complex K.
+//   * complex T : one of two forms (ComplexForm):
+//       Hermitian     - L D L^H of K itself (1x1 and 2x2 pivots, D real on its diagonal). MUMPS has
+//                       no such factorization (its complex SYM=2 means complex-SYMMETRIC); hsolve's
+//                       default build adds it to zmumps with patches/mumps-5.8.2-hermitian.patch.
+//       RealEmbedding - the real symmetric embedding E = [[Re K, -Im K],[Im K, Re K]] of order 2n
+//                       with SYM=2. Solves: E [Re x; Im x] = [Re b; Im b]. inertia(K) =
+//                       inertia(E)/2. Twice the flops and the factor memory of the Hermitian form.
+//                       Real or imaginary parts that are exactly zero in both A and B (hence for
+//                       every real alpha, beta) are left out of E's pattern; with Im K == 0 E
+//                       decouples into two copies of Re K.
+//                 The Hermitian form is the default in double precision. It is used only after the
+//                 linked MUMPS has solved small Hermitian systems correctly in this process: an
+//                 unpatched library takes the same input as complex symmetric and returns a wrong
+//                 inertia without an error. The real embedding serves everything else: such a
+//                 library, single precision, BLR, and a process with GPU mode "on" (gpu.hpp).
+//                 FactorStats::complex_form tells which form an object uses.
 //
 // MUMPS facts this contract relies on (verified on 5.8.2 by the P0 design review):
 //   * Null-pivot detection needs ICNTL(24)=1 AND CNTL(3) > 0; with CNTL(3)=0 an exactly singular
@@ -170,13 +176,14 @@
 //     every run); ICNTL(12)/(13)/(14) do not touch the ordering. Scaling ICNTL(8) = 7 is computed
 //     at factorization, so it costs the analysis nothing.
 //   * Block analysis (block_analysis, ICNTL(15) = 1 with blocks {i, n+i} of the complex
-//     embedding): MUMPS then orders the n-vertex graph of K. syn-near-singular-complex-1e5 (every
-//     coupling complex): AMD analysis 0.37 -> 0.28 s, SCOTCH 3.0 -> 0.30 s at equal or lower
-//     flops (3.5e8 -> 3.3e8); factorization time within the noise for SCOTCH, +3..20% for AMD in
-//     two A/B series. On a Bloch-periodic Yee cell (n = 1e5, 3% of the couplings complex: the
-//     embedding nearly decouples) blocks cost flops with METIS (2.24e12 -> 2.69e12): hence the
-//     auto rule (on from 50% complex couplings, kCompressedFraction in src/factor). The same rule
-//     picks between the compressed and the full embedding graph in compute_ordering.
+//     embedding; RealEmbedding form only): MUMPS then orders the n-vertex graph of K.
+//     syn-near-singular-complex-1e5 (every coupling complex): AMD analysis 0.37 -> 0.28 s,
+//     SCOTCH 3.0 -> 0.30 s at equal or lower flops (3.5e8 -> 3.3e8); factorization time within the
+//     noise for SCOTCH, +3..20% for AMD in two A/B series. On a Bloch-periodic Yee cell (n = 1e5,
+//     3% of the couplings complex: the embedding nearly decouples) blocks cost flops with METIS
+//     (2.24e12 -> 2.69e12): hence the auto rule (on from 50% complex couplings, kCompressedFraction
+//     in src/factor). The same rule picks between the compressed and the full embedding graph in
+//     compute_ordering.
 #pragma once
 
 #include <cstdint>
@@ -193,6 +200,14 @@ namespace hs {
 /// Arithmetic of a factorization. Auto is a SolverConfig value only (the driver resolves it to
 /// Double or Single, docs/DESIGN.md §3.6-3); FactorOptions rejects it (InvalidInput).
 enum class FactorPrecision { Double, Single, Auto };
+
+/// The matrix MUMPS factorizes for a complex Hermitian K (header comment). Real matrices have only
+/// one form; the value is ignored there.
+enum class ComplexForm {
+  Auto,          ///< Hermitian where it is available, else RealEmbedding (options only)
+  Hermitian,     ///< L D L^H of K (patched zmumps). As an option: Unsupported where not available
+  RealEmbedding  ///< L D L^T of the real embedding of order 2n
+};
 
 /// Options of compute_ordering (nested dissection). The defaults follow METIS_NodeND.
 struct OrderingOptions {
@@ -230,7 +245,8 @@ struct OrderingOptions {
   /// geomean over 19 data cases (src/factor/ordering_separator.cpp, results/p9_ordering.md).
   int flow_depth = 2;
   std::uint64_t seed = 2026;    ///< seed of the (counter-based, thread-independent) random choices
-  /// Complex T only. Compressed: order the n-vertex graph of K, then eliminate the two embedding
+  /// Complex T only, for the real embedding (a Hermitian LDL^H always orders the n-vertex graph of
+  /// K). Compressed: order the n-vertex graph of K, then eliminate the two embedding
   /// variables of every vertex back to back (half the graph; right when most couplings are
   /// complex). Full: order the 2n-vertex graph of the embedding itself, which can exploit
   /// couplings without imaginary part (if Im K vanishes on most of them, the embedding nearly
@@ -253,7 +269,8 @@ struct FactorOptions {
                               ///< 0 = `threads` (the ordering itself does not depend on it)
   OrderingOptions nested_dissection;  ///< compute_ordering's options for kOrderingNestedDissection
                                       ///< (its `threads` is replaced by ordering_threads)
-  int block_analysis = 0;     ///< complex T with a MUMPS ordering: declare the embedding's pairs
+  ComplexForm complex_form = ComplexForm::Auto;  ///< complex T: see ComplexForm
+  int block_analysis = 0;     ///< real embedding with a MUMPS ordering: declare the pairs
                               ///< {i, n+i} as blocks (ICNTL(15) = 1), so that MUMPS orders the
                               ///< n-vertex graph of K. 1 on, 0 off, -1 auto (on when at least
                               ///< half of the off-diagonal couplings are complex). Measured: see
@@ -300,6 +317,9 @@ struct Inertia {
 };
 
 /// Predictions available right after analyze(). All INFOG values decoded (see header comment).
+/// Entries and flops count real numbers and real operations in every form, so that they compare: a
+/// complex entry of a Hermitian LDL^H counts as 2, its RINFOG(1) four times (a complex multiply-add
+/// is 8 real operations, not 2).
 struct FactorEstimate {
   std::int64_t factor_entries = 0;  ///< INFOG(20): estimated entries in the factors
   double incore_mb = 0.0;           ///< INFOG(16)/(17): in-core working memory
@@ -313,6 +333,9 @@ struct FactorStats {
   index_t analyses = 0;      ///< successful + failed analyze() calls
   double analyze_s = 0.0;    ///< accumulated over all analyze() calls
   double ordering_s = 0.0;   ///< part of analyze_s spent in compute_ordering (hsolve orderings)
+  ComplexForm complex_form = ComplexForm::Auto;  ///< the form of this object (Auto: real matrix)
+  std::string complex_form_reason;  ///< why the real embedding is used instead of the Hermitian
+                                    ///< LDL^H (empty with that form and for real matrices)
   bool block_analysis = false;  ///< the last analysis declared the embedding's 2x2 blocks
   double factorize_s = 0.0;  ///< accumulated over all factorize() calls
   double solve_s = 0.0;      ///< accumulated over all solve() calls
@@ -320,19 +343,29 @@ struct FactorStats {
   index_t solves = 0;            ///< solve() calls
   index_t rhs_solved = 0;        ///< total right-hand sides
   FactorEstimate estimate;
-  std::int64_t factor_entries = 0;  ///< INFOG(9) after the last factorization
+  std::int64_t factor_entries = 0;  ///< INFOG(9) after the last factorization (real numbers)
   double factor_mb_used = 0.0;      ///< INFOG(21): memory effectively used by the last factorization
   double factor_mb_allocated = 0.0; ///< INFOG(18): memory allocated for it
   double workspace_reserved_mb = 0.0;  ///< ICNTL(23) of the last factorization: the cap
                                        ///< max_memory_mb, or less when the estimate needs less
                                        ///< (header comment); 0: no cap
-  index_t null_pivots = 0;          ///< INFOG(28) after the last factorization (of E for complex T)
-  index_t delayed_pivots = 0;       ///< INFOG(13) after the last factorization (of E for complex T)
+  index_t null_pivots = 0;          ///< INFOG(28) after the last factorization (of E, i.e. two per
+                                    ///< eigenvalue at the shift, with the real embedding)
+  index_t delayed_pivots = 0;       ///< INFOG(13) after the last factorization (idem)
   index_t workspace_retries = 0;    ///< automatic ICNTL(14) increases (all calls)
   index_t ooc_switches = 0;         ///< in-core factorizations retried out of core after a memory
                                     ///< error (FactorOptions::ooc_on_memory_error)
   int last_info1 = 0;               ///< INFOG(1) of the last MUMPS call
   int last_info2 = 0;               ///< INFOG(2)
+};
+
+/// A factorization written to a file (SparseFactorization::write_factors).
+struct FactorFile {
+  double shift = 0.0;           ///< s: the file factorizes A - s B
+  index_t negative_pivots = 0;  ///< INFOG(12), the negative eigenvalues of D: of the matrix MUMPS
+                                ///< factorizes, so twice the count of a complex K in the real
+                                ///< embedding
+  std::int64_t bytes = 0;
 };
 
 /// One object = one sparsity pattern (a ShiftedPencil): analyze() once, then factorize() any
@@ -356,7 +389,7 @@ class SparseFactorization {
   /// Numeric factorization of K = alpha*A + beta*B (real alpha, beta). Requires analyze()
   /// (Internal otherwise).
   /// Returns false when K is (numerically) singular: INFO(1) == -10 or INFOG(28) > 0 null
-  /// pivots, or (complex T) an odd INFOG(12): the two copies in E of an eigenvalue at the
+  /// pivots, or (real embedding) an odd INFOG(12): the two copies in E of an eigenvalue at the
   /// shift got opposite signs, i.e. K is singular to working precision although no pivot fell
   /// below CNTL(3). Then stats().null_pivots is set, inertia().valid is false, solve() throws,
   /// and the object stays analysed so the caller can refactorize at a perturbed shift.
@@ -391,11 +424,11 @@ class SparseFactorization {
   virtual void solve(T* b, index_t nrhs, index_t ldb) = 0;
 
   /// Inertia of the last factorized K: neg = INFOG(12), zero = null pivots (both halved, zero
-  /// rounded up, for complex T), pos = n - neg - zero, valid = (last factorize() succeeded, i.e.
-  /// no null pivots, and its factors were not released since: valid <=> solve() works). With
-  /// Single or BLR it is the inertia of the rounded / compressed matrix, exact only when no
-  /// eigenvalue lies within that perturbation of the shift (compute_inertia always factorizes in
-  /// double precision without BLR).
+  /// rounded up, with the real embedding), pos = n - neg - zero, valid = (last factorize()
+  /// succeeded, i.e. no null pivots, and its factors were not released since: valid <=> solve()
+  /// works). With Single or BLR it is the inertia of the rounded / compressed matrix, exact only
+  /// when no eigenvalue lies within that perturbation of the shift (compute_inertia always
+  /// factorizes in double precision without BLR).
   virtual Inertia inertia() const = 0;
 
   /// Toggle out-of-core storage of the factors; takes effect at the next factorize().
@@ -425,16 +458,29 @@ class SparseFactorization {
   virtual void set_null_pivot_detection(bool on) = 0;
 
   /// Pivot order of the last successful analysis (MUMPS SYM_PERM of the matrix it factorizes:
-  /// 1-based pivot position of every variable, 2n of them for the embedding of a complex K);
+  /// 1-based pivot position of every variable: n, or 2n for the embedding of a complex K);
   /// empty before one (and for a backend that has none).
   virtual const std::vector<int>& pivot_order() const;
   /// Pivot order for the next analyze() in the convention of pivot_order() (MUMPS PERM_IN,
   /// ICNTL(7) = 1): it replaces options().ordering, so an object of another precision (or after
   /// a failed attempt) eliminates like an analysed one without a second fill-reducing ordering
-  /// (the given order costs a little more fill: header comment). Empty: options().ordering. Its
+  /// (the given order costs a little more fill: header comment). Empty: options().ordering.
+  /// Complex T: the order of either form will do, analyze() converts it. Its
   /// size is checked at analyze() (InvalidInput). A backend without pivot orders throws
   /// Unsupported.
   virtual void set_pivot_order(std::vector<int> order);
+
+  /// Why write_factors() is not possible with this object ("" = it is): the options (single
+  /// precision, BLR, out of core) or the MUMPS it is linked to (not 5.8.2, or built without
+  /// patches/mumps-5.8.2-factor-view.patch).
+  virtual std::string write_factors_obstacle() const { return "this backend cannot"; }
+  /// Writes the factors of the last factorize(1, -s), which must have returned true and not be
+  /// released, to the new file `path` in the .ldl format (docs/FORMATS.md section 6). The factors
+  /// stay usable. Beside them it needs about 8 bytes per row index below the pivot blocks and 41
+  /// per variable. Throws Unsupported (the obstacle, or a layout of the factors that hsolve does
+  /// not know), Io (the file exists, cannot be created or written; nothing is left behind) or
+  /// Internal.
+  virtual FactorFile write_factors(const std::string& path) const;
 
   virtual const FactorStats& stats() const = 0;
   virtual const FactorOptions& options() const = 0;
@@ -445,6 +491,11 @@ class SparseFactorization {
 /// MUMPS-backed factorization (the only backend).
 template <class T>
 std::unique_ptr<SparseFactorization<T>> make_mumps_factorization(const FactorOptions& options = {});
+
+/// The form make_mumps_factorization<T>(options) factorizes a complex matrix in (never Auto there;
+/// Auto for real T). The first call for complex T tests the linked MUMPS (4-6 ms, once a process).
+template <class T>
+ComplexForm resolved_complex_form(const FactorOptions& options = {});
 
 /// Inertia of alpha*A + beta*B in one call (own analysis + factorization). Always uses double
 /// precision without BLR whatever `options` says (inertia of a perturbed matrix is wrong near
@@ -526,7 +577,8 @@ struct InertiaCounterStats {
 /// driver recommendation in the certpar report), and to be confirmed in double otherwise.
 ///
 /// Not thread-safe (one caller at a time); MUMPS calls serialize with all other MUMPS objects.
-/// Scalar set: T in {double, cplx} (complex: counts of the real embedding, halved, as in
+/// Scalar set: T in {double, cplx} (complex: double counts with the Hermitian LDL^H where it is
+/// available, whatever the source's form; else counts of the real embedding, halved, as in
 /// SparseFactorization::inertia()).
 template <class T>
 class InertiaCounter {

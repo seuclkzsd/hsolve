@@ -1,8 +1,9 @@
 # Dense BLAS under MUMPS: profile, drop-in alternatives, BLAS hook (P5 "asmkern")
 
 MUMPS spends its numeric factorization in dense BLAS-3 on frontal matrices and its solves in
-narrow BLAS-2/3 calls (complex problems go through the real symmetric embedding, so all of it is
-real double precision). This page records where that time goes in hsolve, what existing
+narrow BLAS-2/3 calls, in real double precision, except for complex Hermitian problems: their LDL^H
+(`patches/mumps-5.8.2-hermitian.patch`) calls zgemm / ztrsm. (The measurements below are older than
+that patch: their complex cases are factorized through the real symmetric embedding.) This page records where that time goes in hsolve, what existing
 open-source kernels (OpenBLAS built from source, BLIS, LIBXSMM) change, and the BLAS hook
 (`src/blas`) that routes selected shape classes to other kernels. Every number has its command in
 section 8.
@@ -262,7 +263,7 @@ total-time speedup against base, and in parentheses MUMPS' solve time per right-
 
 ### 4.1 Routes
 
-The hook replaces dgemm_, dtrsm_, dgemv_ (and, for the profiler, the level-1 routines MUMPS calls)
+The hook replaces dgemm_, dtrsm_, dgemv_, zgemm_ (and, for the profiler, the level-1 routines MUMPS calls)
 and sends each call by shape to an existing kernel; everything else - and every call while the
 configuration is `off` - goes unchanged to the real BLAS, found after the hook in the lookup order.
 Configuration: `HS_BLAS_ROUTE` (comma-separated tokens, read once per process; unknown tokens abort
@@ -274,7 +275,7 @@ with a message), else the build's `HSOLVE_BLAS_ROUTE_DEFAULT` (empty = off).
 | `strsm=<m>` | dtrsm side L, M <= m (capped: 4096 AVX-512, 256 AVX2, 32 portable), 1 <= N <= maxn, alpha = 1 | the hook's small triangular solve (reference arithmetic order, up to 8 right-hand sides per pass on AVX-512, 4 on the other paths; factors are never packed) |
 | `trsv=<n>`, `trsv1` | dtrsm side L, N <= n, alpha = 1 | N calls of the real dtrsv |
 | `narrow` | dgemm NN / TN with 2 <= N <= maxn | the hook's narrow kernels (AVX-512F or AVX2+FMA, adapted from OpenBLAS' SkylakeX small-matrix / dgemv kernels: A streamed once, not packed); without `par`, calls outside parallel regions with >= 2 x minkb of A stay with the real routine |
-| `par` | outside OpenMP parallel regions, calls touching >= 2 x minkb of A | fixed blocks over `threads` threads: dgemv and narrow dgemm by rows of C (narrow kernels or the real routine per block), dgemm A^T B with M < 4 x threads and K >= 1024 x threads by K (partial products summed in block order) |
+| `par` | outside OpenMP parallel regions, calls touching >= 2 x minkb of A | fixed blocks over `threads` threads: dgemv and narrow dgemm by rows of C (narrow kernels or the real routine per block), dgemm A^T B with M < 4 x threads and K >= 1024 x threads by K (partial products summed in block order); zgemm with op(B) = B and N <= maxn likewise from 2 x minkb / 4 of A, always with the real routine per block, and on one thread when too small to split (`results/hermitian_ldlh.md`) |
 | `all` | | `gemv1,strsm=512,narrow,par` |
 | `maxn=<n>`, `rows=<r>`, `minkb=<kb>`, `threads=<t>` | | narrow width limit (16), NN split block (64 rows), work per thread (256 KiB), threads of the parallel route (0 = omp_get_max_threads()) |
 | `avx2`, `portable` | | cap the instruction set of the hook's kernels |
@@ -682,7 +683,9 @@ three factorizations gain 1.100x bound (1.072x unbound; 1.055x bound before the 
 results/p10_gpu.md §10).
 
 **Configuration.** `HS_GPU` = off (default: no CUDA library is loaded, the CPU path is unchanged) |
-auto (factorizations whose MUMPS estimate RINFOG(1) >= 3e12 flops) | on (every factorization); the
+auto (factorizations whose MUMPS estimate RINFOG(1) >= 3e12 flops) | on (every factorization). Only
+dgemm is offloaded: a complex Hermitian matrix stays on the CPU with auto (its LDL^H calls zgemm) and
+is factorized through its real embedding, with twice the flops, with on (DESIGN 3.4). The
 hsolve CLI sets the same with `--gpu` (include/hsolve/gpu.hpp: `hsolve_gpu_set_mode` found with
 dlsym) and adds a `gpu` object to report.json when the mode is not off. `HS_GPU_OPTS` tunes the
 engine and the model (`device`, `mem_mb`, `slot_mb`, `chunk_kb` (at most `slot_mb`), `nt`, `pack`,

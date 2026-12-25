@@ -8,7 +8,7 @@ hsolve 支持多线程、MPI 与 GPU 加速，并提供无 GPU 时可复现的�
 
 | 层 | 负责的计算 | 怎么并行 | 何时用 |
 |---|---|---|---|
-| 线程（OpenMP，进程内） | 一切数值计算：MUMPS 的分解与回代（L0 子树并行 + 多线程 BLAS，`docs/BLAS.md`）、稀疏核 SpMV / SpMM 与融合残差、正交化（固定分块的确定性归约）、自研并行嵌套剖分、BLAS hook 的并行切分 | 一个进程的全部核共享内存 | 总是（默认）：`hsolve --threads T`，0 = `OMP_NUM_THREADS` / 进程 cpuset 内的全部核 |
+| 线程（OpenMP，进程内） | 一切数值计算：MUMPS 的分解与回代（L0 子树并行 + 多线程 BLAS，`docs/BLAS.md`）、稀疏核 SpMV / SpMM 与融合残差、正交化（固定分块的确定性归约）、自研并行嵌套剖分、BLAS hook 的并行切分 | 一个进程的全部核共享内存 | 总是（默认）：`hsolve --threads T`，0 = `OMP_NUM_THREADS`，没有设置时进程 cpuset 内的全部核（小问题至多 8 个） |
 | 进程（MPI，P10） | 彼此独立的大块分解：nearest 证书的两次 Sylvester 计数（同时），窗口目标（区间 / 最小 / 最大 k 个）的谱切片（每片一次分解 + Krylov） | 每个 socket（NUMA 节点）一个 helper 进程，各用本 socket 的核与内存带宽；leader 跨全部核做顺序部分，二者从不同时计算 | 多 socket 机器上可选：`hsolve-mpirun`；单 socket 机器上不用（实测更慢） |
 
 **降级（机器只有 CPU、或没有 MPI）**：普通的单进程 `hsolve` 就是默认路径，不需要 MPI 也不需要 GPU；多进程模式的

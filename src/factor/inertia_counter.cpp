@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "factor/complex_form.hpp"
 #include "factor/mumps_factorization.hpp"
 #include "hsolve/error.hpp"
 #include "hsolve/factor.hpp"
@@ -22,8 +23,8 @@ struct InertiaCounter<T>::Impl {
   const ShiftedPencil<T>* pencil = nullptr;
   FactorOptions options;          ///< resolved: fixed thread count, in-core, no BLR
   std::vector<int> pivot_order;   ///< the source's SYM_PERM (empty: options.ordering)
-  std::unique_ptr<mumps::MumpsFactorization<T, double>> dbl;  ///< deferred: at its first use
-  std::unique_ptr<mumps::MumpsFactorization<T, float>> sgl;  ///< created at the first single count
+  std::unique_ptr<SparseFactorization<T>> dbl;  ///< deferred: at its first use
+  std::unique_ptr<SparseFactorization<T>> sgl;  ///< created at the first single count
   InertiaCounterStats stats;
 
   void initialize(const FactorOptions& opts, bool defer_double_analysis) {
@@ -40,7 +41,7 @@ struct InertiaCounter<T>::Impl {
 
   // An inertia-only instance analysed with the source's pivot order at (alpha, beta).
   template <class U>
-  std::unique_ptr<mumps::MumpsFactorization<T, U>> make_instance(double alpha, double beta) {
+  std::unique_ptr<SparseFactorization<T>> make_instance(double alpha, double beta) {
     auto f = std::make_unique<mumps::MumpsFactorization<T, U>>(options);
     f->set_discard_factors(true);
     f->set_pivot_order(pivot_order);
@@ -50,9 +51,7 @@ struct InertiaCounter<T>::Impl {
     return f;
   }
 
-  template <class U>
-  Inertia count_with(mumps::MumpsFactorization<T, U>& f, double alpha, double beta,
-                     bool detection) {
+  Inertia count_with(SparseFactorization<T>& f, double alpha, double beta, bool detection) {
     const double before = f.stats().factorize_s;
     f.set_null_pivot_detection(detection);
     // A singular K is reported through inertia().valid == false, never thrown.
@@ -68,9 +67,27 @@ struct InertiaCounter<T>::Impl {
   // The double-precision instance, analysed at the first call. Representative values: with a
   // given pivot order MUMPS needs them for nothing that changes the counts (no compressed 2x2
   // ordering; scaling ICNTL(8)=7 is recomputed per factorization).
-  mumps::MumpsFactorization<T, double>& double_instance() {
-    if (!dbl) dbl = make_instance<double>(1.0, 0.0);
+  // Complex T: the Hermitian LDL^H whenever it can count in this process, also for a source in the
+  // real embedding (BLR factors, for example): the pivot order serves both.
+  SparseFactorization<T>& double_instance() {
+    if (!dbl) {
+      if constexpr (is_complex_v<T>) {
+        if (mumps::resolve_complex_form(options).form == ComplexForm::Hermitian)
+          dbl = make_instance<cplx>(1.0, 0.0);
+      }
+      if (!dbl) dbl = make_instance<double>(1.0, 0.0);
+    }
     return *dbl;
+  }
+
+  // Takes the pencil and pivot order of a source that factorizes in the arithmetic U.
+  template <class U>
+  bool take_source(const SparseFactorization<T>& source) {
+    const auto* f = dynamic_cast<const mumps::MumpsFactorization<T, U>*>(&source);
+    if (f == nullptr) return false;
+    pencil = f->pencil();
+    pivot_order = f->pivot_order();
+    return true;
   }
 };
 
@@ -79,16 +96,11 @@ InertiaCounter<T>::InertiaCounter(const SparseFactorization<T>& analysed_source,
                                   const FactorOptions& options, bool defer_double_analysis)
     : impl_(std::make_unique<Impl>()) {
   Impl& m = *impl_;
-  if (const auto* d = dynamic_cast<const mumps::MumpsFactorization<T, double>*>(&analysed_source)) {
-    m.pencil = d->pencil();
-    m.pivot_order = d->pivot_order();
-  } else if (const auto* s =
-                 dynamic_cast<const mumps::MumpsFactorization<T, float>*>(&analysed_source)) {
-    m.pencil = s->pencil();
-    m.pivot_order = s->pivot_order();
-  } else {
+  bool found = m.template take_source<double>(analysed_source) ||
+               m.template take_source<float>(analysed_source);
+  if constexpr (is_complex_v<T>) found = found || m.template take_source<cplx>(analysed_source);
+  if (!found)
     HS_THROW(InvalidInput, "InertiaCounter: the source must come from make_mumps_factorization");
-  }
   if (m.pencil == nullptr)
     HS_THROW(InvalidInput, "InertiaCounter: the source factorization has not been analysed");
   m.initialize(options, defer_double_analysis);

@@ -273,7 +273,8 @@ Solution<T> solve_as(MatrixArg& a, MatrixArg* b, const SolverConfig& cfg, int ve
 SolveOutcome run_solve(MatrixArg& a, MatrixArg* b, const SolverConfig& cfg, int verbose, Storage storage) {
   LoadOptions lo;
   lo.storage = storage;
-  lo.hermitian_tol = cfg.hermitian_tol;
+  // As the command line: an exported certificate is about the matrices as given.
+  lo.hermitian_tol = cfg.export_certificate.empty() ? cfg.hermitian_tol : 0.0;
   if (!a.path.empty()) a.loaded = load_matrix(a.path, lo);
   if (b && !b->path.empty()) b->loaded = load_matrix(b->path, lo);
   SolveOutcome out;

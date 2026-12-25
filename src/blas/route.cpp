@@ -102,55 +102,60 @@ void parallel_gemv(int threads, bool trans, fint m, fint n, double alpha, const 
   }
 }
 
-// Gemm (op(B) = B or B^T) with the real routine on `threads` fixed row blocks of C.
-void parallel_gemm(int threads, bool ta, bool tb, fint m, fint n, fint k, double alpha,
-                   const double* a, fint lda, const double* b, fint ldb, double beta, double* c,
-                   fint ldc) {
-  const RealBlas& rb = real_blas();
-  const fint per = ((m + threads - 1) / threads + 7) / 8 * 8;
-  const char cta = ta ? 'T' : 'N';
-  const char ctb = tb ? 'T' : 'N';
+void real_gemm(char ta, char tb, fint m, fint n, fint k, double alpha, const double* a, fint lda,
+               const double* b, fint ldb, double beta, double* c, fint ldc) {
+  real_blas().dgemm(&ta, &tb, &m, &n, &k, &alpha, a, &lda, b, &ldb, &beta, c, &ldc, 1, 1);
+}
+void real_gemm(char ta, char tb, fint m, fint n, fint k, zcplx alpha, const zcplx* a, fint lda,
+               const zcplx* b, fint ldb, zcplx beta, zcplx* c, fint ldc) {
+  real_blas().zgemm(&ta, &tb, &m, &n, &k, &alpha, a, &lda, b, &ldb, &beta, c, &ldc, 1, 1);
+}
+
+// Gemm with the real routine on `threads` fixed row blocks of C; `ta`, `tb` are 'N', 'T' or 'C'.
+template <class T>
+void parallel_gemm(int threads, char ta, char tb, fint m, fint n, fint k, T alpha, const T* a,
+                   fint lda, const T* b, fint ldb, T beta, T* c, fint ldc) {
+  // Blocks of whole cache lines of C.
+  constexpr fint align = 64 / static_cast<fint>(sizeof(T));
+  const fint per = ((m + threads - 1) / threads + align - 1) / align * align;
 #pragma omp parallel num_threads(threads)
   for (int blk = omp_get_thread_num(); blk < threads; blk += omp_get_num_threads()) {
     const fint i0 = static_cast<fint>(blk) * per;
     const fint i1 = std::min<fint>(m, i0 + per);
     if (i0 < i1) {
-      const fint cnt = i1 - i0;
-      const double* ab = ta ? a + static_cast<std::ptrdiff_t>(i0) * lda : a + i0;
-      rb.dgemm(&cta, &ctb, &cnt, &n, &k, &alpha, ab, &lda, b, &ldb, &beta, c + i0, &ldc, 1, 1);
+      const T* ab = ta != 'N' ? a + static_cast<std::ptrdiff_t>(i0) * lda : a + i0;
+      real_gemm(ta, tb, i1 - i0, n, k, alpha, ab, lda, b, ldb, beta, c + i0, ldc);
     }
   }
 }
 
-// C = alpha * A^T * B + beta * C with A k x m, B k x n, split over K into `threads` fixed chunks:
-// the partial product of each chunk is formed with the real dgemm (beta = 0) into its own slot,
+// C = alpha * op(A) * B + beta * C with A k x m, B k x n, op `ta` = 'T' or 'C', split over K into
+// `threads` fixed chunks: the partial product of each chunk is formed with the real gemm (beta = 0)
+// into its own slot,
 // the partials are added in chunk order, so the result depends only on the shape and the thread
 // count.
-void splitk_gemm_tn(int threads, fint m, fint n, fint k, double alpha, const double* a, fint lda,
-                    const double* b, fint ldb, double beta, double* c, fint ldc) {
-  const RealBlas& rb = real_blas();
+template <class T>
+void splitk_gemm(int threads, char ta, fint m, fint n, fint k, T alpha, const T* a, fint lda,
+                 const T* b, fint ldb, T beta, T* c, fint ldc) {
   const fint per = ((k + threads - 1) / threads + 7) / 8 * 8;
   const std::size_t mn = static_cast<std::size_t>(m) * n;
-  std::vector<double> part(mn * threads, 0.0);
+  std::vector<T> part(mn * threads, T(0));
 #pragma omp parallel num_threads(threads)
   for (int blk = omp_get_thread_num(); blk < threads; blk += omp_get_num_threads()) {
     const fint k0 = static_cast<fint>(blk) * per;
     const fint k1 = std::min<fint>(k, k0 + per);
     if (k0 < k1) {
-      const fint kc = k1 - k0;
-      const double one = 1.0, zero = 0.0;
-      const char tr = 'T', nt = 'N';
-      rb.dgemm(&tr, &nt, &m, &n, &kc, &one, a + k0, &lda, b + k0, &ldb, &zero,
-               part.data() + mn * static_cast<std::size_t>(blk), &m, 1, 1);
+      real_gemm(ta, 'N', m, n, k1 - k0, T(1), a + k0, lda, b + k0, ldb, T(0),
+                part.data() + mn * static_cast<std::size_t>(blk), m);
     }
   }
   for (fint j = 0; j < n; ++j)
     for (fint i = 0; i < m; ++i) {
       const std::size_t q = i + static_cast<std::size_t>(j) * m;
-      double s = part[q];
+      T s = part[q];
       for (int t = 1; t < threads; ++t) s += part[q + mn * t];
-      double& cij = c[i + static_cast<std::size_t>(j) * ldc];
-      cij = beta == 0.0 ? alpha * s : alpha * s + beta * cij;
+      T& cij = c[i + static_cast<std::size_t>(j) * ldc];
+      cij = beta == T(0) ? alpha * s : alpha * s + beta * cij;
     }
 }
 
@@ -197,6 +202,7 @@ const RealBlas& real_blas() noexcept {
     r.dswap = reinterpret_cast<DswapFn>(resolve_next("dswap_"));
     r.dnrm2 = reinterpret_cast<Dnrm2Fn>(resolve_next("dnrm2_"));
     r.idamax = reinterpret_cast<IdamaxFn>(resolve_next("idamax_"));
+    r.zgemm = reinterpret_cast<ZgemmFn>(resolve_next("zgemm_"));
     Dl_info info{};
     if (dladdr(reinterpret_cast<void*>(r.dgemm), &info) != 0 && info.dli_fname != nullptr)
       r.library = info.dli_fname;
@@ -418,7 +424,7 @@ Route dgemm(const RouteConfig& cfg, char ta_c, char tb_c, fint m, fint n, fint k
   }
   if (ta && !tb && n <= cfg.narrow_max_n && threads > 1 && m < 4 * threads &&
       k >= 1024 * threads) {
-    splitk_gemm_tn(threads, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    splitk_gemm(threads, 'T', m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
     return Route::SplitK;
   }
   if (cfg.gemm_n1_gemv && n == 1) {
@@ -446,10 +452,41 @@ Route dgemm(const RouteConfig& cfg, char ta_c, char tb_c, fint m, fint n, fint k
     return Route::Gemv;
   }
   if (n >= 2 && n <= cfg.narrow_max_n && !tb && threads > 1 && m >= 16 * threads) {
-    parallel_gemm(threads, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    parallel_gemm(threads, ta ? 'T' : 'N', 'N', m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
     return Route::Parallel;
   }
   return forward();
+}
+
+Route zgemm(const RouteConfig& cfg, char ta_c, char tb_c, fint m, fint n, fint k, zcplx alpha,
+            const zcplx* a, fint lda, const zcplx* b, fint ldb, zcplx beta, zcplx* c, fint ldc) {
+  auto forward = [&] {
+    real_gemm(ta_c, tb_c, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    return Route::Real;
+  };
+  bool ok = true;
+  const bool ta = trans_flag(ta_c, &ok);
+  ok = ok && upper(tb_c) == 'N' && m > 0 && n > 0 && n <= cfg.narrow_max_n && k > 0 &&
+       alpha != zcplx(0.0) && lda >= (ta ? k : m) && ldb >= k && ldc >= m;
+  if (!ok || !cfg.parallel || omp_in_parallel()) return forward();
+  // A quarter of the real routines' work per thread (measured, results/hermitian_ldlh.md: 64 KiB).
+  const int threads =
+      parallel_threads(cfg, 4.0 * 16.0 * static_cast<double>(m) * static_cast<double>(k));
+  if (ta && threads > 1 && m < 4 * threads && k >= 1024 * threads) {
+    splitk_gemm(threads, upper(ta_c), m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    return Route::SplitK;
+  }
+  const int blocks = std::min<int>(threads, (m + 3) / 4);
+  if (blocks > 1) {
+    parallel_gemm(blocks, upper(ta_c), 'N', m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+    return Route::Parallel;
+  }
+  // One thread: OpenBLAS asks omp_get_max_threads() at every call.
+  const int saved = omp_get_max_threads();
+  omp_set_num_threads(1);
+  forward();
+  omp_set_num_threads(saved);
+  return Route::Real;
 }
 
 Route dtrsm(const RouteConfig& cfg, char side, char uplo, char ta, char diag, fint m, fint n,

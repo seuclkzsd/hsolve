@@ -25,6 +25,7 @@ using hs::eigen_detail::modelled_step_seconds;
 using hs::eigen_detail::recommended_block_size;
 using hs::eigen_detail::relative_block_steps;
 using hs::eigen_detail::ShiftInvertShape;
+using hs::eigen_detail::slice_block_size;
 using hs::eigen_detail::WidthTable;
 
 /// Runs f and expects hs::Error with code InvalidInput.
@@ -245,6 +246,79 @@ TEST(LanczosBlockRule, PicksOnTheCalibrationShapesArePinned) {
     s.complex_scalars = c.cx;
     EXPECT_EQ(recommended_block_size(s), c.p) << c.name;
   }
+}
+
+// ------------------------------------------------------------------------------------- slices
+
+ShiftInvertShape slice_shape(index_t n, index_t nev, double entries, double nnz_b, bool cx) {
+  ShiftInvertShape s;
+  s.n = n;
+  s.nev = nev;
+  s.factor_entries = entries;
+  s.nnz_b = nnz_b;
+  s.complex_scalars = cx;
+  return s;
+}
+
+TEST(LanczosSliceRule, StepRatioFallsWithTheSliceSize) {
+  using hs::eigen_detail::wide_slice_steps;
+  EXPECT_NEAR(wide_slice_steps(24), 0.73, 1e-12);
+  EXPECT_NEAR(wide_slice_steps(97), 0.665, 1e-12);
+  EXPECT_NEAR(wide_slice_steps(170), 0.60, 1e-12);
+  EXPECT_NEAR(wide_slice_steps(5000), 0.60, 1e-12);
+  for (index_t nev = 24; nev < 400; ++nev)
+    EXPECT_LE(wide_slice_steps(nev + 1), wide_slice_steps(nev));
+}
+
+TEST(LanczosSliceRule, PicksOnTheMeasuredSlicesArePinned) {
+  // Measured total time of width 8 against 4 on these windows: block_rule.cpp, "Slices".
+  const Pinned cases[] = {
+      {"yee-bloch-1e4", 10080, 144, 1.375e7, 0, true, 8},
+      {"bloch-cell-complex", 10080, 70, 1.375e7, 0, true, 8},
+      {"cavity cube 25^3", 43200, 172, 1.517e7, 0, false, 8},
+      {"yee-pec-box-1e5", 109744, 37, 4.957e7, 109744, false, 8},
+      {"box 37x28x21", 60552, 111, 2.200e7, 60552, false, 8},
+      {"box 32x24x18", 37994, 152, 1.169e7, 37994, false, 8},
+      {"box 32x24x18, 4 threads", 37994, 99, 1.169e7, 37994, false, 8},
+      {"cavity cube 20^3", 21660, 107, 5.849e6, 0, false, 8},
+      {"box 26x20x14", 19572, 101, 4.725e6, 19572, false, 4},
+      {"yee-pec-box-1e4", 10064, 103, 1.878e6, 10064, false, 4},
+      {"lowfreq-null-space", 10064, 53, 1.878e6, 10064, false, 4},
+      {"interval-slicing", 4356, 93, 6.544e5, 0, false, 4},
+      {"syn-lap3d-22", 10648, 60, 1.564e6, 0, false, 4},
+      {"syn-lap2d-100", 10000, 52, 3.933e5, 0, false, 4},
+      {"near-singular-shift", 2000, 50, 6.410e4, 0, false, 4},
+  };
+  for (const Pinned& c : cases)
+    EXPECT_EQ(slice_block_size(slice_shape(c.n, c.nev, c.entries, c.nnz_b, c.cx)), c.p) << c.name;
+}
+
+TEST(LanczosSliceRule, SmallSlicesKeepTheP4Width) {
+  // 3-D factors on which 8 pays from 24 pairs on; below, the P4 rule as before.
+  for (index_t nev = 1; nev <= 40; ++nev)
+    EXPECT_EQ(slice_block_size(slice_shape(109744, nev, 4.957e7, 0, false)),
+              nev < 8                                    ? 1
+              : nev < hs::eigen_detail::kSliceWideMinNev ? 4
+                                                         : 8)
+        << nev;
+}
+
+TEST(LanczosSliceRule, TheWideBlockNeedsRoomForItsLayout) {
+  // Factors this expensive make the wide block pay at any order; it is taken exactly where its
+  // basis fits twice into the space (block_dimensions).
+  bool narrow = false, wide = false;
+  for (index_t n = 30; n <= 400; ++n) {
+    const auto s = slice_shape(n, 30, 1e9, 0, false);
+    const index_t p = slice_block_size(s);
+    hs::eigen_detail::LanczosSetup setup;
+    setup.n = setup.n_free = n;
+    setup.nev = 30;
+    setup.ncv = std::min<index_t>(n, 61);
+    EXPECT_EQ(p, hs::eigen_detail::block_dimensions(setup, 8, true).feasible ? 8 : 4) << n;
+    (p == 8 ? wide : narrow) = true;
+  }
+  EXPECT_TRUE(narrow);
+  EXPECT_TRUE(wide);
 }
 
 TEST(LanczosBlockRule, TinyOperatorsKeepSingleVectors) {

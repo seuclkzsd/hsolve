@@ -28,7 +28,7 @@
 namespace hs::blas::prof {
 
 enum class Op : std::uint8_t {
-  Dgemm, Dtrsm, Dgemv, Daxpy, Dcopy, Dscal, Dswap, Dnrm2, Idamax,
+  Dgemm, Dtrsm, Dgemv, Daxpy, Dcopy, Dscal, Dswap, Dnrm2, Idamax, Zgemm,
   kCount
 };
 

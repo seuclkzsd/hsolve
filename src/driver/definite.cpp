@@ -14,8 +14,8 @@
 //     one-sided at a slice end (SmallestAlgebraic: the eigenvalues below the shift, or
 //     LargestAlgebraic: above) when nothing lies beyond the other end (spectrum end) or the other
 //     end borders the excluded zero band. One-sided runs at a count point reuse its factorization;
-//     a count point on an eigenvalue (a user bound, say) is no shift: such a slice takes the centre,
-//     an open one a shift mid-way in the certified gap beside that point.
+//     a count point on an eigenvalue (a user bound, say) is no shift: such a slice takes the
+//     centre, an open one a shift mid-way in the certified gap beside that point.
 //     Smallest / largest locate the window end U (L) by inertia search: counts are exact for B HPD.
 //     The zero band (zero_filter_tol) is cut out of every window between two counted points.
 //   * Clusters that counts cannot split (a multiple eigenvalue straddling the wanted count): the
@@ -23,13 +23,17 @@
 //     the cluster, on the side that keeps it in the window (largest k: below it). A smallest /
 //     largest window whose k-th eigenvalue lies in a large cluster of numerically equal
 //     eigenvalues (a null space) asks only for the copies still needed, verified by two counts.
+//     Numerically equal means: closer than the factorization resolves (cluster_split.hpp), whatever
+//     the scale of the spectrum. A cluster that is not is cut between its eigenvalues.
 //   * Every computed block passes a rank-revealing Rayleigh-Ritz, so counts of found pairs are
 //     counts of distinct B-orthonormal vectors. A slice missing pairs reruns deflated while the
 //     reruns find new ones, with its own shift on a multiple eigenvalue among the found pairs
 //     (single-vector Krylov sees further copies only where the multiplet dominates).
 // A nearest target whose selection or certificate window reaches the zero band is handed to the
-// windows as [sigma - r, sigma + r] minus the band, r grown from the plain run's Ritz hints until
-// the counts hold k eigenvalues outside the band (a single shift there converges null-space copies).
+// windows as [sigma - r, sigma + r] minus the band (a single shift there converges null-space
+// copies); with sigma in the band there is no plain run at all, and close to it a rough run for one
+// eigenvalue decides whether it is worth making. r is searched by inertia counts
+// (radius_search.hpp) from the Ritz values of the plain run or of short runs at the band's edges.
 // Counts that no source can make (CountFailure, P8; DESIGN §3.6-8): the nearest certificate returns
 // its converged pairs uncertified; a window target ends with the error while it counts its window
 // ends and cuts (nothing is solved yet), and from its first slice on loses only the slice whose
@@ -43,13 +47,18 @@
 #include <new>
 #include <numeric>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
 #include "driver/certificate.hpp"
+#include "driver/claim_export.hpp"
+#include "driver/cluster_split.hpp"
+#include "driver/count_check.hpp"
 #include "driver/helpers.hpp"
 #include "driver/internal.hpp"
 #include "driver/projection.hpp"
+#include "driver/radius_search.hpp"
 #include "eigen/block_lanczos.hpp"
 #include "eigen/separable_curl.hpp"
 #include "hsolve/eigen.hpp"
@@ -60,8 +69,10 @@
 
 namespace hs::driver {
 
-double end_resolution(double scale, double s) {
-  return std::isfinite(s) ? 1e-9 * std::max(scale, std::abs(s)) : 0.0;
+double end_resolution(double scale, double s, double width) {
+  if (!std::isfinite(s)) return 0.0;
+  const double rel = std::max(scale, std::abs(s));
+  return std::min(1e-9 * rel, std::max(kEndFraction * width, kEndFloor * rel));
 }
 
 std::vector<index_t> assign_to_windows(const std::vector<double>& lambda, const std::vector<char>& excluded,
@@ -96,7 +107,9 @@ std::vector<index_t> assign_to_windows(const std::vector<double>& lambda, const 
   for (std::size_t w = 0; w < windows.size(); ++w) {
     const WindowTally& win = windows[w];
     if (win.partial || found[w] == win.required) continue;
-    const double d_lo = end_resolution(scale, win.lo), d_hi = end_resolution(scale, win.hi);
+    const double width = win.hi - win.lo;
+    const double d_lo = end_resolution(scale, win.lo, width),
+                 d_hi = end_resolution(scale, win.hi, width);
     const bool short_of_count = found[w] < win.required;
     std::vector<OnEnd> on_end;
     for (index_t j = 0; j < m; ++j) {
@@ -140,21 +153,40 @@ std::vector<index_t> assign_to_windows(const std::vector<double>& lambda, const 
 
 namespace {
 
-/// Pairs with a backward error above this are not counted as found (ghost / unconverged Ritz
-/// pairs); between tol and this they count but are reported as not accepted.
+/// Pairs with a backward error above this are dropped (ghost / unconverged Ritz pairs); between tol
+/// and this they are returned, not accepted, where nothing better is found, and prove nothing.
 constexpr double kTrustworthy = 1e-6;
 /// Rayleigh-Ritz drops directions whose B-Gram eigenvalue is below this fraction of the largest:
 /// columns that are (numerically) the same vector - an eigenvector computed twice, or columns that
 /// residual correction drove onto the same eigenvector - so that a count of computed pairs is a
 /// count of distinct B-orthonormal vectors (DESIGN §3.6-8).
 constexpr double kDependentGram = 1e-8;
-
+/// Numerically equal eigenvalues lie within kEqualResolutions of what the factorization resolves
+/// (cluster_split.hpp), and never farther apart than this times max(scale, |lambda|).
+constexpr double kEqualWidth = 1e-8;
+/// Rounding may put an eigenvalue on the wrong side of a count that is closer to it than about this
+/// fraction of the scale.
+constexpr double kCountRounding = 1e-14;
+/// A nearest target is solved again in the window that its plain run ended with if that holds at
+/// most 2 k + this many eigenvalues.
+constexpr index_t kWindowExtra = 64;
+/// Copies of an eigenvalue for the choice of a rerun's shift: at most this fraction of the slice's
+/// width apart.
+constexpr double kCopyFraction = 1e-4;
+/// Narrower than this, distances given by the width replace some of those given by the scale.
+bool is_narrow(double width, double scale) {
+  return width < kEqualWidth / kCopyFraction * scale;
+}
 /// What one rescue_pairs call did: columns corrected, correction steps kept and steps rejected.
 struct RescueCount {
   index_t pairs = 0;
   index_t steps = 0;
   index_t rejected = 0;
 };
+
+/// Backward error to which a pair with this eigenvalue is corrected: SolverConfig::tol, or less
+/// where the pair has to be told apart from eigenvalues closer than that (run_slice).
+using PairTolerance = std::function<double(double lambda)>;
 
 // Residual correction x <- x - P K^{-1}(A x - rho B x), rho = Rayleigh quotient, for the columns whose
 // backward error exceeds tol (DESIGN §3.6-7). With an exact K this is inverse iteration; for any
@@ -167,8 +199,9 @@ struct RescueCount {
 // and kept only when the column's backward error decreases and stays finite; at most three steps
 // per column, the first rejected step ends the column.
 template <class T>
-RescueCount rescue_pairs(SparseFactorization<T>& fac, const CsrMatrix<T>& a, const CsrMatrix<T>* b, Block<T>& blk,
-                         const std::vector<index_t>& cols, double n2a, double n2b, double tol) {
+RescueCount rescue_pairs(SparseFactorization<T>& fac, const CsrMatrix<T>& a, const CsrMatrix<T>* b,
+                         Block<T>& blk, const std::vector<index_t>& cols, double n2a, double n2b,
+                         const PairTolerance& tol) {
   const index_t n = blk.x.rows();
   RescueCount count;
   // Stored-B mode needs a bw argument, but with two forced passes the projections read only BX and
@@ -217,7 +250,7 @@ RescueCount rescue_pairs(SparseFactorization<T>& fac, const CsrMatrix<T>& a, con
       std::copy_n(axc.data(), n, blk.ax.col(j));
       std::copy_n(bxc.data(), n, blk.bx.col(j));
       blk.lambda[j] = lambda;
-      if (after <= tol) break;
+      if (after <= tol(lambda)) break;
     }
     ++count.pairs;
   }
@@ -228,10 +261,15 @@ template <class T>
 struct DefiniteRun {
   Block<T> all;                    ///< every Ritz pair returned (after Rayleigh-Ritz), lambda ascending
   std::vector<double> ritz_hints;  ///< all Ritz values of the final Krylov bases mapped to lambda
+  index_t runs = 0;                ///< Lanczos runs so far
   index_t restarts = 0;
   index_t applies = 0;
   bool converged = false;
+  index_t max_restarts = 0;  ///< > 0: at most this many per run (else SolverConfig::max_restarts)
 };
+
+/// Between the seeds of a run and its rerun; no multiple of the randomized certificate's step.
+constexpr std::uint64_t kRerunSeedStep = 1000003;
 
 const char* which_name(Which w) {
   switch (w) {
@@ -246,11 +284,12 @@ const char* which_name(Which w) {
 // with Krylov blocks of p vectors (KrylovSchurOptions::block_size; p = 1: single vector).
 // theta = 1/(lambda - sigma): LargestMagnitude = nearest sigma, SmallestAlgebraic = the eigenvalues
 // just below sigma, LargestAlgebraic = just above. lead > 0: the run may end once the lead best
-// ranked of the nev pairs have converged (KrylovSchurOptions::lead_nev).
+// ranked of the nev pairs have converged (KrylovSchurOptions::lead_nev). start: first block.
 template <class T>
-void lanczos_run(Ctx& c, SparseFactorization<T>& fac, const ShiftedPencil<T>& pencil, double sigma, Which which,
-                 index_t nev, index_t p, const DenseMatrix<T>* deflation, DefiniteRun<T>& out, index_t lead = 0,
-                 bool test_original_residual = false) {
+void lanczos_run(Ctx& c, SparseFactorization<T>& fac, const ShiftedPencil<T>& pencil, double sigma,
+                 Which which, index_t nev, index_t p, const DenseMatrix<T>* deflation,
+                 DefiniteRun<T>& out, index_t lead = 0, bool test_original_residual = false,
+                 const DenseMatrix<T>* start = nullptr) {
   const CsrMatrix<T>& a = pencil.a();
   const CsrMatrix<T>* b = pencil.b();
   DriverShiftInvert<T> op(c.cfg, fac, pencil, sigma);  // inexact factors: refined and checked
@@ -259,12 +298,16 @@ void lanczos_run(Ctx& c, SparseFactorization<T>& fac, const ShiftedPencil<T>& pe
   KrylovSchurOptions<T> ko;
   ko.nev = nev;
   ko.ncv = c.cfg.ncv;
-  ko.max_restarts = c.cfg.max_restarts;
+  ko.max_restarts =
+      out.max_restarts > 0 ? std::min(out.max_restarts, c.cfg.max_restarts) : c.cfg.max_restarts;
   ko.tol = c.cfg.tol * c.cfg.inner_tol_factor;
-  ko.seed = c.cfg.seed + static_cast<std::uint64_t>(out.restarts);  // fresh start for reruns
+  // A fresh start for every rerun: the deflated copies of a multiple eigenvalue are the projections
+  // of the first run's random vectors, so the same vectors have no part in the missing copies.
+  ko.seed = c.cfg.seed + kRerunSeedStep * static_cast<std::uint64_t>(out.runs++);
   ko.deflation = deflation;
   ko.block_size = std::max<index_t>(p, 1);
   ko.lead_nev = lead < nev ? lead : 0;
+  ko.initial = start;
   HermitianEigResult<T> res;
   // Shift-invert residuals can be much stricter than the requested backward error of
   // (A, B). Test the actual Ritz vectors before spending further solves on that gap.
@@ -414,19 +457,20 @@ void permute_columns(DenseMatrix<T>& x, const std::vector<index_t>& perm) {
 /// a correction that keeps reducing the error can need more than one pass's three steps, and the
 /// Rayleigh-Ritz between passes mixes the corrected columns with the rest of the block.
 template <class T, class Prepare>
-void verify_and_rescue(Ctx& c, SparseFactorization<T>& fac, const ShiftedPencil<T>& pencil, Block<T>& sel,
-                       std::vector<PairMetrics>& metrics, double n2a, double n2b, Prepare&& prepare) {
+void verify_and_rescue(Ctx& c, SparseFactorization<T>& fac, const ShiftedPencil<T>& pencil,
+                       Block<T>& sel, std::vector<PairMetrics>& metrics, double n2a, double n2b,
+                       const PairTolerance& tol, Prepare&& prepare) {
   metrics = block_metrics(sel, n2a, n2b);
   std::vector<index_t> failing;
   for (index_t j = 0; j < sel.size(); ++j)
-    if (metrics[j].backward_error > c.cfg.tol) failing.push_back(j);
+    if (metrics[j].backward_error > tol(sel.lambda[j])) failing.push_back(j);
   if (failing.empty()) return;
   prepare();
   if (!fac.inertia().valid) return;
   for (int pass = 0; pass < 3 && !failing.empty(); ++pass) {
     double before = 0.0;
     for (const auto& pm : metrics) before = std::max(before, pm.backward_error);
-    const RescueCount r = rescue_pairs(fac, pencil.a(), pencil.b(), sel, failing, n2a, n2b, c.cfg.tol);
+    const RescueCount r = rescue_pairs(fac, pencil.a(), pencil.b(), sel, failing, n2a, n2b, tol);
     const index_t m0 = sel.size();
     const index_t kept = driver::rayleigh_ritz_definite(sel.x, sel.ax, sel.bx, sel.lambda, kDependentGram);
     metrics = block_metrics(sel, n2a, n2b);
@@ -434,7 +478,7 @@ void verify_and_rescue(Ctx& c, SparseFactorization<T>& fac, const ShiftedPencil<
     double after = 0.0;
     for (index_t j = 0; j < sel.size(); ++j) {
       after = std::max(after, metrics[j].backward_error);
-      if (metrics[j].backward_error > c.cfg.tol) failing.push_back(j);
+      if (metrics[j].backward_error > tol(sel.lambda[j])) failing.push_back(j);
     }
     event(c, "rescue",
           {{"pass", static_cast<std::int64_t>(pass)}, {"pairs", static_cast<std::int64_t>(r.pairs)},
@@ -491,36 +535,153 @@ void add_pair_reports(SolveReport& rep, const std::vector<double>& lambda, const
 
 // =============================================================================== nearest k
 
-// First radius of the windowed nearest solve, from the distances of the hints (Ritz values of the
-// plain run, converged or not) outside the band: mid-way between the k-th nearest and the next
-// distinct one, so that the window ends - which may become one-sided shifts - keep half that gap
-// from the hinted eigenvalues (a radius just beyond the k-th left the shift 1e-6 relative from
-// it: far pairs at eta ~7e-11 on yee-pec-box-1e4, sigma = 1, k = 6); 1.25 times the k-th without
-// a further hint, twice the farthest if there are fewer than k.
-double radius_from_hints(std::vector<double> hints, double sigma, index_t k, double band) {
-  std::vector<double> d;
-  for (double h : hints)
-    if (std::isfinite(h) && std::abs(h) > band) d.push_back(std::abs(h - sigma));
-  std::sort(d.begin(), d.end());
-  const double floor_r = std::max(std::abs(sigma) + 2.0 * band, 4.0 * band);
-  if (static_cast<index_t>(d.size()) < k) return std::max(d.empty() ? 0.0 : 2.0 * d.back(), floor_r);
-  const double dk = d[static_cast<std::size_t>(k - 1)];
-  double r = 1.25 * dk;
-  for (std::size_t j = static_cast<std::size_t>(k); j < d.size(); ++j)
-    if (d[j] > dk * (1.0 + 1e-6)) {
-      r = 0.5 * (dk + d[j]);
-      break;
-    }
-  return std::max(r, floor_r);
+/// Short run at an edge of the zero band (WindowSolver::edge_run).
+template <class T>
+struct EdgeRun {
+  double s = 0.0, dir = 0.0;  ///< the edge; -1: eigenvalues below it, +1: above
+  std::vector<double> ritz;   ///< Ritz values of those eigenvalues
+  DenseMatrix<T> start;       ///< start block for the slice that ends at the edge
+};
+
+/// What a plain nearest run that met the zero band, or did not get its certificate, leaves to the
+/// windowed solve.
+struct BandHandOver {
+  bool taken = false;        ///< the windows solve the target; the plain run's pairs are discarded
+  bool in_doubt = false;     ///< its pairs are returned, but no passed certificate goes with them
+  std::vector<double> ritz;  ///< the Ritz values of its final bases
+  std::vector<double> computed;  ///< the eigenvalues of its pairs, the band's included
+  /// in_doubt: its last window, if counts put enough eigenvalues into it and not many more. The
+  /// ends lie in the wide gaps beside its pairs, away from the band.
+  double lower = -kInf, upper = kInf;
+  bool has_window() const { return std::isfinite(lower) && std::isfinite(upper); }
+};
+
+/// A nearest target with sigma within this many half-widths of the zero band looks for a null space
+/// first: a run for the one eigenvalue nearest sigma, to this relative residual, in one cycle or
+/// two. Rounding spreads the copies of a null space next to the shift, so k of them converge slowly
+/// (k = 10, sigma 2.4 half-widths away on bloch-cell-complex: 3416 applications, all of them
+/// discarded).
+constexpr double kNearBand = 100.0;
+constexpr double kNearBandTol = 1e-3;
+
+// Short shift-invert run whose Ritz values and vectors are only a help: at the shift the
+// factorization holds, nev pairs to the relative residual tol in at most max_restarts restarts.
+template <class T>
+HermitianEigResult<T> rough_run(Ctx& c, SparseFactorization<T>& fac, const ShiftedPencil<T>& pencil,
+                                double sigma, Which which, index_t nev, index_t p, double tol,
+                                index_t max_restarts) {
+  PhaseScope phase(c.clock, Phase::Iterate);
+  DriverShiftInvert<T> op(c.cfg, fac, pencil, sigma);
+  std::unique_ptr<CsrOperator<T>> b_op;
+  if (pencil.b()) b_op = std::make_unique<CsrOperator<T>>(*pencil.b());
+  KrylovSchurOptions<T> ko;
+  ko.nev = nev;
+  ko.ncv = c.cfg.ncv;
+  ko.tol = tol;
+  ko.max_restarts = std::min(max_restarts, c.cfg.max_restarts);
+  ko.seed = c.cfg.seed;
+  ko.block_size = p;
+  return lanczos_krylov_schur<T>(op, b_op.get(), which, ko);
+}
+
+constexpr const char* kNotPlaced =
+    "certificate: the residuals of pairs next to an end of the window reach eigenvalues beyond it; "
+    "the number of pairs does not prove that none is missing";
+
+/// The end of a window lies on an eigenvalue as closely as its count can be checked (check_count).
+inline std::string unsure_count(double s) {
+  return "certificate: the count at the window end " + fmt(s) +
+         " proves nothing: the rounding errors of the factorization can move an eigenvalue across "
+         "it";
+}
+constexpr const char* kUnsurePair =
+    "the rounding errors of the factorization can have moved a pair found in the window across its "
+    "end; the number of pairs does not prove that none is missing";
+
+inline std::string not_orthonormal(double loss) {
+  return "the eigenvectors are B-orthonormal only to " + fmt(loss) +
+         " (allowed: " + fmt(kOrthonormalLimit) +
+         "): B is too ill-conditioned, or vectors are missing";
+}
+
+/// A nearest target's window proves that the pairs in it are the nearest ones only if it reaches as
+/// far from sigma on both sides as the farthest of them, r. beyond: whether eigenvalues lie below
+/// the window, above it.
+inline bool window_reaches(const InertiaCertificate& cert, double sigma, double r,
+                           const std::pair<bool, bool>& beyond, double slack) {
+  return (!beyond.first || cert.lower <= sigma - r + slack) &&
+         (!beyond.second || cert.upper >= sigma + r - slack);
+}
+inline std::string short_window(double r) {
+  return "the window ends nearer to sigma than the farthest pair, at a distance of " + fmt(r) +
+         ": others may lie nearer";
+}
+
+template <class T>
+std::vector<double> b_diagonal(const ShiftedPencil<T>& pencil) {
+  std::vector<double> diag(static_cast<std::size_t>(pencil.order()), 1.0);
+  if (const CsrMatrix<T>* b = pencil.b())
+    for (index_t i = 0; i < pencil.order(); ++i)
+      for (index_t q = b->rowptr[i]; q < b->rowptr[i + 1]; ++q)
+        if (b->colind[q] == i) diag[static_cast<std::size_t>(i)] = std::real(b->values[q]);
+  return diag;
+}
+
+// blk = K(shift)^-1 B x with the factorization held (that of `shift`), then Rayleigh-Ritz. False:
+// columns became dependent.
+template <class T>
+bool inverse_step(Ctx& c, SparseFactorization<T>& fac, const ShiftedPencil<T>& pencil, double shift,
+                  const DenseMatrix<T>& x, Block<T>& blk) {
+  const index_t n = pencil.order(), m = x.cols();
+  blk.x.resize(n, m);
+  DriverShiftInvert<T> op(c.cfg, fac, pencil, shift);
+  op.apply(x.data(), x.ld(), blk.x.data(), blk.x.ld(), m);
+  // To the same length: the Rayleigh-Ritz step drops columns that are short against the others.
+  for (index_t j = 0; j < m; ++j) {
+    const double f = 1.0 / std::sqrt(std::real(linalg::dot(n, blk.x.col(j), blk.x.col(j))));
+    if (std::isfinite(f))
+      for (index_t i = 0; i < n; ++i) blk.x(i, j) *= T(f);
+  }
+  blk.lambda.assign(static_cast<std::size_t>(m), 0.0);
+  recompute_products(pencil.a(), pencil.b(), blk);
+  return driver::rayleigh_ritz_definite(blk.x, blk.ax, blk.bx, blk.lambda, kDependentGram) == m;
+}
+
+// The indices of the pairs by residual, the smallest first (NaN last).
+inline std::vector<index_t> by_accuracy(const std::vector<PairMetrics>& metrics) {
+  std::vector<index_t> order(metrics.size());
+  std::iota(order.begin(), order.end(), index_t{0});
+  const auto of = [&](index_t j) {
+    const double r = metrics[static_cast<std::size_t>(j)].abs_residual;
+    return std::isfinite(r) ? r : kInf;
+  };
+  std::stable_sort(order.begin(), order.end(), [&](index_t p, index_t q) { return of(p) < of(q); });
+  return order;
+}
+
+// order without the columns that orthonormalize_b dropped.
+inline std::vector<index_t> kept_of(std::vector<index_t> order,
+                                    const std::vector<index_t>& dropped) {
+  order.erase(std::remove_if(order.begin(), order.end(),
+                             [&](index_t j) {
+                               return std::find(dropped.begin(), dropped.end(), j) != dropped.end();
+                             }),
+              order.end());
+  return order;
+}
+
+template <class T>
+double rayleigh_quotient(index_t n, const T* x, const T* ax, const T* bx) {
+  return std::real(linalg::dot(n, x, ax)) / std::real(linalg::dot(n, x, bx));
 }
 
 // Nearest k with one shift at sigma. With a zero band (zero_filter_tol) that reaches the selection
 // or the certificate window, the band's cluster competes for the run's pairs (a null space of
-// dimension d supplies copy after copy) and inertia counts in the window include it: then
-// *band_radius receives a first radius for the windowed solve and the result is discarded.
+// dimension d supplies copy after copy) and inertia counts in the window include it: then the
+// target is handed over to the windows (over.taken) and the result is discarded.
 template <class T>
-Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac, double n2a, double n2b,
-                          double scale, double* band_radius) {
+Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac,
+                          double n2a, double n2b, double scale, BandHandOver& over) {
   const SolverConfig& cfg = c.cfg;
   SolveReport& rep = c.rep;
   const index_t n = pencil.order();
@@ -534,6 +695,13 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
   const index_t nev = std::min<index_t>(n, k);
   index_t p = 1;
   DefiniteRun<T> run;
+  const double zero_tol = cfg.zero_filter_tol >= 0 ? cfg.zero_filter_tol * scale : -1.0;
+  auto hand_over = [&]() {
+    over = BandHandOver{true, false, run.ritz_hints, run.all.lambda, -kInf, kInf};
+    rep.restarts = run.restarts;
+    rep.op_applies = run.applies;
+    return Solution<T>{};
+  };
   bool structured = false;
   // The optional structure-recognition path (SolverConfig::structure_candidates, off by default):
   // with it off the solve below is exactly the general one.
@@ -612,15 +780,39 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     shape.factor_entries = static_cast<double>(fs.factor_entries);
     shape.nnz_b = pencil.b() ? static_cast<double>(pencil.b()->nnz()) : 0.0;
     shape.complex_scalars = is_complex_v<T>;
+    shape.hermitian_factors = fs.complex_form == ComplexForm::Hermitian;
     // Candidate block X, AX, BX (3 nev) and the returned vectors (nev) next to the basis. The memory
     // plan reserved the P4 width: an auto width beyond it is halved back to it without a warning.
     const index_t p_rule = block_size_for(c.cfg, shape);
     p = fit_block_size<T>(c, n, nev, 0, 4 * nev, p_rule,
                                         c.cfg.block_size > 0 ? p_rule : std::min(p_rule, reserved_block_size(c.cfg)));
     rep.block_size = p;
+    index_t probe_restarts = 0, probe_applies = 0;
+    if (zero_tol >= 0 && std::abs(t.sigma) <= kNearBand * zero_tol) {
+      const HermitianEigResult<T> probe =
+          rough_run(c, fac, pencil, sigma, Which::LargestMagnitude, 1, p, kNearBandTol, 1);
+      // Op has an eigenvalue within estimate[0] of theta[0]: is it in the band wherever it lies?
+      const double th = probe.theta.front(), err = probe.estimate.front();
+      auto in_band = [&](double x) { return x != 0.0 && std::abs(sigma + 1.0 / x) <= zero_tol; };
+      const bool null_space = std::abs(th) > err && in_band(th - err) && in_band(th + err);
+      event(c, "null_space_probe",
+            {{"sigma", sigma},
+             {"nearest", sigma + 1.0 / th},
+             {"in_band", null_space},
+             {"op_applies", static_cast<std::int64_t>(probe.op_applies)}});
+      probe_restarts = probe.restarts;
+      probe_applies = probe.op_applies;
+      if (null_space) {  // the nearest pair of all: the selection below would drop it and hand over
+        run.restarts = probe_restarts;
+        run.applies = probe_applies;
+        return hand_over();
+      }
+    }
     const FactorStats before_run = fac.stats();
     lanczos_run(c, fac, pencil, sigma, Which::LargestMagnitude, nev, p, static_cast<const DenseMatrix<T>*>(nullptr),
                 run, 0, true);
+    run.restarts += probe_restarts;
+    run.applies += probe_applies;
     if (fac.stats().solves > before_run.solves) {
       const auto calls = static_cast<double>(fac.stats().solves - before_run.solves);
       timings.solve_call_s = (fac.stats().solve_s - before_run.solve_s) / calls;
@@ -633,7 +825,6 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     rep.block_size = 0;
   }
 
-  const double zero_tol = cfg.zero_filter_tol >= 0 ? cfg.zero_filter_tol * scale : -1.0;
   Block<T> sel;
   std::vector<PairMetrics> metrics;
   bool working_shift_initialized = !structured;
@@ -648,13 +839,8 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       refactorize_at(c, fac, sigma, detection_off);
     }
   };
-  auto select_and_verify = [&]() {
-    index_t zero_dropped = 0;
-    sel = take_columns(run.all, select_nearest(run.all.lambda, t.sigma, k, zero_tol, zero_dropped));
-    rep.zero_modes_filtered = zero_dropped;
-    // rescue solves with K(sigma)
-    verify_and_rescue(c, fac, pencil, sel, metrics, n2a, n2b, prepare_working_factors);
-    index_t zd = 0;  // restore the target order (Rayleigh-Ritz sorts ascending)
+  auto restore_order = [&]() {  // the target's: Rayleigh-Ritz sorts ascending
+    index_t zd = 0;
     const auto order = select_nearest(sel.lambda, t.sigma, sel.size(), -1.0, zd);
     std::vector<PairMetrics> m2;
     std::vector<double> l2;
@@ -672,15 +858,17 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     }
     metrics = std::move(m2);
   };
-  select_and_verify();
-  auto hand_over = [&]() {
-    std::vector<double> hints = run.ritz_hints;
-    hints.insert(hints.end(), run.all.lambda.begin(), run.all.lambda.end());
-    *band_radius = radius_from_hints(hints, t.sigma, k, zero_tol);
-    rep.restarts = run.restarts;
-    rep.op_applies = run.applies;
-    return Solution<T>{};
+  auto select_and_verify = [&]() {
+    index_t zero_dropped = 0;
+    sel = take_columns(run.all, select_nearest(run.all.lambda, t.sigma, k, zero_tol, zero_dropped));
+    rep.zero_modes_filtered = zero_dropped;
+    // rescue solves with K(sigma)
+    verify_and_rescue(
+        c, fac, pencil, sel, metrics, n2a, n2b, [&](double) { return c.cfg.tol; },
+        prepare_working_factors);
+    restore_order();
   };
+  select_and_verify();
   if (zero_tol >= 0) {
     double r = 0.0;
     for (double l : sel.lambda) r = std::max(r, std::abs(l - t.sigma));
@@ -706,9 +894,15 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
   }
   InertiaCertificate& cert = rep.certificate;
   const bool count_in_place = cfg.inertia_counter == Toggle::Auto && fac.has_inertia_only_count();
-  const bool on_counter = want_cert && !count_in_place &&
-                         counter_pays(cfg, fac.estimate(), mumps_input_size(pencil), fac.options().threads, 2);
-  CountSource<T> counts(fac, pencil, on_counter, MainFactors::Release);
+  const bool on_counter =
+      want_cert && !count_in_place &&
+      counter_pays(cfg, fac.estimate(), mumps_input_size(pencil, fac.stats().complex_form),
+                   fac.options().threads, 2);
+  // An export keeps the factors of the counts at the final window's ends.
+  CountSource<T> counts(fac, pencil, on_counter,
+                        c.claim ? MainFactors::KeepWithinCap : MainFactors::Release);
+  ClaimWindow claimed;
+  CheckedCount at_a, at_b;  // the counts at the window's ends, if made without detection
   NearestCertifier<T> fast(c, pencil, fac, sigma, detection_off, scale, n2a, n2b, timings);
   // A count or rerun factorization that fails (MUMPS out of memory or another MUMPS error) never
   // ends the solve: counts move to the other source (CountSource), and when no count can be made,
@@ -721,12 +915,82 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       if (std::isfinite(l) && l >= lo && l <= hi && !(zero_tol >= 0 && std::abs(l) <= zero_tol)) ++found;
     return found;
   };
+  // A rerun for `missing` pairs, deflated by run.all, with the factors held at `shift`. It asks for
+  // two more (below).
+  auto deflated_run = [&](double shift, index_t missing) {
+    DenseMatrix<T> defl = run.all.x;
+    const index_t d = defl.cols(), nev_rerun = std::min<index_t>(n - d, missing + 2);
+    const index_t p_rerun = fit_block_size<T>(c, n, nev_rerun, d, 3 * d + 4 * nev_rerun,
+                                              rerun_block_size(cfg, p, missing));
+    lanczos_run(c, fac, pencil, shift, Which::LargestMagnitude, nev_rerun, p_rerun, &defl, run,
+                missing);
+    select_and_verify();
+  };
+  // At a shift on a multiple eigenvalue, factorized without null-pivot detection (factorize_near),
+  // the rounding errors of K^-1 are as large as what it does to the other eigenvectors: a rerun
+  // there may return deflated pairs once more, and the count then finds more pairs than
+  // eigenvalues. Such a rerun is discarded and done once again at the shift moved by
+  // factorize_near's perturbation. Not moved from the start: inside a dense cluster that changes
+  // which eigenvalues are nearest (syn-zero-cluster-real-1e5 with one pair removed: the rerun at
+  // sigma finds it in 10 of 10 solves, a moved one in none), and copies were not seen there.
+  struct {
+    Block<T> basis;  ///< the deflated pairs (x and lambda); empty: no rerun to repeat
+    index_t missing = 0;
+    std::size_t hints = 0;
+  } at_eigenvalue;
+  auto repeat_rerun_moved = [&]() {
+    if (at_eigenvalue.basis.size() == 0) return false;
+    const double moved = sigma + 1e-8 * std::max(scale, std::abs(sigma));
+    try {
+      if (!try_refactorize_at(c, fac, moved, false)) return false;
+    } catch (const Error& e) {
+      if (!count_failure(e)) throw;
+      return false;
+    } catch (const std::bad_alloc&) {
+      return false;
+    }
+    warn(c, "certificate: the deflated rerun returned pairs already found (shift " + fmt(sigma) +
+                " on a multiple eigenvalue); repeated at shift " + fmt(moved));
+    run.all = std::move(at_eigenvalue.basis);
+    at_eigenvalue.basis = Block<T>{};
+    run.ritz_hints.resize(at_eigenvalue.hints);
+    recompute_products(pencil.a(), pencil.b(), run.all);
+    deflated_run(moved, at_eigenvalue.missing);
+    return true;
+  };
+  // As in the windowed solve (pairs_inside), the number of pairs in the window proves that none is
+  // missing only if each belongs to an eigenvalue inside. The run converges in 1 / (lambda - sigma)
+  // and hardly sees components along the eigenvectors of huge eigenvalues; a residual of tol *
+  // scale lets them pass, and the Rayleigh-Ritz step on (A, B) then mixes its pairs. 1.1.0, scale
+  // 1.7e11, sigma = 53.469, k = 5: 54.856, which is no eigenvalue, and 53.647 missing, with 6 pairs
+  // in a window of 6 eigenvalues.
+  // {below, above}: how far beyond the ends of [lo, hi] eigenvalues of the pairs there can lie.
+  const std::vector<double> b_diag = want_cert ? b_diagonal(pencil) : std::vector<double>{};
+  auto reach_beyond = [&](const Block<T>& blk, double lo, double hi) {
+    double below = 0.0, above = 0.0;
+    for (index_t j = 0; j < blk.size(); ++j) {
+      const double l = blk.lambda[static_cast<std::size_t>(j)];
+      if (!(l >= lo && l <= hi)) continue;
+      double r = residual_reach(n, blk.x.col(j), blk.ax.col(j), blk.bx.col(j), l, b_diag);
+      if (!std::isfinite(r)) r = kInf;
+      below = std::max(below, r - (l - lo));
+      above = std::max(above, r - (hi - l));
+    }
+    return std::make_pair(below, above);
+  };
+  bool placed = true;  // false: the counts agree, but pairs may belong to eigenvalues beyond an end
+  // The reach beyond the ends within which counts showed nothing, and where the last exact counts
+  // were made.
+  std::pair<double, double> cleared;
+  std::string counted_by;
   // The window ends lie mid-way to the nearest Ritz hint beyond the found pairs: wide gaps, which
   // the fast checks need. A hint far out can put many unwanted eigenvalues into the window, though
   // (one count asked for 1041 more pairs where k = 11, results/p34_measurements.md). After such a
   // count the round is redone once on a window whose margin is at most the no-hint default.
   bool tighten_window = false;
   for (int round = 0; want_cert && round < 3; ++round) {
+    placed = true;
+    cleared = {0.0, 0.0};
     if (sel.size() == 0) break;
     const double tiny = 1e-12 * std::max(scale, std::abs(t.sigma));
     std::vector<double> hints = run.ritz_hints;
@@ -744,6 +1008,10 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     double a_end = push_out(t.sigma - r, -1.0);
     double b_end = push_out(t.sigma + r, +1.0);
     if (zero_tol >= 0 && a_end <= zero_tol && b_end >= -zero_tol) return hand_over();  // window meets the band
+    const auto unplaced = [&](const Block<T>& blk) {
+      const auto [below, above] = reach_beyond(blk, a_end, b_end);
+      return below > 0.0 || above > 0.0;
+    };
     index_t missing = 0;         // pairs the rerun has to find
     index_t window_missing = 0;  // eigenvalues the check finds missing in the window
     std::string rerun_warning;   // issued once the round is not redone on a tightened window
@@ -768,7 +1036,9 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       return short_by;
     };
     const RoundPairs<T> pairs{run.all, &sel, select_nearest(run.all.lambda, t.sigma, k, zero_tol, zd)};
-    const CheckOutcome quick = fast.check({t.sigma, r, a_end, b_end}, pairs, round);
+    const CheckOutcome quick = unplaced(run.all)
+                                   ? CheckOutcome{}  // the exact counts decide
+                                   : fast.check({t.sigma, r, a_end, b_end}, pairs, round);
     if (quick.verdict == CheckOutcome::Verdict::Passed) {
       if (short_by == 0 || round == 2) break;
       missing = rerun_short();
@@ -782,6 +1052,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       // Exact counts: on the certifier's InertiaCounter when its single counts built one (no
       // second analysis; a window it counted to check single counts is not counted again).
       index_t nu_a = 0, nu_b = 0;
+      bool off_a = false, off_b = false;
       bool on_certifier = false;
       const index_t helper_counts = c.rep.parallel.helper_counts;
       try {
@@ -794,11 +1065,27 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
           const double step = 1e-9 * std::max(scale, std::abs(t.sigma));
           // Multi-process solves: nu(a) and nu(b) on two helper processes at once (DESIGN §3.9);
           // otherwise both here, one after the other.
-          if (!concurrent_counts(c, counts, a_end, b_end, step, nu_a, nu_b, timings.factorize_s)) {
-            nu_a = count_below(c, counts, a_end, -1.0, step, nullptr, /*s_is_gap=*/true);
-            nu_b = count_below(c, counts, b_end, +1.0, step, nullptr, /*s_is_gap=*/true);
+          if (!concurrent_counts(c, counts, a_end, b_end, step, nu_a, nu_b, timings.factorize_s,
+                                 &off_a, &off_b)) {
+            bool near_a = false, near_b = false;
+            nu_a = count_below(c, counts, a_end, -1.0, step, &off_a, /*s_is_gap=*/true, &near_a);
+            if (c.claim) {
+              c.claim->restart();
+              c.claim->keep(c, fac, a_end);
+            }
+            nu_b = count_below(c, counts, b_end, +1.0, step, &off_b, /*s_is_gap=*/true, &near_b);
+            claimed = {{a_end, nu_a, near_a}, {b_end, nu_b, near_b}};
           }
         }
+        const auto checked = [&](double s, bool off, index_t nu) {
+          return count_needs_check(c, pencil, s, off, b_end - a_end)
+                     ? check_count(c, pencil, fac, s, nu)
+                     : CheckedCount{true, nu, 0.0};
+        };
+        at_b = checked(b_end, off_b, nu_b);  // first: its factors may still be held
+        at_a = checked(a_end, off_a, nu_a);
+        claimed.lower.nu = nu_a = at_a.nu;
+        claimed.upper.nu = nu_b = at_b.nu;
       } catch (const CountFailure& e) {
         const index_t found = found_in(a_end, b_end);
         fast.record_not_completed(a_end, b_end, found, e.what());
@@ -818,8 +1105,41 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       const index_t found = found_in(a_end, b_end);
       cert.count_found = found;
       cert.passed = cert.count_inertia == cert.count_found;  // the window stays clear of the zero band
+      if (c.claim && cert.passed) c.claim->keep(c, fac, b_end);
+      if (cert.passed) {
+        auto [below, above] = reach_beyond(run.all, a_end, b_end);
+        const auto [sel_below, sel_above] = reach_beyond(sel, a_end, b_end);
+        below = std::max(below, sel_below);
+        above = std::max(above, sel_above);
+        // Beyond an end the pairs reach over: a count shows whether an eigenvalue lies there.
+        const auto clear = [&](double end, double dir, double reach, index_t nu) {
+          if (!(reach > 0.0) || nu == (dir < 0 ? 0 : n)) return true;
+          if (!std::isfinite(reach)) return false;
+          double s = end + dir * reach;
+          try {
+            return count_below(c, counts, s, dir, std::min(reach, 1e-9 * scale), nullptr) == nu;
+          } catch (const Error& e) {
+            if (e.code() == Error::Code::Internal) throw;
+            return false;
+          }
+        };
+        // Not while a rerun for pairs that are short comes next.
+        const bool decide = short_by == 0 || round == 2;
+        placed = (!(below > 0.0) || (decide && clear(a_end, -1.0, below, nu_a))) &&
+                 (!(above > 0.0) || (decide && clear(b_end, +1.0, above, nu_b)));
+        if (below > 0.0 || above > 0.0)
+          event(c, "pairs_inside",
+                {{"lower", a_end},
+                 {"upper", b_end},
+                 {"reach_below", below},
+                 {"reach_above", above},
+                 {"inside", placed}});
+        cert.passed = placed;
+        cleared = {below, above};
+      }
       const index_t by_helpers = c.rep.parallel.helper_counts - helper_counts;
-      fast.record_exact(count_sources(by_helpers, on_certifier || counts.uses_counter()));
+      counted_by = count_sources(by_helpers, on_certifier || counts.uses_counter());
+      fast.record_exact(counted_by);
       if (by_helpers > 0)
         cert.statement += "; " + std::to_string(by_helpers) + " of the 2 counts made by helper processes (their "
                           "InertiaCounters on the leader's pivot order)";
@@ -827,8 +1147,14 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
                                {"count_inertia", static_cast<std::int64_t>(cert.count_inertia)},
                                {"count_found", static_cast<std::int64_t>(found)}, {"passed", cert.passed},
                                {"short_by", static_cast<std::int64_t>(short_by)}});
+      if (!placed && (short_by == 0 || round == 2)) break;  // solved again by windows
+      if (!(at_a.certain && at_b.certain)) {
+        cert.passed = false;
+        break;
+      }
+      if (cert.count_inertia < cert.count_found && round < 2 && repeat_rerun_moved()) continue;
       if (cert.count_inertia < cert.count_found || round == 2) break;
-      if (cert.passed) {
+      if (cert.count_inertia == cert.count_found) {
         if (short_by == 0) break;
         missing = rerun_short();
       } else {
@@ -849,6 +1175,10 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       --round;
       continue;
     }
+    // Still so many: selected pairs above tol, whose values can be anything, put the window there
+    // (sigma on a multiple eigenvalue: 10734 missing for k = 6). The short pairs first; the next
+    // round checks the window around them.
+    if (short_by > 0 && window_missing > std::max<index_t>(4 * k, 64)) missing = rerun_short();
     if (!rerun_warning.empty()) warn(c, rerun_warning);
     // Deflation basis of the rerun: the converged pairs of run.all (converged_columns, as before)
     // with its selected columns replaced by sel - the rescue corrected sel, not run.all, and the
@@ -892,8 +1222,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     // 72); reruns of width 2 got under it after 154 and 218 applications (with lead: 20). In the
     // measurement slot (16 threads, 5 interleaved runs per width) the rerun now ends after one
     // restart at widths 4 and 8, whole solve 4.65 .. 4.81 s (the review: 1000 restarts, ~200 s).
-    const index_t nev_rerun = std::min<index_t>(n - run.all.size(), missing + 2);
-    if (nev_rerun < 1) break;
+    if (run.all.size() >= n) break;
     std::string why;
     try {
       if (fault(cfg, kFaultRefactorization))
@@ -913,18 +1242,145 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       cert.statement += "; the deflated rerun for the missing pair(s) failed (refactorization at sigma: " + why + ")";
       break;
     }
-    DenseMatrix<T> defl = run.all.x;
-    const index_t d = defl.cols();
-    const index_t p_rerun =
-        fit_block_size<T>(c, n, nev_rerun, d, 3 * d + 4 * nev_rerun, rerun_block_size(cfg, p, missing));
-    lanczos_run(c, fac, pencil, sigma, Which::LargestMagnitude, nev_rerun, p_rerun, &defl, run, missing);
-    select_and_verify();
+    if (detection_off) {
+      at_eigenvalue.basis.x = run.all.x;
+      at_eigenvalue.basis.lambda = run.all.lambda;
+      at_eigenvalue.missing = missing;
+      at_eigenvalue.hints = run.ritz_hints.size();
+    }
+    deflated_run(sigma, missing);
+  }
+  // The certificate compares numbers. It says that every eigenvalue of the window is found only if
+  // each pair counted there is an eigenpair to the tolerance and none is a combination of the
+  // others: checked on the pairs themselves, as they are returned - sel, and behind it, unselected,
+  // those found in the window beyond k (further copies of a multiple eigenvalue cut by k).
+  const auto accepted = [&](index_t j) {
+    const double e = metrics[static_cast<std::size_t>(j)].backward_error;
+    return std::isfinite(e) && e <= cfg.tol;
+  };
+  bool changed = false;
+  if (cert.performed && cert.passed) {
+    index_t zd = 0;
+    std::vector<char> chosen(static_cast<std::size_t>(run.all.size()), 0);
+    for (index_t j : select_nearest(run.all.lambda, t.sigma, k, zero_tol, zd))
+      chosen[static_cast<std::size_t>(j)] = 1;
+    std::vector<index_t> extra;
+    for (index_t j = 0; j < run.all.size(); ++j) {
+      const double l = run.all.lambda[static_cast<std::size_t>(j)];
+      if (!chosen[static_cast<std::size_t>(j)] && std::isfinite(l) && l >= cert.lower &&
+          l <= cert.upper)
+        extra.push_back(j);
+    }
+    if (!extra.empty()) {
+      const Block<T> more = take_columns(run.all, extra);
+      append_columns(sel.x, more.x);
+      append_columns(sel.ax, more.ax);
+      append_columns(sel.bx, more.bx);
+      sel.lambda.insert(sel.lambda.end(), more.lambda.begin(), more.lambda.end());
+      const auto m = block_metrics(more, n2a, n2b);
+      metrics.insert(metrics.end(), m.begin(), m.end());
+      for (index_t j = sel.size() - more.size(); j < sel.size(); ++j)
+        changed = changed || !accepted(j);
+      if (changed)
+        verify_and_rescue(
+            c, fac, pencil, sel, metrics, n2a, n2b, [&](double) { return cfg.tol; },
+            prepare_working_factors);
+    }
+  }
+  Orthonormality ortho =
+      orthonormalize_b(pencil.b(), sel.x, by_accuracy(metrics), kOrthonormal, kDependentPart);
+  if (ortho.changed) {
+    changed = true;
+    const index_t before = sel.size();
+    std::vector<index_t> all(static_cast<std::size_t>(before));
+    std::iota(all.begin(), all.end(), index_t{0});
+    all = kept_of(std::move(all), ortho.dropped);
+    if (!ortho.dropped.empty()) sel = take_columns(sel, all);
+    all.resize(static_cast<std::size_t>(sel.size()));
+    std::iota(all.begin(), all.end(), index_t{0});
+    ritz_vectors_b(pencil.a(), sel.x, all);
+    ortho.left = orthonormalize_b(pencil.b(), sel.x, all, kInf, kDependentPart).left;
+    recompute_products(pencil.a(), pencil.b(), sel);
+    for (index_t j = 0; j < sel.size(); ++j)
+      sel.lambda[static_cast<std::size_t>(j)] =
+          rayleigh_quotient(n, sel.x.col(j), sel.ax.col(j), sel.bx.col(j));
+    metrics = block_metrics(sel, n2a, n2b);
+    event(c, "orthonormalize",
+          {{"pairs", static_cast<std::int64_t>(before)},
+           {"loss", ortho.loss},
+           {"left", ortho.left},
+           {"dropped", static_cast<std::int64_t>(ortho.dropped.size())}});
+  }
+  if (changed) restore_order();
+  const bool orthonormal = ortho.left <= kOrthonormalLimit;
+  if (!orthonormal) warn(c, not_orthonormal(ortho.left));
+  std::string flaw;  // why the counts, though they agree, prove nothing
+  const bool certain = cert.count_inertia < 0 || (at_a.certain && at_b.certain);
+  if (cert.performed && cert.passed) {
+    index_t found = 0, inside = 0;
+    for (index_t j = 0; j < sel.size(); ++j) {
+      const double l = sel.lambda[static_cast<std::size_t>(j)];
+      if (!(l >= cert.lower && l <= cert.upper)) continue;
+      ++inside;
+      found += accepted(j) ? 1 : 0;
+    }
+    const auto [below, above] = reach_beyond(sel, cert.lower, cert.upper);
+    if (found < inside)
+      flaw = std::to_string(inside - found) +
+             " of the pairs found in the window miss the residual tolerance";
+    else if (cert.count_inertia >= 0 ? found != cert.count_inertia : !ortho.dropped.empty())
+      flaw =
+          "pairs found in the window are not independent of the others or left it when they were "
+          "corrected";
+    else if (!orthonormal)
+      flaw = "the eigenvectors found in the window are not B-orthonormal";
+    else if (changed && (below > cleared.first || above > cleared.second))
+      placed = false;
+    if (flaw.empty() && placed) {
+      const std::size_t last = std::min(sel.lambda.size(), static_cast<std::size_t>(k));
+      const double r = last > 0 ? std::abs(sel.lambda[last - 1] - t.sigma) : 0.0;
+      if (!window_reaches(cert, t.sigma, r, {true, true}, kCountRounding * std::max(scale, r)))
+        flaw = short_window(r);
+    }
+    if (flaw.empty() && placed && cert.count_inertia >= 0 &&
+        (at_a.error > 0.0 || at_b.error > 0.0)) {
+      std::vector<index_t> cols;
+      for (index_t j = 0; j < sel.size(); ++j)
+        if (const double l = sel.lambda[static_cast<std::size_t>(j)];
+            l >= cert.lower && l <= cert.upper)
+          cols.push_back(j);
+      const Block<T> in_window = take_columns(sel, cols);
+      if ((at_a.error > 0.0 && pairs_outside(c, pencil, fac, cert.lower, 1.0, at_a.error,
+                                             in_window.lambda, in_window.x) > 0) ||
+          (at_b.error > 0.0 && pairs_outside(c, pencil, fac, cert.upper, -1.0, at_b.error,
+                                             in_window.lambda, in_window.x) > 0))
+        flaw = kUnsurePair;
+    }
+    if (!flaw.empty() || !placed) {
+      cert.passed = false;
+      cert.count_found = found;
+      if (cert.count_inertia >= 0) {
+        fast.record_exact(counted_by);
+      } else {
+        cert.rigorous = false;
+        cert.failure_probability = 1.0;
+      }
+    }
   }
   if (cert.performed && cert.passed && sel.size() < std::min<index_t>(k, n))
     cert.statement += "; but only " + std::to_string(sel.size()) + " of " + std::to_string(k) +
                       " pairs were found: the window covers the found pairs, not the k-th nearest eigenvalue";
   if (cert.performed && !cert.passed && !not_completed) {
-    if (cert.count_inertia < 0)
+    if (!placed) {
+      warn(c, kNotPlaced);
+      cert.statement += ", but their residuals reach eigenvalues beyond the window's ends";
+    } else if (!flaw.empty()) {
+      warn(c, "certificate failed: " + flaw);
+      cert.statement += "; NOT passed: " + flaw;
+    } else if (!certain) {
+      warn(c, unsure_count(at_a.certain ? cert.upper : cert.lower));
+      cert.statement += "; NOT passed: rounding errors can have changed the counts";
+    } else if (cert.count_inertia < 0)
       warn(c, "certificate failed: the " + cert.method + " check still finds eigenvalues missing near sigma");
     else if (cert.count_inertia < cert.count_found)
       warn(c, "certificate: more computed eigenvalues than inertia allows (duplicates/ghosts) in [" + fmt(cert.lower) +
@@ -936,27 +1392,19 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
   if (!want_cert) cert.note = "disabled by configuration";
   // The certified window of the subspace bound (DESIGN §3.6-8c): counted, or the radius the
   // randomized check cleared (every eigenvalue in it is among the found pairs).
+  const index_t returned = std::min(sel.size(), k);
   if (cert.performed && cert.passed) {
     c.certified = {CertifiedWindow{cert.lower, cert.upper,
                                    cert.count_inertia >= 0 ? cert.count_inertia : cert.count_found}};
-    // Pairs found in the window but not selected (further copies of a multiple eigenvalue cut by k).
-    index_t zd = 0;
-    std::vector<char> chosen(static_cast<std::size_t>(run.all.size()), 0);
-    for (index_t j : select_nearest(run.all.lambda, t.sigma, k, zero_tol, zd)) chosen[static_cast<std::size_t>(j)] = 1;
-    std::vector<index_t> extra;
-    for (index_t j = 0; j < run.all.size(); ++j) {
-      const double l = run.all.lambda[static_cast<std::size_t>(j)];
-      if (!chosen[static_cast<std::size_t>(j)] && std::isfinite(l) && l >= cert.lower && l < cert.upper)
-        extra.push_back(j);
-    }
     DenseMatrix<T>& vectors = unreturned_vectors<T>(c);
-    vectors.resize(n, static_cast<index_t>(extra.size()));
-    c.unreturned_lambda.clear();
-    for (std::size_t i = 0; i < extra.size(); ++i) {
-      std::copy(run.all.x.col(extra[i]), run.all.x.col(extra[i]) + n, vectors.col(static_cast<index_t>(i)));
-      c.unreturned_lambda.push_back(run.all.lambda[static_cast<std::size_t>(extra[i])]);
-    }
+    vectors.resize(n, sel.size() - returned);
+    std::copy(sel.x.data() + n * returned, sel.x.data() + n * sel.size(), vectors.data());
+    c.unreturned_lambda.assign(sel.lambda.begin() + returned, sel.lambda.end());
+    if (c.claim) c.claim->set_windows({claimed}, cert.count_inertia);
   }
+  sel.x.resize_cols(returned);
+  sel.lambda.resize(static_cast<std::size_t>(returned));
+  metrics.resize(static_cast<std::size_t>(returned));
 
   Solution<T> sol;
   sol.eigenvalues = sel.lambda;
@@ -964,9 +1412,22 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
   bool all_ok = static_cast<index_t>(sol.eigenvalues.size()) == k;
   if (!all_ok) warn(c, "only " + std::to_string(sol.eigenvalues.size()) + " of " + std::to_string(k) + " pairs found");
   add_pair_reports<T>(rep, sol.eigenvalues, metrics, cfg.tol, all_ok);
-  rep.success = all_ok && (!cert.performed || cert.passed);
+  rep.success = all_ok && orthonormal && (!cert.performed || cert.passed);
   rep.restarts = run.restarts;
   rep.op_applies = run.applies;
+  // Where the spectrum's scale hides the distances between its eigenvalues, windows do better.
+  if (cert.performed && !rep.success && !not_completed && !inexact_factor(fac.options()) &&
+      (!placed || !certain || !flaw.empty() || !orthonormal ||
+       is_narrow(cert.upper - cert.lower, scale))) {
+    const bool window =
+        certain && cert.count_inertia >= k && cert.count_inertia <= 2 * k + kWindowExtra;
+    over = BandHandOver{false,
+                        true,
+                        run.ritz_hints,
+                        run.all.lambda,
+                        window ? cert.lower : -kInf,
+                        window ? cert.upper : kInf};
+  }
   return sol;
 }
 
@@ -981,7 +1442,10 @@ struct CountPoint {
   bool detection_off = false;  ///< counted without null-pivot detection (dense cluster)
   bool near = false;           ///< K(s) was singular before s moved off an eigenvalue (or s hugs an
                                ///< unsplittable cluster): a valid count, but no place for a shift
+  bool inferred = false;       ///< not counted: known counts on both sides of s agree
 };
+
+enum class Anchor { Centre, Lower, Upper };
 
 /// Part of a target window with exact counts at both ends. want >= 0: the slice is a cluster of
 /// numerically equal eigenvalues (smallest / largest k ending inside it) of which any `want`
@@ -990,6 +1454,15 @@ struct Slice {
   CountPoint lo, hi;
   index_t want = -1;
   double focus = std::numeric_limits<double>::quiet_NaN();
+  /// >= 0: counts have shown that all of the cluster lies in focus -+ proven, as narrow a bracket
+  /// as the factorization resolves; < 0: the run's copies have to show it (check_cluster).
+  double proven = -1.0;
+  /// Shift where neither end of the slice calls for one of its own (anchor_of).
+  Anchor inner = Anchor::Centre;
+  /// Part of a group of close eigenvalues that was cut: solved as a whole if this slice fails.
+  bool cut = false;
+  /// The whole of such a group.
+  bool whole = false;
   index_t count() const { return hi.nu - lo.nu; }
   index_t required() const { return want >= 0 ? want : count(); }
 };
@@ -1013,8 +1486,6 @@ struct Search {
 /// cluster: smallest k, slice cuts) or Below (largest k).
 enum class Side { Above, Below };
 
-enum class Anchor { Centre, Lower, Upper };
-
 /// Bracket of a cluster that counts cannot split: narrower than this fraction of the bracket in
 /// which the same two counts were first seen (the eigenvalues between them are then >= 32x
 /// denser than that bracket suggested; five bisections), or than width_min().
@@ -1022,8 +1493,26 @@ constexpr double kClusterShrink = 1.0 / 32.0;
 /// Smallest / largest: a cluster at the k-th position with more than max(this, k) copies beyond
 /// the k needed is solved partially (any `want` copies of numerically equal eigenvalues).
 constexpr index_t kPartialClusterMin = 16;
-/// Numerically equal: all eigenvalues of a partial cluster within this relative width.
-constexpr double kEqualWidth = 1e-8;
+/// A partial cluster whose eigenvalues differ is solved in full when that costs less than this many
+/// counts (what a cut inside it usually takes) ...
+constexpr double kSplitCounts = 8.0;
+/// ... unless its slice is wider than this times the spread of the eigenvalues found: they are then
+/// too close together, seen from a shift at the slice's centre, for a run to tell apart.
+constexpr double kFarCentre = 1e7;
+/// Counts beside eigenvalues that are not equal: this part of their mean spacing away from them.
+constexpr double kBesideSpacing = 0.4;
+/// Restarts of a run on a cluster or on a slice cut from one. Copies converge in a few, seen from
+/// the cluster (else they are none); eigenvalues hardly farther apart than the factorization
+/// resolves can keep a slice from converging, and all of them together are solved then.
+constexpr index_t kCutRestarts = 100;
+/// Backward error to which the pairs of such a slice, and those next to an end of any slice, are
+/// corrected where that is possible.
+constexpr double kCloseTol = 1e-14;
+/// The ends of a cut cluster's slices, and of the whole cluster in a slice that is wider than
+/// kFarCentre allows: this many times as far from its centre as the nearest count that shows no
+/// more eigenvalues on that side.
+constexpr double kCutReach = 2.0;
+constexpr double kWholeReach = 1e4;
 /// Deflated reruns of a slice: at most this many beyond the initial deficit, and stop after
 /// kStallRounds rounds without a new pair.
 constexpr int kExtraRerunRounds = 4;
@@ -1031,6 +1520,28 @@ constexpr int kMaxRerunRounds = 32;
 constexpr int kStallRounds = 2;
 /// Rerun shift of a multiple eigenvalue: this fraction of the gap to its nearest neighbour away.
 constexpr double kMultipletOffset = 0.01;
+/// The short run at an edge of the zero band (edge_run): pairs to this relative residual, in at
+/// most this many restarts. Its Ritz values only place the first radius (a residual of 5% leaves an
+/// error well below that in theta), and its vectors start the run of the slice. Where k takes
+/// several slices they help none of them: the run then finds only this many pairs, for the radius.
+constexpr index_t kEdgeRunPairs = 32;
+constexpr double kEdgeRunTol = 0.05;
+constexpr index_t kEdgeRunRestarts = 3;
+/// Random part of the start block made from an edge run's vectors: eigenvectors that run missed
+/// must not have to grow from rounding.
+constexpr double kStartNoise = 0.05;
+/// A shift inside a slice moves off an eigenvalue by at most this fraction of the slice's width,
+/// by a tenth of it if K is regular there, and away from the zero band: 115 zeros just above a
+/// slice, nearer to the shift than the eigenvalues at its lower end after a step up, hid two of
+/// those.
+constexpr double kShiftRoom = 0.01;
+/// A shift whose rounding errors, u |shift - centre|, are more than this part of the resolution
+/// measured with it is too far from the centre to measure it.
+constexpr double kFarShift = 0.125;
+/// The shift for the copies of a proven cluster: at most this part of its half width from its focus
+/// (2 resolutions where that is kEqualResolutions of them). At the edge, eigenvalues 16 resolutions
+/// from those of the check were returned.
+constexpr double kProvenRoom = 2.0 / kEqualResolutions;
 /// Multi-process solves: the smallest slice a window is cut into so that every helper gets one
 /// (the cost model's own minimum, steps.cpp kMinSlice).
 constexpr index_t kHelperMinSlice = 16;
@@ -1048,6 +1559,14 @@ struct Pool {
 /// A target window: [lo, hi] with exact counts; want >= 0 marks a partial cluster (see Slice).
 using Window = Slice;
 
+/// What a run on a partial cluster showed. equal: all of its eigenvalues lie in centre -+ width;
+/// otherwise centre is the mean of the eigenvalues found, spread how far they are apart, and width
+/// half the width below which eigenvalues there count as equal.
+struct ClusterCheck {
+  bool equal = false;
+  double centre = 0.0, width = 0.0, spread = 0.0;
+};
+
 template <class T>
 class WindowSolver {
  public:
@@ -1062,22 +1581,43 @@ class WindowSolver {
         scale_(scale),
         est_(est),
         n_(pencil.order()) {
-    cost_ = make_cost_model(fac.estimate(), n_, fac.options().threads, is_complex_v<T>);
+    cost_ = make_cost_model(fac.estimate(), mumps_input_size(pencil, fac.stats().complex_form), n_,
+                            fac.options().threads, is_complex_v<T>);
+    diag_ = b_diagonal(pencil_);
+    least_diag_ = *std::min_element(diag_.begin(), diag_.end());
   }
 
   Solution<T> solve();
-  /// Nearest target with a zero band: the k nearest sigma outside the band, from windows
-  /// [sigma - r, sigma + r] minus the band; r0 (> 0) is the first radius tried.
-  void set_nearest_radius(double r0) { nearest_r0_ = r0; }
+  /// Before solve(): see width_of().
+  void set_by_scale() { by_scale_ = true; }
+  /// Nearest target with a zero band, or whose plain run got no certificate: the k nearest sigma
+  /// (outside the band), from windows [sigma - r, sigma + r] (minus the band). plain: what the
+  /// plain run found, if there was one.
+  void set_nearest(const BandHandOver& plain) { plain_ = plain; }
   /// Helper process side (slice_on_helper, DESIGN §3.9): one slice the leader planned, solved on
   /// this object's factorization by run_slice; its pairs, report and warnings.
   SliceReply<T> run_remote(const SliceTask& t);
 
  private:
-
   // ---- counts and cuts
-  CountPoint count(double s, double outward);
+  /// max_step bounds the first moves of a point where K is singular (count_below); in_gap: s was
+  /// placed between eigenvalues, and is counted there without null-pivot detection before it moves.
+  CountPoint count(double s, double outward, double max_step = kInf, bool in_gap = false);
+  /// The count at s itself, without null-pivot detection: exact unless an eigenvalue lies within a
+  /// few resolutions of the factorization (cluster_split.hpp) of s. For points among eigenvalues
+  /// closer than the detection threshold. Exactly singular K: at another point within |room| of s,
+  /// and where all of them are, as count(), outward in the direction of room.
+  CountPoint count_inside(double s, double room);
+  /// count(), but without a factorization where known counts on both sides of s agree.
+  CountPoint count_or_infer(double s, double outward, double max_step = kInf, bool in_gap = false);
   void remember(const CountPoint& p);
+  /// Checks the counts at the ends of the windows where rounding errors can have changed them
+  /// (count_needs_check), and corrects them (check_count). false: one of them stays open. around:
+  /// the width of the group of eigenvalues that the windows are parts of.
+  bool check_ends(std::vector<Window>& windows, double around = 0.0);
+  /// Whether all pairs found in w belong to eigenvalues in w, as far as rounding errors at its ends
+  /// make that a question (pairs_outside).
+  bool pairs_proven(const Window& w);
   CountPoint minus_inf() const { return {-kInf, 0, false, false}; }
   CountPoint plus_inf() const { return {kInf, n_, false, false}; }
   double width_min(double x, double y) const {
@@ -1087,11 +1627,53 @@ class WindowSolver {
   Search find_count(const CountPoint& a, const CountPoint& b, index_t g_lo, index_t g, index_t g_hi, double start,
                     Side side, double guess = std::numeric_limits<double>::quiet_NaN());
   CountPoint gap_point(const CountPoint& p, double dir, const CountPoint& limit);
+  // ---- the export of the certificate (Ctx::claim)
+  void keep_factors(const CountPoint& p) {
+    if (c_.claim) c_.claim->keep(c_, fac_, p.s);
+  }
+  void claim_windows(const std::vector<Window>& windows, const std::vector<double>& lambda);
   std::vector<Slice> plan(const Window& w);
+  /// Eigenvalues beyond k that cost less than one more count.
+  index_t cut_slack() const;
+  /// The windows for `need` eigenvalues above a (smallest k) or below b (largest k) when the search
+  /// for the cut ended at r.
+  std::vector<Window> end_windows(const CountPoint& a, const CountPoint& b, const Search& r,
+                                  index_t need);
+  /// The windows that replace a partial cluster whose eigenvalues are not all equal; empty: solve
+  /// all of them.
+  std::vector<Window> split_cluster(const Window& w, const ClusterCheck& c);
+  /// Whether the pairs of the pool in w (from the slices `from`; empty: all) belong to eigenvalues
+  /// in w - the condition under which their number proves that none is missing.
+  /// corrections: how often pairs that fail may be corrected (correct_at): they are then no longer
+  /// orthogonal to the others (make_independent()).
+  bool pairs_inside(const Window& w, const std::vector<std::size_t>& from = {},
+                    int corrections = 2);
+  /// How far from l an eigenvalue can be, by the residual of the pair (l, x).
+  double reach_of(const T* x, const T* ax, const T* bx, double l) const {
+    return residual_reach(n_, x, ax, bx, l, diag_);
+  }
+  /// One application of K(end)^-1 B to these columns of the pool, all with eigenvalues near `end`;
+  /// kept if none of them leaves w. False: they are as before.
+  bool correct_at(const CountPoint& end, const Window& w, const std::vector<index_t>& cols);
+  bool apply_inverse(double shift, const DenseMatrix<T>& x, Block<T>& blk) {
+    return inverse_step(c_, fac_, pencil_, shift, x, blk);
+  }
+  /// w with its ends moved towards `centre`, where known counts allow it, to `reach` times the
+  /// distance of the nearest point that has the end's count.
+  Window drawn_in(const Window& w, double centre, double reach);
+  /// The nearest target's window ends sigma -+ r around the zero band [neg, pos] (both counted), or
+  /// without a band.
+  std::pair<CountPoint, CountPoint> nearest_ends(const CountPoint& neg, const CountPoint& pos);
+  std::pair<CountPoint, CountPoint> nearest_ends();
+  void edge_run(const CountPoint& edge, double dir, index_t beyond);
   Anchor anchor_of(const Slice& s) const;
+  /// How far from zero the factorization at `edge`, next to it, moves eigenvalues that are zero.
+  double zero_resolution(const CountPoint& edge);
+  /// The shift of a slice solved from its centre.
+  double centre_of(const Slice& s) const;
   // ---- runs
-  bool run_slice(const Slice& s, index_t id);
-  /// Every slice of slices_: by solve_here(i, full) on the leader, and - in a multi-process solve
+  bool run_slice(const Slice& s, index_t id, ClusterCheck* cluster = nullptr);
+  /// Every slice of slices_: by solve_here(i) on the leader, and - in a multi-process solve
   /// - by the helpers that the memory budget leaves room for (DESIGN §3.9).
   template <class Here>
   void solve_slices(Here& solve_here);
@@ -1109,13 +1691,25 @@ class WindowSolver {
   void parallel_note(const std::string& why);
   SliceTask task_of(std::size_t i, double need_bytes, double share_bytes) const;
   void merge_remote(std::size_t i, int h, SliceReply<T>& r);
+  /// Computed eigenvalues of slice s within this distance of one near l are taken for its copies.
+  double copy_width(double l, const Slice& s) const {
+    return std::min(kEqualWidth * std::max(scale_, std::abs(l)), kCopyFraction * width_of(s));
+  }
+  /// Width of a slice for the distances that must be small against it (steps of a shift or a count,
+  /// the resolution of an end); infinite: they follow the scale of the spectrum alone.
+  double width_of(const Slice& s) const { return by_scale_ ? kInf : s.hi.s - s.lo.s; }
   double multiplet_shift(const Block<T>& sel, const Slice& s, std::vector<double>& tried) const;
   double multiplet_rerun_shift(double mean, const Block<T>& sel, const Slice& s) const;
-  bool cluster_verified(const Slice& s, const std::vector<double>& lambda, double& mean, double& delta);
+  ClusterCheck check_cluster(const Slice& s, const Block<T>& sel,
+                             const std::vector<index_t>& copies);
   void reserve_pool(index_t pairs);
   void append_to_pool(const Block<T>& blk, const std::vector<PairMetrics>& m, index_t id);
   void compact_pool(const std::vector<char>& drop);
   index_t deduplicate();
+  /// Makes these pairs of the pool B-orthonormal if their loss exceeds `allowed`
+  /// (orthonormalize_b); those that depend on more accurate ones are removed. True: the pool has
+  /// changed.
+  bool make_independent(const std::vector<index_t>& pairs, double allowed, double& loss);
   bool in_band(double l) const { return band_ >= 0.0 && l > band_lo_ && l < band_hi_; }
   double factorize_anchor(const CountPoint& p, bool& detection_off);
 
@@ -1130,14 +1724,22 @@ class WindowSolver {
   index_t n_;
   CostModel cost_;
   index_t c_target_ = 0, c_max_ = 0;
+  bool by_scale_ = false;             ///< see width_of()
   double band_ = -1.0;                ///< zero band half-width (zero_filter_tol * scale), < 0: none
   double band_lo_ = 0.0, band_hi_ = 0.0;  ///< the band as counted: (band_lo_, band_hi_) is excluded
+  std::vector<double> diag_;              ///< diag(B)
+  double least_diag_ = 1.0;               ///< its smallest entry
   std::vector<CountPoint> known_;     ///< every count evaluated (or certified), ascending in s
   std::vector<Slice> slices_;
   std::vector<SliceReport> reports_;  ///< per slice
   Pool<T> pool_;
   index_t restarts_ = 0, applies_ = 0;
-  double nearest_r0_ = -1.0;
+  BandHandOver plain_;                 ///< nearest target: see set_nearest()
+  std::vector<EdgeRun<T>> edge_runs_;  ///< nearest target: the runs at the band's edges
+  std::vector<std::pair<double, CheckedCount>> checked_;  ///< the ends that check_ends() checked
+  std::vector<double> sound_;  ///< the ends that it takes as they were counted
+  /// Smallest / largest: the two ends of the zero band where the target reaches across it.
+  std::vector<CountPoint> band_ends_;
 };
 
 template <class T>
@@ -1151,16 +1753,166 @@ void WindowSolver<T>::remember(const CountPoint& p) {
 }
 
 template <class T>
-CountPoint WindowSolver<T>::count(double s, double outward) {
+CountPoint WindowSolver<T>::count(double s, double outward, double max_step, bool in_gap) {
   for (const auto& p : known_)
     if (p.s == s) return p;
-  const double step = 1e-10 * std::max(scale_, std::abs(s));
+  const double step = std::min(1e-10 * std::max(scale_, std::abs(s)), max_step);
   bool off = false, near = false;
-  const index_t nu = count_below(c_, counts_, s, outward, step, &off, false, &near);
+  const index_t nu = count_below(c_, counts_, s, outward, step, &off, in_gap, &near);
   const CountPoint p{s, nu, off, near};
   remember(p);
   event(c_, "count", {{"s", s}, {"nu", static_cast<std::int64_t>(nu)}, {"near_eigenvalue", near}});
   return p;
+}
+
+template <class T>
+CountPoint WindowSolver<T>::count_inside(double s, double room) {
+  for (const auto& p : known_)
+    if (p.s == s) return p;
+  for (const double part : {0.0, 0.37, -0.41, 0.83}) {  // an exactly zero pivot: beside it
+    const double x = s + part * room;
+    const Inertia in = counts_.count(c_, x, /*detection=*/false);
+    if (!in.valid) continue;
+    const CountPoint p{x, in.neg, true, false};
+    remember(p);
+    event(c_, "count",
+          {{"s", x}, {"nu", static_cast<std::int64_t>(p.nu)}, {"near_eigenvalue", false}});
+    return p;
+  }
+  return count(s, room < 0 ? -1.0 : +1.0, std::abs(room));
+}
+
+// nu does not decrease with s, so two known counts that agree fix it between them (0 and n beyond
+// the ends of the spectrum). A count is wrong only about eigenvalues within rounding of its point
+// (steps.cpp count_below), and the same holds for what follows from it. For a semidefinite A the
+// count below the band says that nothing is there: no second count further out is needed.
+template <class T>
+CountPoint WindowSolver<T>::count_or_infer(double s, double outward, double max_step, bool in_gap) {
+  index_t below = 0, above = n_;
+  for (const auto& p : known_) {
+    if (p.s == s) return p;
+    if (p.s < s) below = std::max(below, p.nu);
+    if (p.s > s) above = std::min(above, p.nu);
+  }
+  if (below != above) return count(s, outward, max_step, in_gap);
+  const CountPoint p{s, below, false, false, true};
+  remember(p);
+  event(c_, "count_inferred", {{"s", s}, {"nu", static_cast<std::int64_t>(below)}});
+  return p;
+}
+
+/// check_ends(): this part of a negligible error (count_needs_check) is roundoff.
+constexpr double kSpreadCopies = 1e-6;
+
+template <class T>
+bool WindowSolver<T>::check_ends(std::vector<Window>& windows, double around) {
+  bool certain = true;
+  // The count at s if checked counts prove it: none below or all below, or the same on both sides.
+  const auto proven = [&](double s) {
+    CheckedCount below{true, 0, 0.0}, above{true, n_, 0.0};
+    for (const auto& [at, k] : checked_) {
+      if (!k.certain) continue;
+      if (at < s && k.nu >= below.nu) below = k;
+      if (at > s && k.nu <= above.nu) above = k;
+    }
+    return CheckedCount{below.nu == above.nu, below.nu, std::max(below.error, above.error)};
+  };
+  const auto check_end = [&](CountPoint p, double width) {
+    const auto known = std::find_if(checked_.begin(), checked_.end(),
+                                    [&](const auto& q) { return q.first == p.s; });
+    CheckedCount k;
+    if (known != checked_.end()) {
+      k = known->second;
+    } else {
+      if (std::find(sound_.begin(), sound_.end(), p.s) != sound_.end()) return;
+      bool sound = !count_needs_check(c_, pencil_, p.s, p.detection_off, width);
+      if (!sound) {
+        k = proven(p.s);
+        if (!k.certain) k = check_count(c_, pencil_, fac_, p.s, p.nu);
+        // Among copies that rounding has spread nothing tells which are on which side, and nothing
+        // needs to if the errors are at the level of roundoff, seen from the group.
+        sound = !k.certain && around > 0.0 &&
+                !count_needs_check(c_, pencil_, p.s, false, kSpreadCopies * around);
+      }
+      if (sound) {
+        sound_.push_back(p.s);
+        return;
+      }
+      checked_.emplace_back(p.s, k);
+    }
+    if (!k.certain) {
+      const std::string why = unsure_count(p.s);
+      const auto& said = c_.rep.warnings;
+      if (std::find(said.begin(), said.end(), why) == said.end()) warn(c_, why);
+      certain = false;
+    }
+    if (k.nu == p.nu) return;
+    for (CountPoint& q : known_)
+      if (q.s == p.s) q.nu = k.nu;
+    for (CountPoint& q : band_ends_)
+      if (q.s == p.s) q.nu = k.nu;
+    for (Window& w : windows)
+      for (CountPoint* q : {&w.lo, &w.hi})
+        if (q->s == p.s) q->nu = k.nu;
+  };
+  std::vector<std::pair<CountPoint, double>> ends, outer;  // with the width of the window
+  const bool smallest = c_.cfg.target.mode == TargetMode::Smallest;
+  double reach = 0.0;
+  for (const Window& w : windows) {
+    for (const double s : {w.lo.s, w.hi.s})
+      if (std::isfinite(s)) reach = std::max(reach, std::abs(s));
+    if (w.want >= 0) {
+      // The near end of a cluster says that nothing lies between it and the window or the zero band
+      // before it. Where it is the end of that window as well, the narrower of the two decides.
+      const CountPoint& p = smallest ? w.lo : w.hi;
+      if (std::isfinite(p.s)) outer.emplace_back(p, std::abs(p.s));
+      continue;
+    }
+    // An open window: its eigenvalues reach as far as its one end is from zero.
+    const double lo = w.lo.s, hi = w.hi.s;
+    const double width = std::isfinite(hi - lo) ? hi - lo
+                         : std::isfinite(lo)    ? std::abs(lo)
+                                                : std::abs(hi);
+    for (const CountPoint& p : {w.lo, w.hi})
+      if (std::isfinite(p.s)) ends.emplace_back(p, width);
+  }
+  // Eigenvalues on the wrong side of an end of the zero band would pass for zeros.
+  for (const CountPoint& p : band_ends_) outer.emplace_back(p, std::max(reach, std::abs(p.s)));
+  ends.insert(ends.end(), outer.begin(), outer.end());
+  // First the end whose factors are held, last those whose counts follow from others.
+  const double held = c_.held.shift;
+  const auto rank = [&](const CountPoint& p) { return p.s == held ? 0 : p.inferred ? 2 : 1; };
+  std::stable_sort(ends.begin(), ends.end(), [&](const auto& p, const auto& q) {
+    return rank(p.first) < rank(q.first);
+  });
+  for (const auto& [p, width] : ends) check_end(p, width);
+  for (Window& w : windows)
+    if (w.count() < std::max<index_t>(w.want, 0)) {  // the other end of a cluster is not checked
+      certain = false;
+      w.hi.nu = w.lo.nu + std::max<index_t>(w.want, 0);
+    }
+  return certain;
+}
+
+template <class T>
+bool WindowSolver<T>::pairs_proven(const Window& w) {
+  for (const auto& [s, count] : checked_) {
+    if (w.want >= 0 || !(count.error > 0.0) || (s != w.lo.s && s != w.hi.s)) continue;
+    std::vector<double> lambda;
+    std::vector<index_t> cols;
+    for (index_t j = 0; j < pool_.used; ++j) {
+      const double l = pool_.lambda[static_cast<std::size_t>(j)];
+      if (l < w.lo.s || l > w.hi.s) continue;
+      lambda.push_back(l);
+      cols.push_back(j);
+    }
+    DenseMatrix<T> x(n_, static_cast<index_t>(cols.size()));
+    for (std::size_t j = 0; j < cols.size(); ++j)
+      std::copy_n(pool_.x.col(cols[j]), n_, x.col(static_cast<index_t>(j)));
+    if (pairs_outside(c_, pencil_, fac_, s, s == w.lo.s ? 1.0 : -1.0, count.error, lambda, x) > 0)
+      return false;
+  }
+  return true;
 }
 
 template <class T>
@@ -1293,21 +2045,92 @@ CountPoint WindowSolver<T>::gap_point(const CountPoint& p, double dir, const Cou
       if (it->s < p.s && it->s > limit.s && !consider(*it)) break;
   }
   if (next.s == limit.s && std::isfinite(limit.s) && limit.nu == p.nu) far = limit;  // the gap reaches limit
-  auto middle = [&](double x) {
-    const CountPoint m{0.5 * (p.s + x), p.nu, false, false};
+  auto middle = [&](const CountPoint& q) {
+    const CountPoint m{0.5 * (p.s + q.s), p.nu, p.detection_off || q.detection_off, false};
     remember(m);
     return m;
   };
-  if (far.s != p.s) return middle(far.s);
+  if (far.s != p.s) return middle(far);
   double delta = std::isfinite(next.s) ? 0.5 * std::abs(next.s - p.s) : expansion_step();
   for (int t = 0; t < 3; ++t) {
-    const CountPoint q = count(p.s + dir * delta, dir);
-    if (q.nu == p.nu && dir * (q.s - p.s) > 0) return middle(q.s);
+    const CountPoint q = count(p.s + dir * delta, dir, delta);
+    if (q.nu == p.nu && dir * (q.s - p.s) > 0) return middle(q);
     delta *= 0.25;
   }
   CountPoint out = p;
   out.near = true;
   return out;
+}
+
+// The windows as the export claims them. An end of a one-ended target with nothing beyond it is
+// open, and so is an inferred one of a nearest target: the counts it was inferred from say that no
+// eigenvalue lies beyond. Any other inferred end gets a factorization of its own (ClaimExport). A
+// partial cluster is left out: its eigenvalues are counted by nobody; what the claim says is that
+// all others before it are there (an empty window if there are none). lambda: the pairs found in
+// the windows.
+template <class T>
+void WindowSolver<T>::claim_windows(const std::vector<Window>& windows,
+                                    const std::vector<double>& lambda) {
+  if (!c_.claim) return;
+  const TargetMode mode = c_.cfg.target.mode;
+  auto end = [&](const CountPoint& p, double width) {
+    const bool at_cluster = std::any_of(windows.begin(), windows.end(), [&](const Window& w) {
+      return w.want >= 0 && (w.lo.s == p.s || w.hi.s == p.s);
+    });
+    const double d = 2.0 * end_resolution(scale_, p.s, width);
+    const bool pair =
+        std::any_of(lambda.begin(), lambda.end(), [&](double l) { return std::abs(l - p.s) <= d; });
+    return ClaimEnd{p.s, p.nu, p.near || p.detection_off || pair, at_cluster};
+  };
+  auto claim = [&](const CountPoint& lo, const CountPoint& hi) {
+    const bool nothing_below = lo.nu == 0 && (mode == TargetMode::Smallest || lo.inferred);
+    const bool nothing_above = hi.nu == n_ && (mode == TargetMode::Largest || hi.inferred);
+    const CountPoint a = nothing_below ? minus_inf() : lo, b = nothing_above ? plus_inf() : hi;
+    const double width = by_scale_ ? kInf : b.s - a.s;
+    return ClaimWindow{end(a, width), end(b, width)};
+  };
+  std::vector<ClaimWindow> claims;
+  std::string note;
+  for (const Window& w : windows)
+    if (w.want < 0) claims.push_back(claim(w.lo, w.hi));
+  for (const Window& w : windows) {
+    if (w.want < 0) continue;
+    note = "the cluster [" + fmt(w.lo.s) + ", " + fmt(w.hi.s) +
+           "], in which the target ends, is outside the window";
+    // The claim ends below the cluster, or above it.
+    const bool below = mode != TargetMode::Largest;
+    if (std::any_of(windows.begin(), windows.end(),
+                    [&](const Window& v) { return below ? v.hi.s == w.lo.s : v.lo.s == w.hi.s; }))
+      continue;
+    const double edge = below ? band_hi_ : band_lo_;
+    CountPoint stop = below ? w.lo : w.hi;
+    if (!(band_ >= 0 && (below ? stop.s >= edge : stop.s <= edge))) {
+      claims.push_back(below ? claim(minus_inf(), stop) : claim(stop, plus_inf()));
+      continue;
+    }
+    if (stop.s == edge) {
+      // No count separates the cluster's window from the band. Those that proved the cluster to lie
+      // in focus -+ proven also show that nothing lies between the band and there: half of that.
+      const double near = below ? w.focus - w.proven : w.focus + w.proven;
+      if (!(w.proven >= 0 && (below ? near > edge : near < edge))) continue;
+      stop = {0.5 * (edge + near), stop.nu, false, false, true};
+    }
+    const CountPoint beside = count(edge, below ? -1.0 : +1.0);  // known: no factorization
+    claims.push_back(below ? claim(beside, stop) : claim(stop, beside));
+  }
+  std::sort(claims.begin(), claims.end(),
+            [](const ClaimWindow& p, const ClaimWindow& q) { return p.lower.s < q.lower.s; });
+  // Windows with no eigenvalue between them are one (beside a zero band without eigenvalues, or
+  // where a cluster was cut), and so are those that overlap: a cluster whose ends were drawn in no
+  // longer begins where the window before it ends.
+  std::vector<ClaimWindow> merged;
+  for (const ClaimWindow& w : claims) {
+    if (merged.empty() || merged.back().upper.nu < w.lower.nu)
+      merged.push_back(w);
+    else if (merged.back().upper.s < w.upper.s)
+      merged.back().upper = w.upper;
+  }
+  c_.claim->set_windows(std::move(merged), static_cast<index_t>(lambda.size()), std::move(note));
 }
 
 // Cuts window w into slices of at most c_max_ eigenvalues (aiming at c_target_), marching upward
@@ -1317,7 +2140,7 @@ template <class T>
 std::vector<Slice> WindowSolver<T>::plan(const Window& w) {
   const CountPoint& a = w.lo;
   const CountPoint& b = w.hi;
-  if (w.want >= 0) return {Slice{a, b, w.want, w.focus}};
+  if (w.want >= 0) return {w};
   std::vector<CountPoint> cuts{a};
   CountPoint cur = a;
   auto next_cut = [&](index_t remaining) {
@@ -1349,7 +2172,320 @@ std::vector<Slice> WindowSolver<T>::plan(const Window& w) {
   std::vector<Slice> out;
   for (std::size_t i = 0; i + 1 < cuts.size(); ++i)
     if (cuts[i + 1].nu > cuts[i].nu) out.push_back({cuts[i], cuts[i + 1]});
+  // Only the slice at the window's far end can reach across an empty gap.
+  if (!out.empty() && w.inner == Anchor::Upper) out.front().inner = w.inner;
+  if (!out.empty() && w.inner == Anchor::Lower) out.back().inner = w.inner;
+  for (Slice& s : out) s.cut = w.cut;
   return out;
+}
+
+template <class T>
+index_t WindowSolver<T>::cut_slack() const {
+  const index_t k = c_.cfg.target.k;
+  return std::clamp<index_t>(
+      static_cast<index_t>(cost_.t_factor /
+                           std::max(cost_.marginal_pair(std::min(k, c_target_)), 1e-300)),
+      1, std::max<index_t>(16, k));
+}
+
+// One window up to (from) the cut r.p - or, where the k-th eigenvalue lies in a cluster with many
+// more copies than needed, a window for what lies before the cluster and a partial cluster window.
+template <class T>
+std::vector<Window> WindowSolver<T>::end_windows(const CountPoint& a, const CountPoint& b,
+                                                 const Search& r, index_t need) {
+  const index_t enough = std::max(kPartialClusterMin, need);
+  std::vector<Window> out;
+  if (c_.cfg.target.mode == TargetMode::Smallest) {
+    const index_t g = a.nu + need;  // nu(U) >= g
+    if (!(r.cluster && r.cl_hi.nu - g > enough)) return {Window{a, r.p}};
+    const CountPoint below = gap_point(r.cl_lo, -1.0, a);
+    if (below.nu > a.nu) out.push_back({a, below});
+    out.push_back({below, r.p, g - below.nu, 0.5 * (r.cl_lo.s + r.cl_hi.s)});
+  } else {
+    const index_t g = b.nu - need;  // nu(L) <= g
+    if (!(r.cluster && g - r.cl_lo.nu > enough)) return {Window{r.p, b}};
+    const CountPoint above = gap_point(r.cl_hi, +1.0, b);
+    if (b.nu > above.nu) out.push_back({above, b});
+    out.push_back({r.p, above, above.nu - g, 0.5 * (r.cl_lo.s + r.cl_hi.s)});
+  }
+  return out;
+}
+
+template <class T>
+Window WindowSolver<T>::drawn_in(const Window& w, double centre, double reach) {
+  Window out = w;
+  for (const double dir : {-1.0, 1.0}) {
+    CountPoint& end = dir < 0 ? out.lo : out.hi;
+    double nearest = dir * (end.s - centre);
+    for (const auto& q : known_)
+      if (q.nu == end.nu && dir * (q.s - centre) > 0)
+        nearest = std::min(nearest, dir * (q.s - centre));
+    if (!(nearest > 0 && reach * nearest < dir * (end.s - centre))) continue;
+    end = {centre + dir * reach * nearest, end.nu, false, false, true};
+    remember(end);
+  }
+  return out;
+}
+
+// As many orthonormal vectors with Ritz values in w as w has eigenvalues do not prove that all of
+// them are found: a vector accepted with a residual of tol * scale can belong to an eigenvalue just
+// beyond an end of w and have its Ritz value just inside. Ends in a wide gap leave no room for
+// that, ends between close eigenvalues do (scale 4e7, a cut 1e-9 from the next eigenvalues: 8 of 28
+// pairs were theirs, and 8 eigenvalues of the window were missing). An eigenvalue lies within the
+// residual of each pair, measured in the norm of B^-1 (here diag(B)^-1, with kResidualReach). Where
+// that reaches beyond an end, a count there has to show that no eigenvalue lies between.
+// If it does not, the pairs next to that end are corrected with the factorization there: among
+// eigenvalues that are close together, seen from the slice's own shift, the run cannot separate
+// them any better.
+template <class T>
+bool WindowSolver<T>::pairs_inside(const Window& w, const std::vector<std::size_t>& from,
+                                   int corrections) {
+  constexpr index_t kChunk = 32;
+  for (int round = 0;; ++round) {
+    // The residuals known already, with the smallest entry of diag(B), settle most pairs (x is
+    // B-normalized); only the others are looked at closer.
+    std::vector<index_t> cols;
+    for (index_t j = 0; j < pool_.used; ++j) {
+      const auto q = static_cast<std::size_t>(j);
+      const double l = pool_.lambda[q];
+      const auto id = static_cast<std::size_t>(pool_.slice[q]);
+      if (l < w.lo.s || l > w.hi.s ||
+          (!from.empty() && std::find(from.begin(), from.end(), id) == from.end()))
+        continue;
+      const double reach = kResidualReach * pool_.metrics[q].abs_residual / std::sqrt(least_diag_);
+      if (!(reach <= l - w.lo.s && reach <= w.hi.s - l)) cols.push_back(j);
+    }
+    if (cols.empty()) return true;
+    double below = 0.0, above = 0.0;  // how far beyond the ends an eigenvalue can lie
+    std::vector<index_t> at_lo, at_hi;
+    for (std::size_t first = 0; first < cols.size(); first += kChunk) {
+      const auto m = static_cast<index_t>(std::min<std::size_t>(kChunk, cols.size() - first));
+      DenseMatrix<T> x(n_, m), ax, bx;
+      for (index_t j = 0; j < m; ++j) std::copy_n(pool_.x.col(cols[first + j]), n_, x.col(j));
+      apply_block(&pencil_.a(), x, ax);
+      apply_block(pencil_.b(), x, bx);
+      for (index_t j = 0; j < m; ++j) {
+        const index_t col = cols[first + static_cast<std::size_t>(j)];
+        const double l = pool_.lambda[static_cast<std::size_t>(col)];
+        const double reach = reach_of(x.col(j), ax.col(j), bx.col(j), l);
+        if (!std::isfinite(reach)) return false;
+        if (reach > l - w.lo.s) at_lo.push_back(col);
+        if (reach > w.hi.s - l) at_hi.push_back(col);
+        below = std::max(below, reach - (l - w.lo.s));
+        above = std::max(above, reach - (w.hi.s - l));
+      }
+    }
+    const auto clear = [&](const CountPoint& end, double dir, double reach) {
+      if (!(reach > 0.0) || end.nu == (dir < 0 ? 0 : n_)) return true;
+      for (const auto& q : known_)
+        if (q.nu == end.nu && dir * (q.s - end.s) >= reach) return true;
+      try {
+        return count(end.s + dir * reach, dir, reach).nu == end.nu;
+      } catch (const Error& e) {
+        if (e.code() == Error::Code::Internal) throw;
+        return false;
+      }
+    };
+    const bool lo = clear(w.lo, -1.0, below), hi = clear(w.hi, +1.0, above);
+    event(c_, "pairs_inside",
+          {{"lower", w.lo.s},
+           {"upper", w.hi.s},
+           {"pairs", static_cast<std::int64_t>(cols.size())},
+           {"reach_below", below},
+           {"reach_above", above},
+           {"inside", lo && hi}});
+    if (lo && hi) return true;
+    if (round >= corrections || (!lo && !correct_at(w.lo, w, at_lo)) ||
+        (!hi && !correct_at(w.hi, w, at_hi)))
+      return false;
+  }
+}
+
+template <class T>
+bool WindowSolver<T>::correct_at(const CountPoint& end, const Window& w,
+                                 const std::vector<index_t>& cols) {
+  const auto m = static_cast<index_t>(cols.size());
+  Block<T> blk;
+  blk.x.resize(n_, m);
+  std::vector<PairMetrics> metrics;
+  try {
+    bool off = false;
+    const double s = factorize_anchor(end, off);
+    PhaseScope phase(c_.clock, Phase::Verify);
+    DenseMatrix<T> x(n_, m);
+    for (index_t j = 0; j < m; ++j) std::copy_n(pool_.x.col(cols[j]), n_, x.col(j));
+    if (!apply_inverse(s, x, blk)) return false;
+    metrics = block_metrics(blk, n2a_, n2b_);
+  } catch (const Error& e) {
+    if (e.code() == Error::Code::Internal) throw;
+    return false;
+  }
+  applies_ += m;
+  for (index_t j = 0; j < m; ++j)
+    if (!(blk.lambda[j] >= w.lo.s && blk.lambda[j] <= w.hi.s) || in_band(blk.lambda[j]) ||
+        !(metrics[j].backward_error <= c_.cfg.tol))
+      return false;
+  for (index_t j = 0; j < m; ++j) {
+    const auto q = static_cast<std::size_t>(cols[j]);
+    std::copy_n(blk.x.col(j), n_, pool_.x.col(cols[j]));
+    pool_.lambda[q] = blk.lambda[j];
+    pool_.metrics[q] = metrics[j];
+  }
+  return true;
+}
+
+// find_count takes eigenvalues for a cluster after a few bisections that do not split them. If the
+// run on the cluster finds that they differ, the cut is searched between them, down to the width
+// that the factorization resolves (split_search). It starts from every count made so far, among
+// them the two that check_cluster placed around the eigenvalues found. What cannot be split at that
+// width is a cluster after all, now with the bracket that proves it.
+template <class T>
+std::vector<Window> WindowSolver<T>::split_cluster(const Window& given, const ClusterCheck& c) {
+  const Window w = drawn_in(given, c.centre, kCutReach);
+  const bool smallest = c_.cfg.target.mode == TargetMode::Smallest;
+  const index_t extra = w.count() - w.want;
+  const bool far = given.hi.s - given.lo.s > kFarCentre * c.spread;
+  const double in_full =
+      static_cast<double>(extra) * cost_.marginal_pair(std::min(w.count(), c_target_));
+  if (!far && in_full < kSplitCounts * cost_.t_factor) return {};
+  SplitProblem p;
+  const index_t slack = cut_slack();
+  if (smallest) {
+    p.g_lo = w.lo.nu + w.want;
+    p.g_hi = std::min(p.g_lo + slack, w.hi.nu - 1);
+  } else {
+    p.g_hi = w.hi.nu - w.want;
+    p.g_lo = std::max(p.g_hi - slack, w.lo.nu + 1);
+  }
+  p.centre = c.centre;
+  p.width = 2.0 * c.width;
+  // No more counts than what solving the whole group costs, where that is a way out.
+  if (!far)
+    p.max_counts = static_cast<int>(
+        std::min<double>(in_full / std::max(cost_.t_factor, 1e-300), kMaxSplitCounts));
+  CountPoint lo = w.lo, hi = w.hi, cut;
+  bool found = false;
+  for (const auto& q : known_) {
+    if (!(q.s > w.lo.s && q.s < w.hi.s)) continue;
+    if (q.nu < p.g_lo) {
+      lo = q;
+    } else if (q.nu <= p.g_hi) {
+      // The point nearest to the rest of the group: farthest from the eigenvalues of the window.
+      if (!found || smallest) cut = q;
+      found = true;
+    } else {
+      hi = q;
+      break;
+    }
+  }
+  // A cut that check_cluster placed right beside an eigenvalue is a poor shift: a better one is
+  // searched between it and the rest of the group.
+  const bool beside = found && std::abs(cut.s - c.centre) <= 1.5 * c.width;
+  int counts = 0;
+  if (!found || beside) {
+    if (beside) (smallest ? lo : hi) = cut;
+    p.lo = {lo.s, lo.nu};
+    p.hi = {hi.s, hi.nu};
+    std::vector<CountPoint> made{lo, hi};
+    const SplitResult r = split_search(p, [&](double s, double room) {
+      made.push_back(count_inside(s, room));
+      return SplitPoint{made.back().s, made.back().nu};
+    });
+    counts = r.counts;
+    const auto point = [&](const SplitPoint& q) {
+      return *std::find_if(made.begin(), made.end(),
+                           [&](const CountPoint& m) { return m.s == q.s && m.nu == q.nu; });
+    };
+    if (r.split) {
+      found = true;
+      cut = point(r.cut);
+    } else if (!found) {
+      lo = point(r.lo);
+      hi = point(r.hi);
+    }
+  }
+  event(c_, "cluster_split",
+        {{"lower", w.lo.s},
+         {"upper", w.hi.s},
+         {"eigenvalues", static_cast<std::int64_t>(w.count())},
+         {"centre", c.centre},
+         {"spread", c.spread},
+         {"equal_width", p.width},
+         {"split", found},
+         {"cut", found ? cut.s : 0.5 * (lo.s + hi.s)},
+         {"counts", static_cast<std::int64_t>(counts)}});
+  std::vector<Window> out;
+  if (found) {
+    // The shift at the cut: its factorization is there, and only the slice's side of it is asked
+    // for.
+    out.push_back(smallest ? Window{w.lo, cut} : Window{cut, w.hi});
+    out.back().inner = smallest ? Anchor::Upper : Anchor::Lower;
+    out.back().cut = true;
+    return out;
+  }
+  if (hi.s - lo.s > p.width) return {};  // out of counts
+  Search r;
+  r.cluster = true;
+  r.cl_lo = lo;
+  r.cl_hi = hi;
+  r.p = smallest ? gap_point(hi, +1.0, w.hi) : gap_point(lo, -1.0, w.lo);
+  out = end_windows(w.lo, w.hi, r, w.want);
+  for (Window& q : out) {
+    if (q.want >= 0) q.proven = 0.5 * (hi.s - lo.s);
+    if (q.want < 0) q.inner = smallest ? Anchor::Upper : Anchor::Lower;
+    q.cut = true;
+  }
+  return out;
+}
+
+// Measured on random combinations of the eigenvectors with eigenvalues near zero
+// (factor_resolution).
+template <class T>
+double WindowSolver<T>::zero_resolution(const CountPoint& edge) {
+  constexpr index_t kVectors = 4;
+  constexpr std::uint64_t kSeed = 20261224;
+  if (c_.held.shift != edge.s && !try_refactorize_at(c_, fac_, edge.s, edge.detection_off) &&
+      !try_refactorize_at(c_, fac_, edge.s, true))
+    return 0.0;
+  const index_t m = std::min(n_, kVectors);
+  DenseMatrix<T> x(n_, m);
+  for (index_t j = 0; j < m; ++j)
+    linalg::fill_random(x.col(j), n_, kSeed, static_cast<std::uint64_t>(j));
+  DenseMatrix<T> y = x;
+  fac_.solve(y.data(), m, n_);
+  for (index_t j = 0; j < m; ++j) {
+    const double f = 1.0 / std::sqrt(std::real(linalg::dot(n_, y.col(j), y.col(j))));
+    if (!std::isfinite(f)) return 0.0;
+    for (index_t i = 0; i < n_; ++i) y(i, j) *= T(f);
+  }
+  std::vector<index_t> all(static_cast<std::size_t>(m));
+  std::iota(all.begin(), all.end(), index_t{0});
+  return factor_resolution<T>(pencil_, &fac_, edge.s, y, all);
+}
+
+// The middle of the slice - but for a nearest target that is solved again (BandHandOver::in_doubt)
+// the middle is sigma, where the plain run had its shift: on an eigenvalue, K^-1 turns every vector
+// into that eigenvector, and neither the run nor a correction gets the others accurate. There: the
+// point about the middle, within one mean distance of the eigenvalues, that is farthest from sigma
+// and from the values that the plain run found.
+template <class T>
+double WindowSolver<T>::centre_of(const Slice& s) const {
+  constexpr int kSteps = 8;
+  const double centre = 0.5 * (s.lo.s + s.hi.s);
+  if (!plain_.in_doubt || s.count() == 0) return centre;
+  const double spacing = (s.hi.s - s.lo.s) / static_cast<double>(s.count() + 1);
+  const auto clearance = [&](double x) {
+    double d = std::abs(x - c_.cfg.target.sigma);
+    for (double l : plain_.computed)
+      if (std::isfinite(l)) d = std::min(d, std::abs(x - l));
+    return d;
+  };
+  double best = centre;
+  for (int j = -kSteps; j <= kSteps; ++j) {
+    const double x = centre + spacing * static_cast<double>(j) / kSteps;
+    if (clearance(x) > clearance(best)) best = x;
+  }
+  return best;
 }
 
 // Shift placement (see the file comment): one-sided toward the side that holds nothing or borders
@@ -1366,7 +2502,9 @@ Anchor WindowSolver<T>::anchor_of(const Slice& s) const {
   // Nothing below (above): a centre shift could be far from all of the slice's eigenvalues.
   if (s.lo.nu == 0) return s.hi.near ? Anchor::Centre : Anchor::Upper;
   if (s.hi.nu == n_) return s.lo.near ? Anchor::Centre : Anchor::Lower;
-  return Anchor::Centre;
+  if ((s.inner == Anchor::Upper && s.hi.near) || (s.inner == Anchor::Lower && s.lo.near))
+    return Anchor::Centre;
+  return s.inner;
 }
 
 template <class T>
@@ -1407,7 +2545,7 @@ void WindowSolver<T>::compact_pool(const std::vector<char>& drop) {
   pool_.slice.resize(static_cast<std::size_t>(w));
 }
 
-// A multiple eigenvalue among the pairs found inside the slice (two or more within kEqualWidth,
+// A multiple eigenvalue among the pairs found inside the slice (two or more within copy_width(),
 // not tried before): its copies sit at one theta, and a single-vector Krylov run at a shift next to
 // it - where it dominates the operator - recovers the missing copies through rounding, while a run
 // at a distant shift does not (multiplet_rerun_shift). Returns its mean, or NaN.
@@ -1421,12 +2559,12 @@ double WindowSolver<T>::multiplet_shift(const Block<T>& sel, const Slice& s, std
   std::size_t best_size = 1;
   for (std::size_t i = 0; i < l.size();) {
     std::size_t j = i + 1;
-    while (j < l.size() && l[j] - l[j - 1] <= kEqualWidth * std::max({scale_, std::abs(l[j])})) ++j;
+    while (j < l.size() && l[j] - l[j - 1] <= copy_width(l[j], s)) ++j;
     const double mean = std::accumulate(l.begin() + static_cast<std::ptrdiff_t>(i),
                                         l.begin() + static_cast<std::ptrdiff_t>(j), 0.0) /
                         static_cast<double>(j - i);
     bool seen = false;
-    for (double t : tried) seen = seen || std::abs(t - mean) <= kEqualWidth * std::max(scale_, std::abs(mean));
+    for (double t : tried) seen = seen || std::abs(t - mean) <= copy_width(mean, s);
     if (j - i > best_size && !seen) {
       best_size = j - i;
       best = mean;
@@ -1448,7 +2586,7 @@ double WindowSolver<T>::multiplet_rerun_shift(double mean, const Block<T>& sel, 
   double gl = kInf, gr = kInf;
   for (double x : sel.lambda) {
     const double d = x - mean;
-    if (std::abs(d) <= kEqualWidth * std::max(scale_, std::abs(mean))) continue;  // a copy
+    if (std::abs(d) <= copy_width(mean, s)) continue;  // a copy
     if (d > 0) {
       gr = std::min(gr, d);
     } else {
@@ -1461,42 +2599,110 @@ double WindowSolver<T>::multiplet_rerun_shift(double mean, const Block<T>& sel, 
   return std::isfinite(gap) ? mean + kMultipletOffset * gap : mean;
 }
 
-// A partial cluster slice's copies (lambda, inside the slice) prove the whole cluster numerically
-// equal when two counts at their mean -+ Delta (Delta = 16x their spread, >= 1e-9 relative, at
-// most kEqualWidth relative) hold all of its eigenvalues: then any `want` of them are a valid answer.
+// Whether all eigenvalues of a partial cluster slice are numerically equal - then any `want` of
+// them are a valid answer. The copies found (columns `copies` of sel, on the factorization of their
+// run) tell how close eigenvalues here are once rounding decides about them: kEqualResolutions
+// times factor_resolution(). They must lie within that width of their mean, and so must every other
+// eigenvalue of the slice, by two counts at its ends. More than one eigenvalue per resolution leave
+// no place for a cut, whatever their width: such a group is equal up to kDenseResolutions (the
+// copies of an eigenvalue in a matrix whose entries were computed: 100 lay 46 roundoffs apart, 34
+// resolutions of a factorization in 4 x 4 blocks). A cluster that the search for a cut has
+// bracketed (s.proven) is judged again, with its own eigenvectors: the bracket ends at the
+// resolution seen from elsewhere in the group, 2e-4 at 24 for eigenvalues at 0.001 that are
+// resolved to 1e-16. A width relative to the scale of the spectrum would not do: 300 eigenvalues
+// from 0.3 to 3.3 beside four of 1e9 lie within 1e-9 of it, and five arbitrary ones were returned
+// for the five smallest (1.1.0). The two counts are made where the copies differ, too: they bound
+// the search for the cut then (split_cluster).
 template <class T>
-bool WindowSolver<T>::cluster_verified(const Slice& s, const std::vector<double>& lambda, double& mean,
-                                       double& delta) {
-  if (lambda.empty()) return false;
-  const auto [mn, mx] = std::minmax_element(lambda.begin(), lambda.end());
-  mean = std::accumulate(lambda.begin(), lambda.end(), 0.0) / static_cast<double>(lambda.size());
-  const double rel = std::max(scale_, std::abs(mean));
-  delta = std::max(16.0 * (*mx - *mn), 1e-9 * rel);
-  if (delta > kEqualWidth * rel) return false;
-  const CountPoint lo = count(mean - delta, -1.0);
-  const CountPoint hi = count(mean + delta, +1.0);
-  return lo.nu == s.lo.nu && hi.nu == s.hi.nu;
+ClusterCheck WindowSolver<T>::check_cluster(const Slice& s, const Block<T>& sel,
+                                            const std::vector<index_t>& copies) {
+  ClusterCheck c;
+  c.centre = s.focus;
+  double lo = kInf, hi = -kInf;
+  if (!copies.empty()) {
+    double sum = 0.0;
+    for (index_t j : copies) {
+      lo = std::min(lo, sel.lambda[j]);
+      hi = std::max(hi, sel.lambda[j]);
+      sum += sel.lambda[j];
+    }
+    c.centre = sum / static_cast<double>(copies.size());
+    c.spread = hi - lo;
+  }
+  constexpr double kEps = std::numeric_limits<double>::epsilon();
+  const auto resolution = [&] {
+    PhaseScope phase(c_.clock, Phase::Certificate);
+    const bool held =
+        std::isfinite(c_.held.shift) && fac_.inertia().valid && !inexact_factor(fac_.options());
+    const double r = factor_resolution<T>(pencil_, held ? &fac_ : nullptr,
+                                          held ? c_.held.shift : c.centre, sel.x, copies);
+    return r > 0.0 ? r : kEps * std::max(scale_, std::abs(c.centre));
+  };
+  double rho = resolution();
+  // Rounding errors of the size u |shift| are those of a shift far from the group, not of the
+  // group: measured again with a factorization beside it.
+  if (!copies.empty() && kEps * std::abs(c_.held.shift - c.centre) > kFarShift * rho) {
+    try {
+      bool off = false;
+      factorize_near(c_, fac_, c.centre, scale_, off, /*on_eigenvalue=*/true, rho);
+      rho = std::min(rho, resolution());
+    } catch (const Error& e) {
+      if (e.code() != Error::Code::Singular) throw;
+    }
+  }
+  const double most = kEqualWidth * std::max(scale_, std::abs(c.centre));
+  c.width = std::min(kEqualResolutions * rho, most);
+  const double dense =
+      std::min(std::min(static_cast<double>(s.count()), kDenseResolutions) * rho, most);
+  event(c_, "cluster_check",
+        {{"centre", c.centre}, {"spread", c.spread}, {"resolution", rho}, {"width", c.width}});
+  if (s.proven >= 0 && s.proven <= 2.0 * std::max(c.width, dense)) return {true, s.focus, s.proven};
+  if (copies.empty()) return c;
+  const auto all_within = [&](double width) {
+    const CountPoint l = count_inside(c.centre - width, 0.5 * width);
+    const CountPoint u = count_inside(c.centre + width, 0.5 * width);
+    const double shown = std::max(c.centre - l.s, u.s - c.centre);  // a singular K moves a point
+    c.equal = l.nu == s.lo.nu && u.nu == s.hi.nu && shown <= 2.0 * width;
+    if (c.equal) c.width = shown;
+    return c.equal;
+  };
+  if (c.spread <= c.width && all_within(c.width)) return c;
+  if (dense > c.width && c.spread <= dense) {
+    all_within(dense);
+  } else if (c.spread > c.width) {
+    // Just beside the pairs found, by a part of their spacing: a multiple of it would put the
+    // counts, and with them a shift, on the next eigenvalue of an evenly spaced spectrum.
+    const double d =
+        std::max(c.width, kBesideSpacing * c.spread / static_cast<double>(copies.size() - 1));
+    count_inside(lo - d, 0.5 * d);
+    count_inside(hi + d, 0.5 * d);
+  }
+  return c;
 }
 
 // One slice: shift, Krylov run for exactly its count (or the copies wanted of a partial cluster),
 // verification, certificate with deflated reruns. Pairs within an ambiguity margin delta outside
 // the slice are kept too (an eigenvalue that close to a cut may be computed on the other side of
 // it); deduplicate() resolves them. Returns false only for a partial cluster that turned out not
-// to be numerically equal (the caller then solves it in full).
+// to be numerically equal (*cluster then says what was seen, for split_cluster).
 template <class T>
-bool WindowSolver<T>::run_slice(const Slice& s, index_t id) {
+bool WindowSolver<T>::run_slice(const Slice& s, index_t id, ClusterCheck* cluster) {
   const SolverConfig& cfg = c_.cfg;
   const index_t count = s.count();
   const bool partial = s.want >= 0;
   double sigma = 0.0;
   bool detection_off = false;
   Which which = Which::LargestMagnitude;
+  // A proven cluster: hardly farther than its eigenvalues can be placed, for those at focus.
+  const double room =
+      s.proven >= 0 ? kProvenRoom * s.proven : kShiftRoom * width_of(s);  // infinite: open slice
   if (partial) {  // a shift at the cluster's bracket: the cluster dominates, rounding brings out copies
-    sigma = factorize_near(c_, fac_, s.focus, scale_, detection_off, /*on_eigenvalue=*/true);
+    sigma = factorize_near(c_, fac_, s.focus, scale_, detection_off, /*on_eigenvalue=*/true, room);
   } else {
     switch (anchor_of(s)) {
       case Anchor::Centre:
-        sigma = factorize_near(c_, fac_, 0.5 * (s.lo.s + s.hi.s), scale_, detection_off);
+        sigma = factorize_near(c_, fac_, centre_of(s), scale_, detection_off, false,
+                               band_ >= 0 && s.hi.s == band_lo_ ? -room : room);
         break;
       case Anchor::Upper: {  // eigenvalues below the shift: theta < 0, most negative = nearest below
         const CountPoint p = s.hi.near ? gap_point(s.hi, +1.0, plus_inf()) : s.hi;
@@ -1521,12 +2727,90 @@ bool WindowSolver<T>::run_slice(const Slice& s, index_t id) {
   sr.which = which_name(which);
   sr.count_inertia = count;
 
-  const double d_lo = end_resolution(scale_, s.lo.s);
-  const double d_hi = end_resolution(scale_, s.hi.s);
+  const double d_lo = end_resolution(scale_, s.lo.s, width_of(s));
+  const double d_hi = end_resolution(scale_, s.hi.s, width_of(s));
+  // Next to an end of the slice, a residual of tol * scale may not say on which side of it the
+  // eigenvalue lies (pairs_inside): such a pair is corrected until it does. to_end: the distance;
+  // placing_tol: the backward error that is small against it, whatever diag(B).
+  const auto to_end = [&](double l) {
+    double d = kInf;
+    if (s.lo.nu > 0) d = std::min(d, std::abs(l - s.lo.s));
+    if (s.hi.nu < n_) d = std::min(d, std::abs(l - s.hi.s));
+    return d;
+  };
+  const auto placing_tol = [&](double l) {
+    return 0.5 * to_end(l) * least_diag_ / (kResidualReach * scale_ * n2b_);
+  };
+  const PairTolerance pair_tol = [&](double l) {
+    return std::min(cfg.tol, s.cut ? kCloseTol : std::max(kCloseTol, placing_tol(l)));
+  };
+  // How far the pairs of the slice are from the accuracy that tells them apart: the largest ratio
+  // of their error to it, over those that may need more than tol; 0: none does.
+  const auto excess = [&](const Block<T>& blk) {
+    double worst = 0.0;
+    for (index_t j = 0; j < blk.size(); ++j) {
+      const double l = blk.lambda[j];
+      if (!std::isfinite(l) || l < s.lo.s - d_lo || l > s.hi.s + d_hi || in_band(l)) continue;
+      const bool among_close = s.cut || s.whole;
+      if (!among_close && placing_tol(l) >= cfg.tol) continue;
+      const T *x = blk.x.col(j), *ax = blk.ax.col(j), *bx = blk.bx.col(j);
+      worst = std::max(worst, reach_of(x, ax, bx, l) / std::max(0.5 * to_end(l), 1e-300));
+      if (among_close)
+        worst =
+            std::max(worst, pair_metrics(ax, bx, x, n_, l, n2a_, n2b_).backward_error / kCloseTol);
+    }
+    return worst;
+  };
   DefiniteRun<T> run;
+  // The Krylov run converges in theta = 1 / (lambda - shift) and hardly sees components along the
+  // eigenvectors of huge eigenvalues, whose theta is almost 0: 6e-8 of them passed at a scale of
+  // 1.8e11, a residual of 1e4, and the Rayleigh-Ritz step on (A, B) then mixed eigenvalues of -2 to
+  // -3 and lost one. One more application of K^-1 B removes them (purification). The factors are
+  // still those of the run's shift.
+  const auto purify = [&](double shift) {
+    const double before = excess(run.all);
+    if (!(before > 1.0)) return;
+    const index_t m = run.all.size();
+    Block<T> blk;
+    double after = kInf;
+    {
+      PhaseScope phase(c_.clock, Phase::Verify);
+      if (apply_inverse(shift, run.all.x, blk)) after = excess(blk);
+    }
+    event(c_, "purify",
+          {{"slice", static_cast<std::int64_t>(id)},
+           {"pairs", static_cast<std::int64_t>(m)},
+           {"before", before},
+           {"after", after},
+           {"kept", after < before}});
+    applies_ += m;
+    if (after < before) run.all = std::move(blk);
+  };
+  if (s.cut || partial || plain_.in_doubt) run.max_restarts = kCutRestarts;
   Block<T> sel;
   std::vector<PairMetrics> metrics;
-  index_t inside = 0, near_in = 0, near_out = 0;
+  // Accepted pairs of the slice, and those of them within delta of its ends. A pair above the
+  // tolerance (loose) may be a combination of others: it is recomputed as a missing one is, and
+  // returned (not accepted) only if that finds nothing better.
+  index_t inside = 0, near_in = 0, near_out = 0, loose = 0;
+  const auto accepted = [&](index_t j) {
+    return metrics[static_cast<std::size_t>(j)].backward_error <= cfg.tol;
+  };
+  // Within delta outside the slice there may be other eigenvalues (copies next to a cut, small ones
+  // where a few huge ones give the scale): a pair there is one of the slice's own only if its
+  // residual, or the rounding of the count at that end, reaches as far as the end.
+  const auto may_be_inside = [&](index_t j) {
+    const double l = sel.lambda[static_cast<std::size_t>(j)];
+    const double beyond = l < s.lo.s ? s.lo.s - l : l - s.hi.s;
+    return beyond <= kCountRounding * std::max(scale_, std::abs(l)) ||
+           beyond <= reach_of(sel.x.col(j), sel.ax.col(j), sel.bx.col(j), l);
+  };
+  const auto keep_pairs = [&](const std::vector<index_t>& keep) {
+    std::vector<PairMetrics> mk;
+    for (index_t j : keep) mk.push_back(metrics[static_cast<std::size_t>(j)]);
+    sel = take_columns(sel, keep);
+    metrics = std::move(mk);
+  };
   auto select = [&]() {
     std::vector<index_t> idx;
     for (index_t j = 0; j < run.all.size(); ++j) {
@@ -1534,94 +2818,144 @@ bool WindowSolver<T>::run_slice(const Slice& s, index_t id) {
       if (std::isfinite(l) && l >= s.lo.s - d_lo && l <= s.hi.s + d_hi && !in_band(l)) idx.push_back(j);
     }
     sel = take_columns(run.all, idx);
-    verify_and_rescue(c_, fac_, pencil_, sel, metrics, n2a_, n2b_,
+    verify_and_rescue(c_, fac_, pencil_, sel, metrics, n2a_, n2b_, pair_tol,
                       [&]() { refactorize_at(c_, fac_, sigma, detection_off); });
     // Drop ghosts (Ritz pairs that are no eigenpairs at all) and count.
     std::vector<index_t> keep;
-    inside = near_in = near_out = 0;
+    inside = near_in = near_out = loose = 0;
     for (index_t j = 0; j < sel.size(); ++j) {
       if (!(metrics[j].backward_error <= std::max(kTrustworthy, cfg.tol))) continue;  // ghost / NaN
       const double l = sel.lambda[j];
       if (l < s.lo.s - d_lo || l > s.hi.s + d_hi || in_band(l)) continue;  // moved away by the rescue
       keep.push_back(j);
+      if (!accepted(j)) {
+        ++loose;
+        continue;
+      }
       if (l >= s.lo.s && l <= s.hi.s) {
         ++inside;
         if (l < s.lo.s + d_lo || l > s.hi.s - d_hi) ++near_in;
-      } else {
+      } else if (may_be_inside(j)) {
         ++near_out;
       }
     }
-    std::vector<PairMetrics> mk;
-    for (index_t j : keep) mk.push_back(metrics[j]);
-    sel = take_columns(sel, keep);
-    metrics = std::move(mk);
+    keep_pairs(keep);
   };
   // Pairs still missing by the slice's count (partial cluster: by its want), up to the pairs
-  // within delta of its ends.
+  // within delta of its ends. Loose copies are good enough to tell whether a cluster is one.
+  bool one_cluster = !partial;
   auto missing = [&]() {
-    return partial ? std::max<index_t>(0, s.want - inside) : count - inside - near_out;
+    return partial ? std::max<index_t>(0, s.want - inside - (one_cluster ? 0 : loose))
+                   : count - inside - near_out;
   };
-  sr.nev = std::min(n_, s.required());
-  // The P4 width: the blocktune rule was calibrated on nearest-target runs, not per-slice nev.
-  const index_t p = fit_block_size<T>(c_, n_, sr.nev, 0, 4 * sr.nev, block_size_for(c_.cfg, sr.nev));
+  // A shift beside the middle (centre_of) is nearer to an eigenvalue or two beyond one end than to
+  // the last ones before the other.
+  const bool beside = plain_.in_doubt && !partial && anchor_of(s) == Anchor::Centre;
+  sr.nev = std::min(n_, s.required() + (beside ? 2 : 0));
+  const DenseMatrix<T>* start = nullptr;
+  index_t start_columns = 0;
+  for (const auto& e : edge_runs_) {
+    start_columns += e.start.cols();
+    if ((e.dir < 0 ? s.hi.s : s.lo.s) == e.s) start = &e.start;
+  }
+  // Block width: the slice rule on the entries of this shift's factorization. As for nearest
+  // targets, an automatic width beyond the reserved one is halved back to it without a warning.
+  eigen_detail::ShiftInvertShape shape;
+  shape.n = n_;
+  shape.nev = sr.nev;
+  shape.factor_entries = static_cast<double>(fac_.stats().factor_entries);
+  shape.nnz_b = pencil_.b() ? static_cast<double>(pencil_.b()->nnz()) : 0.0;
+  shape.complex_scalars = is_complex_v<T>;
+  shape.hermitian_factors = fac_.stats().complex_form == ComplexForm::Hermitian;
+  const index_t p_rule = slice_block_size_for(cfg, shape);
+  const index_t p =
+      fit_block_size<T>(c_, n_, sr.nev, 0, 4 * sr.nev + start_columns, p_rule,
+                        cfg.block_size > 0 ? p_rule : std::min(p_rule, reserved_block_size(cfg)));
   if (id == 0) c_.rep.block_size = p;
-  lanczos_run(c_, fac_, pencil_, sigma, which, sr.nev, p, static_cast<const DenseMatrix<T>*>(nullptr), run);
+  lanczos_run(c_, fac_, pencil_, sigma, which, sr.nev, p,
+              static_cast<const DenseMatrix<T>*>(nullptr), run, 0, false, start);
+  purify(sigma);
   select();
   // Certificate of the slice: deflated reruns while pairs are missing and the reruns find new
   // ones. A multiple eigenvalue among the found pairs gets its own shift (multiplet_shift).
   std::vector<double> tried;
-  int stalls = 0;
-  const int max_rounds = static_cast<int>(std::min<index_t>(kMaxRerunRounds, missing() + kExtraRerunRounds));
-  for (int round = 0; missing() > 0 && round < max_rounds && stalls < kStallRounds; ++round) {
-    const index_t miss = missing();
-    keep_converged(run, n2a_, n2b_, cfg.tol);
-    const index_t nev_rerun = std::min<index_t>(n_ - run.all.size(), miss + 2);
-    if (nev_rerun < 1) break;
-    const double m_sigma = multiplet_shift(sel, s, tried);
-    event(c_, "slice_rerun", {{"slice", static_cast<std::int64_t>(id)}, {"missing", static_cast<std::int64_t>(miss)},
-                              {"multiplet", m_sigma}});
-    DenseMatrix<T> defl = run.all.x;
-    const index_t d = defl.cols();
-    const index_t p_rerun =
-        fit_block_size<T>(c_, n_, nev_rerun, d, 3 * d + 4 * nev_rerun, rerun_block_size(cfg, p, miss));
-    if (std::isfinite(m_sigma)) {
-      tried.push_back(m_sigma);
-      bool off = false;
-      const double ms = factorize_near(c_, fac_, multiplet_rerun_shift(m_sigma, sel, s), scale_, off,
-                                       /*on_eigenvalue=*/true);
-      lanczos_run(c_, fac_, pencil_, ms, Which::LargestMagnitude, nev_rerun, p_rerun, &defl, run);
-    } else {
-      refactorize_at(c_, fac_, sigma, detection_off);
-      lanczos_run(c_, fac_, pencil_, sigma, which, nev_rerun, p_rerun, &defl, run);
+  const auto complete = [&]() {
+    int stalls = 0;
+    const int max_rounds =
+        static_cast<int>(std::min<index_t>(kMaxRerunRounds, missing() + kExtraRerunRounds));
+    for (int round = 0; missing() > 0 && round < max_rounds && stalls < kStallRounds; ++round) {
+      const index_t miss = missing();
+      keep_converged(run, n2a_, n2b_, cfg.tol);
+      const index_t nev_rerun = std::min<index_t>(n_ - run.all.size(), miss + 2);
+      if (nev_rerun < 1) break;
+      // For better copies only (none is missing) no more than what a slice usually takes.
+      if (miss <= loose) run.max_restarts = kCutRestarts;
+      const double m_sigma = multiplet_shift(sel, s, tried);
+      event(c_, "slice_rerun",
+            {{"slice", static_cast<std::int64_t>(id)},
+             {"missing", static_cast<std::int64_t>(miss)},
+             {"multiplet", m_sigma}});
+      DenseMatrix<T> defl = run.all.x;
+      const index_t d = defl.cols();
+      const index_t p_rerun = fit_block_size<T>(c_, n_, nev_rerun, d, 3 * d + 4 * nev_rerun,
+                                                rerun_block_size(cfg, p, miss));
+      if (std::isfinite(m_sigma)) {
+        tried.push_back(m_sigma);
+        bool off = false;
+        const double ms =
+            factorize_near(c_, fac_, multiplet_rerun_shift(m_sigma, sel, s), scale_, off,
+                           /*on_eigenvalue=*/true, room);
+        lanczos_run(c_, fac_, pencil_, ms, Which::LargestMagnitude, nev_rerun, p_rerun, &defl, run);
+        purify(ms);
+      } else {
+        refactorize_at(c_, fac_, sigma, detection_off);
+        lanczos_run(c_, fac_, pencil_, sigma, which, nev_rerun, p_rerun, &defl, run);
+        purify(sigma);
+      }
+      ++sr.reruns;
+      select();
+      stalls = missing() < miss ? 0 : stalls + 1;
     }
-    ++sr.reruns;
-    select();
-    stalls = missing() < miss ? 0 : stalls + 1;
-  }
+  };
+  complete();
+  const auto drop_loose = [&]() {
+    if (missing() > 0 || loose == 0) return;
+    std::vector<index_t> keep;
+    for (index_t j = 0; j < sel.size(); ++j)
+      if (accepted(j)) keep.push_back(j);
+    keep_pairs(keep);
+  };
+  if (!partial) drop_loose();
   if (partial) {
     // Any `want` copies of a numerically equal cluster: verified by two counts, then trimmed.
-    std::vector<double> l;
     std::vector<index_t> in_cl;
-    for (index_t j = 0; j < sel.size(); ++j)
-      if (sel.lambda[j] >= s.lo.s && sel.lambda[j] <= s.hi.s) {
-        l.push_back(sel.lambda[j]);
-        in_cl.push_back(j);
-      }
-    double mean = 0.0, delta = 0.0;
-    if (inside < s.want || !cluster_verified(s, l, mean, delta)) {
+    const auto copies = [&]() {
+      in_cl.clear();
+      for (index_t j = 0; j < sel.size(); ++j)
+        if (sel.lambda[j] >= s.lo.s && sel.lambda[j] <= s.hi.s) in_cl.push_back(j);
+    };
+    copies();
+    const ClusterCheck check = check_cluster(s, sel, in_cl);
+    if (cluster) *cluster = check;
+    if (check.equal && loose > 0) {
+      one_cluster = true;
+      complete();
+      drop_loose();
+      copies();
+    }
+    if (!check.equal || (s.proven < 0 && inside < s.want)) {
       restarts_ += run.restarts;
       applies_ += run.applies;
       return false;
     }
-    warn(c_, "the target ends inside a cluster of " + std::to_string(count) + " numerically equal eigenvalues " +
-                 fmt(mean) + " +- " + fmt(delta) + ": " + std::to_string(s.want) +
-                 " of its copies are returned (a null space? see zero_filter_tol)");
-    in_cl.resize(static_cast<std::size_t>(s.want));
-    std::vector<PairMetrics> mk;
-    for (index_t j : in_cl) mk.push_back(metrics[j]);
-    sel = take_columns(sel, in_cl);
-    metrics = std::move(mk);
-    inside = s.want;
+    if (inside >= s.want)
+      warn(c_, "the target ends inside a cluster of " + std::to_string(count) +
+                   " numerically equal eigenvalues " + fmt_exact(check.centre) + " +- " +
+                   fmt_bound(check.width) + ": " + std::to_string(s.want) +
+                   " of its copies are returned (a null space? see zero_filter_tol)");
+    in_cl.resize(std::min(in_cl.size(), static_cast<std::size_t>(s.want)));
+    keep_pairs(in_cl);
+    inside = std::min(inside, s.want);
     near_in = near_out = 0;
   }
   sr.count_found = inside;
@@ -1645,12 +2979,17 @@ bool WindowSolver<T>::run_slice(const Slice& s, index_t id) {
 
 // Factorization at a slice end used as a one-sided shift: the count's own factorization when the
 // object still holds it, else a refactorization with the same null-pivot setting; if that is
-// flagged singular now (last-bit differences of the parallel factorization), the shift moves a
-// little like any near-singular shift.
+// flagged singular now (last-bit differences of the parallel factorization, or a point whose count
+// was inferred), without detection: counts have placed the point between eigenvalues, a step away
+// from it could cross some. Only an exactly singular K moves the shift.
 template <class T>
 double WindowSolver<T>::factorize_anchor(const CountPoint& p, bool& detection_off) {
   detection_off = p.detection_off;
   if (try_refactorize_at(c_, fac_, p.s, p.detection_off)) return p.s;
+  if (!p.detection_off && try_refactorize_at(c_, fac_, p.s, true)) {
+    detection_off = true;
+    return p.s;
+  }
   warn(c_, "one-sided shift " + fmt(p.s) + " refactorized as a near-singular shift");
   return factorize_near(c_, fac_, p.s, scale_, detection_off);
 }
@@ -1707,6 +3046,47 @@ index_t WindowSolver<T>::deduplicate() {
   return removed;
 }
 
+// deduplicate() compares pairs whose eigenvalues agree. The vectors of different slices, and those
+// that correct_at() replaced, are orthogonal only up to their errors, and a copy that has not
+// converged lies anywhere.
+template <class T>
+bool WindowSolver<T>::make_independent(const std::vector<index_t>& pairs, double allowed,
+                                       double& loss) {
+  constexpr index_t kChunk = 32;
+  std::vector<PairMetrics> metrics;
+  for (index_t q : pairs) metrics.push_back(pool_.metrics[static_cast<std::size_t>(q)]);
+  std::vector<index_t> order = by_accuracy(metrics);
+  for (index_t& j : order) j = pairs[static_cast<std::size_t>(j)];
+  const Orthonormality o = orthonormalize_b(pencil_.b(), pool_.x, order, allowed, kDependentPart);
+  loss = o.left;
+  if (!o.changed) return false;
+  event(c_, "orthonormalize",
+        {{"pairs", static_cast<std::int64_t>(pairs.size())},
+         {"loss", o.loss},
+         {"left", o.left},
+         {"dropped", static_cast<std::int64_t>(o.dropped.size())}});
+  ritz_vectors_b(pencil_.a(), pool_.x, kept_of(order, o.dropped));
+  Block<T> blk;
+  for (std::size_t first = 0; first < order.size(); first += kChunk) {
+    const auto m = static_cast<index_t>(std::min<std::size_t>(kChunk, order.size() - first));
+    blk.x.resize(n_, m);
+    for (index_t j = 0; j < m; ++j) std::copy_n(pool_.x.col(order[first + j]), n_, blk.x.col(j));
+    recompute_products(pencil_.a(), pencil_.b(), blk);
+    for (index_t j = 0; j < m; ++j) {
+      const T *x = blk.x.col(j), *ax = blk.ax.col(j), *bx = blk.bx.col(j);
+      const auto q = static_cast<std::size_t>(order[first + static_cast<std::size_t>(j)]);
+      pool_.lambda[q] = rayleigh_quotient(n_, x, ax, bx);
+      pool_.metrics[q] = pair_metrics(ax, bx, x, n_, pool_.lambda[q], n2a_, n2b_);
+    }
+  }
+  if (!o.dropped.empty()) {
+    std::vector<char> drop(static_cast<std::size_t>(pool_.used), 0);
+    for (index_t q : o.dropped) drop[static_cast<std::size_t>(q)] = 1;
+    compact_pool(drop);
+  }
+  return true;
+}
+
 // ---- multi-process solves (DESIGN §3.9): slices on helper processes
 
 template <class T>
@@ -1724,7 +3104,8 @@ bool WindowSolver<T>::helper_slices_pay(index_t c, std::string& why) const {
   if (c_.helpers->options().helper_slices != Toggle::Auto) return true;
   const index_t cc = std::max<index_t>(1, c);
   const double work = cost_.t_factor + static_cast<double>(cc) * cost_.per_pair(cc);
-  const double prep = helper_preparation_s(mumps_input_size(pencil_), fac_.estimate(), 1);
+  const double prep = helper_preparation_s(mumps_input_size(pencil_, fac_.stats().complex_form),
+                                           fac_.estimate(), 1);
   if (work >= prep) return true;
   why = "spectrum slices on the leader: too small for the helpers (a slice ~" + fmt(work) + " s, their preparation ~" +
         fmt(prep) + " s)";
@@ -1732,11 +3113,11 @@ bool WindowSolver<T>::helper_slices_pay(index_t c, std::string& why) const {
 }
 
 // A helper's slice: its factorization (the main analysis' in-core estimate - a helper analyses the
-// same pivot order), MUMPS' analysis data (~15% of it) and its Krylov work of up to cmax pairs (7
-// n-vectors per pair, as the leader's own slice plan, solve() step 2).
+// same pivot order), MUMPS' analysis data (~15% of it) and its Krylov work of up to cmax pairs
+// (slice_work_bytes, as the leader's own slice plan, solve() step 2).
 template <class T>
 double WindowSolver<T>::helper_slice_bytes(index_t cmax) const {
-  return 1.15 * fac_.estimate().incore_mb * 1e6 + 7.0 * static_cast<double>(n_) * sizeof(T) * static_cast<double>(cmax);
+  return 1.15 * fac_.estimate().incore_mb * 1e6 + slice_work_bytes<T>(n_, cmax);
 }
 
 template <class T>
@@ -1764,6 +3145,7 @@ template <class T>
 int WindowSolver<T>::slice_helpers(double& need_bytes, double& share_bytes) {
   need_bytes = share_bytes = 0.0;
   if (slices_.size() < 2) return 0;
+  if (plain_.in_doubt) return 0;  // the shifts depend on the plain run's values (centre_of)
   int usable = slice_helpers_usable();
   if (usable == 0) return 0;
   std::string why;
@@ -1828,7 +3210,7 @@ SliceTask WindowSolver<T>::task_of(std::size_t i, double need_bytes, double shar
   t.band_lo = band_lo_;
   t.band_hi = band_hi_;
   // MUMPS' working memory: the share less the slice's Krylov work, at least the factorization's need.
-  const double krylov = 7.0 * static_cast<double>(n_) * sizeof(T) * static_cast<double>(c_max_);
+  const double krylov = slice_work_bytes<T>(n_, c_max_);
   t.cap_mb = std::max(need_bytes - krylov, share_bytes - krylov) / 1e6;
   const double cap = fac_.options().max_memory_mb;
   if (cap > 0) t.cap_mb = std::min(t.cap_mb, cap);
@@ -1856,12 +3238,12 @@ void WindowSolver<T>::merge_remote(std::size_t i, int h, SliceReply<T>& r) {
 
 // The helpers - one per socket, each on its socket's cores - solve the slices, as many at once as
 // slice_helpers() allows, each getting the next slice when it is done; the leader, whose threads
-// span every socket, only waits meanwhile (charged to Iterate): nothing runs on oversubscribed cores.
-// A helper that fails is not used again and its slice, like a helper's partial cluster that is not
-// numerically equal (solved in full, as the single-process path would), is solved by the leader
-// once the helpers are done. Without two helpers for it the leader solves every slice itself. The
-// pool keeps every pair with its slice id, so deduplicate() and the certificate see what the
-// single-process path sees.
+// span every socket, only waits meanwhile (charged to Iterate): nothing runs on oversubscribed
+// cores. A helper that fails is not used again and its slice, like a helper's partial cluster that
+// is not numerically equal (the leader finds the same and cuts it, as the single-process path
+// would), is solved by the leader once the helpers are done. Without two helpers for it the leader
+// solves every slice itself. The pool keeps every pair with its slice id, so deduplicate() and the
+// certificate see what the single-process path sees.
 template <class T>
 template <class Here>
 void WindowSolver<T>::solve_slices(Here& solve_here) {
@@ -1869,13 +3251,15 @@ void WindowSolver<T>::solve_slices(Here& solve_here) {
   const int take = slice_helpers(need, share);
   auto* hp = dynamic_cast<HelpersOf<T>*>(c_.helpers);
   if (take == 0 || hp == nullptr) {
-    for (std::size_t i = 0; i < slices_.size(); ++i) solve_here(i, false);
+    const std::size_t planned =
+        slices_.size();  // solve_here() may add slices, which it solves itself
+    for (std::size_t i = 0; i < planned; ++i) solve_here(i);
     return;
   }
   std::deque<std::size_t> queue;
   for (std::size_t i = 0; i < slices_.size(); ++i) queue.push_back(i);
   std::vector<std::ptrdiff_t> on_helper(static_cast<std::size_t>(hp->size()) + 1, -1);
-  std::vector<std::pair<std::size_t, bool>> leader;  // (slice, in full) left to the leader
+  std::vector<std::size_t> leader;  // slices left to the leader
   int handed = 0;
   auto active = [&]() {
     int k = 0;
@@ -1908,9 +3292,9 @@ void WindowSolver<T>::solve_slices(Here& solve_here) {
       ++c_.rep.parallel.fallbacks;
       warn(c_, "multi-process solve: helper " + std::to_string(h) + " could not solve slice [" + fmt(slices_[i].lo.s) +
                    ", " + fmt(slices_[i].hi.s) + "] (" + why + "); the leader solves it");
-      leader.push_back({i, false});
+      leader.push_back(i);
     } else if (!r.completed) {
-      leader.push_back({i, true});  // a partial cluster that is not numerically equal: all of it
+      leader.push_back(i);  // a partial cluster that is not numerically equal
     } else {
       merge_remote(i, h, r);
     }
@@ -1923,8 +3307,8 @@ void WindowSolver<T>::solve_slices(Here& solve_here) {
     hp->drop(c_, "helper slices done");
   }
   // Slices no helper could take (all failed) and those handed back.
-  for (std::size_t i : queue) leader.push_back({i, false});
-  for (const auto& [i, full] : leader) solve_here(i, full);
+  leader.insert(leader.end(), queue.begin(), queue.end());
+  for (std::size_t i : leader) solve_here(i);
   event(c_, "slices_parallel", {{"slices", static_cast<std::int64_t>(slices_.size())},
                                 {"on_helpers", static_cast<std::int64_t>(handed)},
                                 {"on_leader", static_cast<std::int64_t>(leader.size())},
@@ -1960,6 +3344,211 @@ SliceReply<T> WindowSolver<T>::run_remote(const SliceTask& t) {
   return r;
 }
 
+// ---- nearest target beside the zero band
+
+/// Eigenvalues in [lo, hi] outside the band [neg, pos].
+index_t outside_band(const CountPoint& lo, const CountPoint& hi, const CountPoint& neg,
+                     const CountPoint& pos) {
+  const CountPoint& bl = lo.s > neg.s ? lo : neg;
+  const CountPoint& bh = hi.s < pos.s ? hi : pos;
+  return hi.nu - lo.nu - (bh.s > bl.s ? bh.nu - bl.nu : 0);
+}
+
+// Start block of q columns from the first nev vectors of a rough run: sums of them, each with a
+// random part of kStartNoise times its norm.
+template <class T>
+DenseMatrix<T> start_block(const DenseMatrix<T>& vectors, index_t nev, index_t q,
+                           std::uint64_t seed) {
+  const index_t n = vectors.rows();
+  DenseMatrix<T> start(n, q), random(n, q);  // allocated here: nothing may throw in the loop
+#pragma omp parallel for schedule(static)
+  for (index_t j = 0; j < q; ++j) {
+    T* x = start.col(j);
+    std::fill(x, x + n, T(0));
+    for (index_t i = j; i < nev; i += q)
+      for (index_t r = 0; r < n; ++r) x[r] += vectors(r, i);
+    // From the far end of the streams: a run replaces dependent columns by the vectors of the
+    // streams 0, 1, ..., and one that is already in its basis would leave nothing.
+    T* y = random.col(j);
+    linalg::fill_random(y, n, seed, ~static_cast<std::uint64_t>(j));
+    const double weight = kStartNoise * linalg::norm2(n, x) / linalg::norm2(n, y);
+    for (index_t r = 0; r < n; ++r) x[r] += weight * y[r];
+  }
+  return start;
+}
+
+// Ritz values and vectors of the eigenvalues beyond an edge of the band (dir = -1: below it, +1:
+// above), from a short run on the factorization the edge's count left. In exact arithmetic the j-th
+// nearest Ritz value beyond the edge is no nearer than the j-th nearest eigenvalue. The null space
+// lies on the other side of theta = 0: it costs the run basis vectors - rounding brings in copy
+// after copy - but cannot pass for an eigenvalue beyond the edge. The shift is too close to it for
+// accurate pairs, so the run ends early and the slice's own run, whose shift is at its far end,
+// starts from these vectors.
+template <class T>
+void WindowSolver<T>::edge_run(const CountPoint& edge, double dir, index_t beyond) {
+  const index_t k = c_.cfg.target.k;
+  const index_t nev = std::min(k <= c_target_ ? k : std::min(kEdgeRunPairs, c_target_), beyond);
+  if (nev < 1 || c_.held.shift != edge.s || inexact_factor(fac_.options())) return;
+  const index_t p = fit_block_size<T>(c_, n_, nev, 0, 2 * nev, block_size_for(c_.cfg, nev));
+  HermitianEigResult<T> res;
+  EdgeRun<T> run;
+  run.s = edge.s;
+  run.dir = dir;
+  std::string why;
+  try {
+    res = rough_run(c_, fac_, pencil_, edge.s,
+                    dir < 0 ? Which::SmallestAlgebraic : Which::LargestAlgebraic, nev, p,
+                    kEdgeRunTol, kEdgeRunRestarts);
+    PhaseScope phase(c_.clock, Phase::Iterate);
+    run.start = start_block(res.vectors, nev, std::min(p, nev), c_.cfg.seed);
+  } catch (const Error& e) {
+    why = e.what();
+  } catch (const std::bad_alloc&) {
+    why = "allocation failure (std::bad_alloc)";
+  }
+  if (!why.empty()) {  // only a help: the search does without
+    event(c_, "edge_run",
+          {{"edge", edge.s}, {"nev", static_cast<std::int64_t>(nev)}, {"failed", why}});
+    return;
+  }
+  restarts_ += res.restarts;
+  applies_ += res.op_applies;
+  for (double th : res.ritz_all)
+    if (dir * th > 0) run.ritz.push_back(edge.s + 1.0 / th);
+  std::sort(run.ritz.begin(), run.ritz.end(),
+            [&](double x, double y) { return dir * x < dir * y; });
+  // With fewer pairs than k asked for, the Ritz values behind them are far too large to stand for
+  // the k-th: the power law of first_radius does better.
+  const index_t keep = nev < k ? nev : beyond;
+  if (static_cast<index_t>(run.ritz.size()) > keep) run.ritz.resize(static_cast<std::size_t>(keep));
+  event(c_, "edge_run",
+        {{"edge", edge.s},
+         {"nev", static_cast<std::int64_t>(nev)},
+         {"nconv", static_cast<std::int64_t>(res.nconv)},
+         {"ritz", static_cast<std::int64_t>(run.ritz.size())},
+         {"block_size", static_cast<std::int64_t>(p)},
+         {"restarts", static_cast<std::int64_t>(res.restarts)},
+         {"op_applies", static_cast<std::int64_t>(res.op_applies)}});
+  edge_runs_.push_back(std::move(run));
+}
+
+// The search of radius_search.hpp on this problem's counts. Hints come from the plain run or from
+// the edges' runs, whichever puts its k-th nearer; never from both, which would list an eigenvalue
+// twice. More hints on a side of the band than the counts leave eigenvalues there are copies of the
+// null space.
+template <class T>
+std::pair<CountPoint, CountPoint> WindowSolver<T>::nearest_ends(const CountPoint& neg,
+                                                                const CountPoint& pos) {
+  const double sigma = c_.cfg.target.sigma;
+  RadiusProblem p;
+  p.k = c_.cfg.target.k;
+  p.total = neg.nu + (n_ - pos.nu);
+  // The disk reaches past the band on both sides of zero (also where the band is only {0}).
+  p.least = std::max({std::abs(sigma) + 2.0 * band_, 4.0 * band_, 1e-12 * scale_, 4.0 * neg.s,
+                      -4.0 * neg.s, 4.0 * pos.s, -4.0 * pos.s});
+  p.reach = std::abs(sigma) + scale_;  // scale_ is an estimate: may be too small or too large
+  const double sides = neg.nu > 0 && pos.nu < n_ ? 2.0 : 1.0;  // factorizations per radius
+  p.slack = std::max(1.0, sides * cost_.t_factor /
+                              std::max(cost_.marginal_pair(std::min(p.k, c_target_)), 1e-300));
+  const auto want = static_cast<std::size_t>(std::min(p.k, p.total));
+  auto distances = [&](const std::vector<double>& ritz) {
+    std::vector<double> below, above;
+    for (double l : ritz)
+      if (std::isfinite(l) && (l <= neg.s || l >= pos.s))
+        (l <= neg.s ? below : above).push_back(std::abs(l - sigma));
+    std::sort(below.begin(), below.end());
+    std::sort(above.begin(), above.end());
+    below.resize(std::min(below.size(), static_cast<std::size_t>(neg.nu)));
+    above.resize(std::min(above.size(), static_cast<std::size_t>(n_ - pos.nu)));
+    below.insert(below.end(), above.begin(), above.end());
+    std::sort(below.begin(), below.end());
+    return below;
+  };
+  std::vector<double> edge_ritz;
+  for (const auto& e : edge_runs_) edge_ritz.insert(edge_ritz.end(), e.ritz.begin(), e.ritz.end());
+  p.hints = distances(edge_ritz);
+  std::vector<double> plain = distances(plain_.ritz);
+  auto kth = [&](const std::vector<double>& d) {
+    return want > 0 && d.size() >= want ? d[want - 1] : kInf;
+  };
+  if (kth(plain) < kth(p.hints) || (!(kth(p.hints) < kInf) && plain.size() > p.hints.size()))
+    p.hints = std::move(plain);
+  struct Ends {
+    double r;
+    CountPoint lo, hi;
+  };
+  std::vector<Ends> tried;
+  auto ends = [&](double r) -> const Ends& {
+    for (const Ends& e : tried)
+      if (e.r == r) return e;
+    // The upper end last: its factorization is the one held afterwards and can serve as a shift.
+    const CountPoint lo = count_or_infer(sigma - r, -1.0);
+    tried.push_back({r, lo, count_or_infer(sigma + r, +1.0)});
+    return tried.back();
+  };
+  const RadiusChoice c = search_radius(p, [&](double r) {
+    const Ends& e = ends(r);
+    return outside_band(e.lo, e.hi, neg, pos);
+  });
+  event(c_, "radius_search",
+        {{"r", c.r},
+         {"inside", static_cast<std::int64_t>(c.inside)},
+         {"outside_band", static_cast<std::int64_t>(p.total)},
+         {"hints", static_cast<std::int64_t>(p.hints.size())},
+         {"first", first_radius(p)},
+         {"radii", static_cast<std::int64_t>(c.radii)},
+         {"slack", p.slack}});
+  const Ends& e = ends(c.r);
+  return {e.lo, e.hi};
+}
+
+// Without a band every eigenvalue counts, and the pairs of the plain run are the hints: their
+// values are roughly right even where their residuals prove nothing. The ends lie mid-way between
+// two of them or a little beyond the k-th, at a distance that says nothing about the scale of the
+// spectrum: they are counted where they are.
+template <class T>
+std::pair<CountPoint, CountPoint> WindowSolver<T>::nearest_ends() {
+  const double sigma = c_.cfg.target.sigma;
+  if (plain_.has_window()) {
+    const double step = kEndFraction * (plain_.upper - plain_.lower);
+    const CountPoint lo = count(plain_.lower, -1.0, step, true);
+    return {lo, count(plain_.upper, +1.0, step, true)};
+  }
+  RadiusProblem p;
+  p.k = c_.cfg.target.k;
+  p.total = n_;
+  p.least =
+      std::max({1e-12 * std::abs(sigma), std::numeric_limits<double>::epsilon() * scale_, 1e-300});
+  p.reach = std::abs(sigma) + scale_;
+  p.slack = std::max(
+      1.0, 2.0 * cost_.t_factor / std::max(cost_.marginal_pair(std::min(p.k, c_target_)), 1e-300));
+  const std::vector<double>& hints =
+      static_cast<index_t>(plain_.computed.size()) >= p.k ? plain_.computed : plain_.ritz;
+  for (double l : hints)
+    if (std::isfinite(l)) p.hints.push_back(std::abs(l - sigma));
+  std::vector<std::pair<double, std::pair<CountPoint, CountPoint>>> tried;
+  const auto ends = [&](double r) {
+    for (const auto& e : tried)
+      if (e.first == r) return e.second;
+    const double step = kEndFraction * r;
+    const CountPoint lo = count_or_infer(sigma - r, -1.0, step, true);
+    tried.push_back({r, {lo, count_or_infer(sigma + r, +1.0, step, true)}});
+    return tried.back().second;
+  };
+  const RadiusChoice c = search_radius(p, [&](double r) {
+    const auto [lo, hi] = ends(r);
+    return hi.nu - lo.nu;
+  });
+  event(c_, "radius_search",
+        {{"r", c.r},
+         {"inside", static_cast<std::int64_t>(c.inside)},
+         {"hints", static_cast<std::int64_t>(p.hints.size())},
+         {"first", first_radius(p)},
+         {"radii", static_cast<std::int64_t>(c.radii)},
+         {"slack", p.slack}});
+  return ends(c.r);
+}
+
 template <class T>
 Solution<T> WindowSolver<T>::solve() {
   const SolverConfig& cfg = c_.cfg;
@@ -1982,19 +3571,86 @@ Solution<T> WindowSolver<T>::solve() {
   // ---- 1. Target windows with exact counts at their ends. The zero band (|lambda| <= band) is
   //         cut out between two counted points, so filtering and counting agree exactly.
   std::vector<Window> windows;
+  std::pair<bool, bool> beyond{false, false};  // nearest: eigenvalues below, above the window
+  bool certain = true;                         // the counts at the ends of the windows (check_ends)
   const index_t k = t.k;
   bool short_warned = false;  // "fewer eigenvalues than k" already explained
-  auto band_edges = [&]() {
-    const CountPoint neg = count(-band_, +1.0);  // moved into the band if singular
-    const CountPoint pos = count(band_, -1.0);
+  std::string inferred_note;  // nearest: window ends without a factorization of their own
+  bool widened = false;       // the zero band is wider than asked for: K is singular across that
+  std::string band_doubt;     // ... and leaves out eigenvalues that are not zero
+  // A one-ended target has no window beyond an edge with nothing there; the others claim that too.
+  const bool two_sided = mode == TargetMode::Interval || mode == TargetMode::Nearest;
+  // at_edge(p, dir): called right after each edge is counted; the eigenvalues in direction dir of p
+  // lie outside the band.
+  auto band_edges = [&](const std::function<void(const CountPoint&, double)>& at_edge = nullptr) {
+    // Where K is singular an edge moves into the band, by a tenth of its half-width at most: a band
+    // thinner than the usual step (few huge eigenvalues raise the scale) must not turn inside out.
+    // One that crosses zero moves out of the band instead, which must hold the zeros.
+    const double max_step = band_ > 0 ? band_ : kInf;
+    const auto edge = [&](double side) {
+      const CountPoint p = count(side * band_, -side, max_step);
+      return band_ > 0 && side * p.s <= 0 ? count(side * band_, side, max_step) : p;
+    };
+    CountPoint pos = edge(+1.0);
+    if (two_sided || pos.nu < n_) keep_factors(pos);
+    if (at_edge && pos.s >= 0) at_edge(pos, +1.0);
+    CountPoint neg = edge(-1.0);
+    if (two_sided || neg.nu > 0) keep_factors(neg);
+    if (neg.s > pos.s) {
+      // The band is {0} and K(0) singular: the two points enclose what no count can tell from zero.
+      std::swap(neg, pos);
+      if (at_edge) at_edge(pos, +1.0);
+    } else if (at_edge) {
+      at_edge(neg, -1.0);
+    }
+    if (neg.s < -band_ || pos.s > band_) {
+      widened = true;
+      warn(c_, "A - sigma B is singular across the zero band |lambda| <= " + fmt(band_) +
+                   ": the band is widened to (" + fmt(neg.s) + ", " + fmt(pos.s) + ")");
+      // Its width follows the scale of the spectrum. Where a few huge eigenvalues give the scale,
+      // others lie in it that are not zero: counts next to what the factorization resolves tell.
+      // The resolution is an average over the zeros; one of them may lie at the rounding of the
+      // counts.
+      const index_t dropped = pos.nu - neg.nu;
+      const double zero =
+          std::max({band_, kCountRounding * scale_, kEqualResolutions * zero_resolution(pos)});
+      CountPoint below = neg, above = pos;
+      try {
+        if (-zero > neg.s) below = count_inside(-zero, -0.5 * zero);
+        if (zero < pos.s) above = count_inside(zero, 0.5 * zero);
+      } catch (const Error& e) {  // singular there, too: nothing tells them from zero
+        if (e.code() != Error::Code::Singular) throw;
+        below = neg, above = pos;
+      }
+      const index_t zeros = above.nu - below.nu;
+      event(c_, "zero_band_widened",
+            {{"lower", neg.s},
+             {"upper", pos.s},
+             {"excluded", static_cast<std::int64_t>(dropped)},
+             {"zero_lower", below.s},
+             {"zero_upper", above.s},
+             {"zeros", static_cast<std::int64_t>(zeros)}});
+      if (zeros < dropped)
+        band_doubt = "the zero band, widened to (" + fmt(neg.s) + ", " + fmt(pos.s) +
+                     "), leaves out " + std::to_string(dropped) + " eigenvalues, of which only " +
+                     std::to_string(zeros) + " lie in (" + fmt(below.s) + ", " + fmt(above.s) +
+                     "): the others are not zero (set zero_filter_tol to a width that separates " +
+                     "them, or a negative one to keep them all)";
+    }
     band_lo_ = neg.s;
     band_hi_ = pos.s;
     rep.zero_modes_filtered = pos.nu - neg.nu;
     return std::make_pair(neg, pos);
   };
   if (mode == TargetMode::Interval) {
-    const CountPoint lo = count(t.lower, -1.0);
-    const CountPoint hi = count(t.upper, +1.0);
+    // An end on an eigenvalue moves outward by a tenth of this at first: no farther than a small
+    // part of the interval, where a few huge eigenvalues make the usual step longer than that.
+    const double max_step =
+        by_scale_ ? kInf : std::max(kEndFraction * (t.upper - t.lower), 10.0 * kEndFloor * scale_);
+    const CountPoint lo = count(t.lower, -1.0, max_step);
+    keep_factors(lo);
+    const CountPoint hi = count(t.upper, +1.0, max_step);
+    keep_factors(hi);
     if (band_ >= 0 && lo.s < band_ && hi.s > -band_) {
       const auto [neg, pos] = band_edges();
       if (lo.s < neg.s) windows.push_back({lo, neg});
@@ -2007,35 +3663,42 @@ Solution<T> WindowSolver<T>::solve() {
     rep.certificate.upper = hi.s;
   } else if (mode == TargetMode::Nearest) {
     // The k nearest sigma outside the band lie in [sigma - r, sigma + r] once that disk holds k
-    // eigenvalues outside the band: grow r from the hint until it does (two counts per radius).
-    if (!(band_ >= 0) || !(nearest_r0_ > 0)) HS_THROW(Internal, "windowed nearest needs a zero band and a radius");
-    const auto [neg, pos] = band_edges();
-    auto outside = [&](const CountPoint& lo, const CountPoint& hi) {
-      index_t tot = hi.nu - lo.nu;
-      const CountPoint& bl = lo.s > neg.s ? lo : neg;
-      const CountPoint& bh = hi.s < pos.s ? hi : pos;
-      if (bh.s > bl.s) tot -= bh.nu - bl.nu;
-      return tot;
-    };
-    double r = nearest_r0_;
-    CountPoint lo{}, hi{};
+    // eigenvalues outside the band. The factorizations at its edges serve a short run each, unless
+    // the plain run found k pairs.
+    CountPoint lo, hi;
     index_t tot = 0;
-    for (int it = 0; it < 40; ++it) {
-      lo = count(t.sigma - r, -1.0);
-      hi = count(t.sigma + r, +1.0);
-      tot = outside(lo, hi);
-      if (tot >= k || (lo.nu == 0 && hi.nu == n_)) break;
-      r *= 2.0;
+    // A plain run in doubt has shown that its window is clear of the band (else:
+    // BandHandOver::taken).
+    if (plain_.in_doubt) std::tie(lo, hi) = nearest_ends();
+    if (plain_.in_doubt && (band_ < 0 || lo.s > band_ || hi.s < -band_)) {
+      tot = hi.nu - lo.nu;
+      windows.push_back({lo, hi});
+    } else {
+      const auto [neg, pos] = band_edges([&](const CountPoint& p, double dir) {
+        const auto outside = std::count_if(
+            plain_.computed.begin(), plain_.computed.end(),
+            [&](double l) { return std::isfinite(l) && std::abs(l) >= std::abs(p.s); });
+        if (outside < k) edge_run(p, dir, dir < 0 ? p.nu : n_ - p.nu);
+      });
+      std::tie(lo, hi) = nearest_ends(neg, pos);
+      tot = outside_band(lo, hi, neg, pos);
+      if (lo.s < neg.s) windows.push_back({lo, hi.s < neg.s ? hi : neg});
+      if (hi.s > pos.s) windows.push_back({lo.s > pos.s ? lo : pos, hi});
+      if (windows.empty())
+        HS_THROW(Internal, "windowed nearest: the disk lies inside the zero band");
+      rep.zero_modes_filtered = tot >= 0 ? (hi.nu - lo.nu) - tot : 0;
     }
-    if (lo.s < neg.s) windows.push_back({lo, hi.s < neg.s ? hi : neg});
-    if (hi.s > pos.s) windows.push_back({lo.s > pos.s ? lo : pos, hi});
-    if (windows.empty()) HS_THROW(Internal, "windowed nearest: the disk lies inside the zero band");
-    rep.zero_modes_filtered = tot >= 0 ? (hi.nu - lo.nu) - tot : 0;
     rep.certificate.lower = lo.s;
     rep.certificate.upper = hi.s;
+    beyond = {lo.nu > 0, hi.nu < n_};
+    for (const CountPoint* p : {&lo, &hi})
+      if (p->inferred)
+        inferred_note += "; nu(" + fmt(p->s) + ") = " + std::to_string(p->nu) +
+                         " follows from equal counts around it";
     if (tot < k) {
-      warn(c_, "only " + std::to_string(tot) + " eigenvalues lie outside the zero band (k = " + std::to_string(k) +
-                   ")");
+      warn(c_, "only " + std::to_string(tot) + " eigenvalues lie " +
+                   (band_ >= 0 ? "outside the zero band" : "in the window") +
+                   " (k = " + std::to_string(k) + ")");
       short_warned = true;
     }
   } else {
@@ -2045,9 +3708,7 @@ Solution<T> WindowSolver<T>::solve() {
     // cluster - or, for a large cluster of numerically equal eigenvalues, a partial cluster
     // window that asks only for the copies still needed (any of them is a valid answer).
     const bool smallest = mode == TargetMode::Smallest;
-    const index_t slack = std::clamp<index_t>(
-        static_cast<index_t>(cost_.t_factor / std::max(cost_.marginal_pair(std::min(k, c_target_)), 1e-300)), 1,
-        std::max<index_t>(16, k));
+    const index_t slack = cut_slack();
     CountPoint a = minus_inf(), b = plus_inf();
     index_t need = k;
     if (band_ >= 0) {
@@ -2059,6 +3720,7 @@ Solution<T> WindowSolver<T>::solve() {
           if (neg.nu > 0) windows.push_back({minus_inf(), neg});
           a = pos;
           need = k - neg.nu;
+          band_ends_ = {neg, pos};
         }
       } else {
         const index_t above = n_ - pos.nu;
@@ -2068,6 +3730,7 @@ Solution<T> WindowSolver<T>::solve() {
           if (above > 0) windows.push_back({pos, plus_inf()});
           b = neg;
           need = k - above;
+          band_ends_ = {neg, pos};
         }
       }
       if (need > b.nu - a.nu) {
@@ -2083,13 +3746,7 @@ Solution<T> WindowSolver<T>::solve() {
       if (!(std::isfinite(b.s) && b.nu <= g_lo + slack))
         r = find_count(a, b, g_lo, std::min(g_lo + slack / 2, g_hi), g_hi,
                        std::isfinite(a.s) ? a.s : (est_.valid ? est_.lo1 : 0.0), Side::Above);
-      if (r.cluster && r.cl_hi.nu - g_lo > std::max(kPartialClusterMin, need)) {
-        const CountPoint below = gap_point(r.cl_lo, -1.0, a);
-        if (below.nu > a.nu) windows.push_back({a, below});
-        windows.push_back({below, r.p, g_lo - below.nu, 0.5 * (r.cl_lo.s + r.cl_hi.s)});
-      } else {
-        windows.push_back({a, r.p});
-      }
+      for (const Window& w : end_windows(a, b, r, need)) windows.push_back(w);
     } else if (need > 0) {
       const index_t g_hi = b.nu - need;  // nu(L) <= n - need
       const index_t g_lo = std::max(g_hi - slack, std::min(g_hi, a.nu + 1));
@@ -2097,13 +3754,7 @@ Solution<T> WindowSolver<T>::solve() {
       if (!(std::isfinite(a.s) && a.nu >= g_hi - slack))
         r = find_count(a, b, g_lo, std::max(g_hi - slack / 2, g_lo), g_hi,
                        std::isfinite(b.s) ? b.s : (est_.valid ? est_.hi1 : 0.0), Side::Below);
-      if (r.cluster && g_hi - r.cl_lo.nu > std::max(kPartialClusterMin, need)) {
-        const CountPoint above = gap_point(r.cl_hi, +1.0, b);
-        if (b.nu > above.nu) windows.push_back({above, b});
-        windows.push_back({r.p, above, above.nu - g_hi, 0.5 * (r.cl_lo.s + r.cl_hi.s)});
-      } else {
-        windows.push_back({r.p, b});
-      }
+      for (const Window& w : end_windows(a, b, r, need)) windows.push_back(w);
     }
     // A window from -inf up to the band (or from the band to +inf) would put a one-sided shift
     // next to the zero cluster; close it at a point beyond the end of the spectrum instead.
@@ -2114,11 +3765,28 @@ Solution<T> WindowSolver<T>::solve() {
         w.hi = find_count(w.lo, plus_inf(), n_, n_, n_, est_.valid ? est_.hi1 : w.lo.s, Side::Above).p;
     }
   }
-  std::sort(windows.begin(), windows.end(), [](const Window& p, const Window& q) { return p.lo.s < q.lo.s; });
   index_t total = 0, required = 0;
-  for (const auto& w : windows) {
-    total += w.count();
-    required += w.required();
+  auto tally_windows = [&]() {
+    std::sort(windows.begin(), windows.end(),
+              [](const Window& p, const Window& q) { return p.lo.s < q.lo.s; });
+    total = required = 0;
+    for (const auto& w : windows) {
+      total += w.count();
+      required += w.required();
+    }
+  };
+  tally_windows();
+  const index_t planned = required;
+  certain = check_ends(windows);
+  tally_windows();
+  if (band_ >= 0 && windows.size() == 2 && windows[0].hi.s == band_lo_ &&
+      windows[1].lo.s == band_hi_)
+    rep.zero_modes_filtered = windows[1].lo.nu - windows[0].hi.nu;
+  // Counted anew, the window may hold fewer than k: then it is too small, not the spectrum.
+  if (mode != TargetMode::Interval && required < std::min(planned, k)) certain = false;
+  for (const auto& w : windows) {  // whichever end the main object still holds
+    keep_factors(w.lo);
+    keep_factors(w.hi);
   }
   event(c_, "windows",
         {{"windows", static_cast<std::int64_t>(windows.size())}, {"count", static_cast<std::int64_t>(total)},
@@ -2126,24 +3794,46 @@ Solution<T> WindowSolver<T>::solve() {
 
   InertiaCertificate& cert = rep.certificate;
   cert.performed = true;
-  if (mode == TargetMode::Smallest) {
-    cert.lower = -kInf;
-    cert.upper = windows.empty() ? -kInf : windows.back().hi.s;
-  } else if (mode == TargetMode::Largest) {
-    cert.lower = windows.empty() ? kInf : windows.front().lo.s;
-    cert.upper = kInf;
-  }
-  cert.count_inertia = required;
   if (band_ >= 0)
-    cert.note = "zero band (" + fmt(band_lo_) + ", " + fmt(band_hi_) + ") excluded: " +
-                std::to_string(rep.zero_modes_filtered) + " eigenvalue(s) by inertia";
-  for (const auto& w : windows)
-    if (w.want >= 0) {
-      const std::string cl = "cluster [" + fmt(w.lo.s) + ", " + fmt(w.hi.s) + "] of " + std::to_string(w.count()) +
-                             " numerically equal eigenvalues: " + std::to_string(w.want) + " required";
-      cert.note = cert.note.empty() ? cl : cert.note + "; " + cl;
+    cert.note = "zero band (" + fmt(band_lo_) + ", " + fmt(band_hi_) +
+                ") excluded: " + std::to_string(rep.zero_modes_filtered) +
+                " eigenvalue(s) by inertia" + inferred_note;
+  // What the certificate covers: a partial cluster that is cut (split_cluster) changes it.
+  const std::string note_before_clusters = cert.note;
+  bool clusters_noted = false;
+  auto describe_windows = [&]() {
+    if (mode == TargetMode::Smallest) {
+      cert.lower = -kInf;
+      cert.upper = windows.empty() ? -kInf : windows.back().hi.s;
+    } else if (mode == TargetMode::Largest) {
+      cert.lower = windows.empty() ? kInf : windows.front().lo.s;
+      cert.upper = kInf;
     }
-  if (rep.zero_modes_filtered > 0)
+    cert.count_inertia = required;
+    std::string clusters;
+    for (const auto& w : windows)
+      if (w.want >= 0)
+        clusters +=
+            (clusters.empty() ? "" : "; ") + std::string("cluster [") + fmt_exact(w.lo.s) + ", " +
+            fmt_exact(w.hi.s) + "] of " + std::to_string(w.count()) +
+            " numerically equal eigenvalues" +
+            (w.proven >= 0 ? " (all in " + fmt_exact(w.focus) + " +- " + fmt_bound(w.proven) + ")"
+                           : "") +
+            ": " + std::to_string(w.want) + " required";
+    if (!clusters.empty()) {
+      cert.note = note_before_clusters.empty() ? clusters : note_before_clusters + "; " + clusters;
+    } else if (clusters_noted) {
+      cert.note = note_before_clusters;
+    }
+    clusters_noted = !clusters.empty();
+  };
+  describe_windows();
+  if (!band_doubt.empty())
+    warn(c_, band_doubt);
+  else if (rep.zero_modes_filtered > 0 && widened)
+    warn(c_, std::to_string(rep.zero_modes_filtered) + " eigenvalues in (" + fmt(band_lo_) + ", " +
+                 fmt(band_hi_) + ") filtered: the factorizations do not tell them from zero");
+  else if (rep.zero_modes_filtered > 0)
     warn(c_, std::to_string(rep.zero_modes_filtered) + " zero modes filtered (|lambda| <= zero_filter_tol*scale)");
   if (mode != TargetMode::Interval && required < k && !short_warned)
     warn(c_, "the target window holds only " + std::to_string(required) + " eigenvalue(s), fewer than k = " +
@@ -2153,9 +3843,10 @@ Solution<T> WindowSolver<T>::solve() {
   if (total == 0) {
     sol.eigenvectors.resize(n_, 0);
     cert.count_found = 0;
-    cert.passed = true;
+    cert.passed = band_doubt.empty() && certain;
     if (cert.note.empty()) cert.note = "window is empty";
-    rep.success = mode == TargetMode::Interval;
+    if (cert.passed) claim_windows(windows, {});
+    rep.success = cert.passed && mode == TargetMode::Interval;
     return sol;
   }
 
@@ -2170,10 +3861,7 @@ Solution<T> WindowSolver<T>::solve() {
                                                       << out_bytes / 1073741824.0 << " GiB, "
                                                       << std::max(avail, 0.0) / 1073741824.0
                                                       << " GiB of the memory budget remain");
-    // Working set of one slice of c pairs: Lanczos basis (~2c) + Rayleigh-Ritz blocks X, AX, BX
-    // and a product temporary (4c) vectors, plus the selected block (c).
-    const double per_pair = 7.0 * vec;
-    const auto fit = static_cast<index_t>((0.9 * avail - out_bytes) / per_pair);
+    const index_t fit = slice_pairs_fitting<T>(n_, 0.9 * avail - out_bytes);
     if (fit < c_max_) {
       c_max_ = std::max<index_t>(1, fit);
       c_target_ = std::max<index_t>(1, std::min(c_target_, c_max_));
@@ -2232,15 +3920,114 @@ Solution<T> WindowSolver<T>::solve() {
   // anchor, the verification of a partial cluster) ends only the slice that needs it: the other
   // slices are solved, the report says which were not completed (DESIGN §3.6-8).
   std::string not_completed, count_failure;
-  // One slice on the leader. full: the slice is a partial cluster that a run (here or on a helper)
-  // found not numerically equal - solve all of its eigenvalues.
-  auto solve_here = [&](std::size_t i, bool full) {
+  // `with` in place of the partial cluster s, which is slice i: the numbers of its slices (new ones
+  // are added at the end).
+  auto replace_cluster = [&](std::size_t i, const Slice& s, const std::vector<Window>& with) {
+    windows.erase(std::find_if(windows.begin(), windows.end(), [&](const Window& w) {
+      return w.lo.s == s.lo.s && w.hi.s == s.hi.s;
+    }));
+    windows.insert(windows.end(), with.begin(), with.end());
+    tally_windows();
+    describe_windows();
+    std::vector<Slice> parts;
+    for (const Window& w : with) {
+      const auto cuts = w.cut ? plan(w) : std::vector<Slice>{w};
+      parts.insert(parts.end(), cuts.begin(), cuts.end());
+    }
+    std::vector<std::size_t> ids{i};
+    slices_[i] = parts.front();
+    for (std::size_t j = 1; j < parts.size(); ++j) {
+      ids.push_back(slices_.size());
+      slices_.push_back(parts[j]);
+    }
+    return ids;
+  };
+  // Solves cluster slice i (s) as `parts` instead. If one of them fails, or its pairs do not prove
+  // that it is complete, everything is as before the call, and the result is false: the caller has
+  // a safer way. No such way is left where s as a whole (need_bytes) does not fit the budget.
+  std::function<void(std::size_t)> solve_here;
+  const auto solve_parts = [&](std::size_t i, const Slice& s, const std::vector<Window>& parts,
+                               double need_bytes) {
+    const std::vector<Window> windows_before = windows;
+    const std::size_t slices_before = slices_.size();
+    const std::string not_completed_before = not_completed;
+    const std::size_t warned = c_.rep.warnings.size();
+    // The slices look for as many as the checked counts at the cuts say.
+    std::vector<Window> counted = parts;
+    double lo = kInf, hi = -kInf;
+    for (const Window& w : counted) lo = std::min(lo, w.lo.s), hi = std::max(hi, w.hi.s);
+    bool sure = check_ends(counted, hi - lo);
+    index_t holds = 0;
+    for (const Window& w : counted) {
+      holds += w.required();
+      // Nor may an eigenvalue lie between the near end of the cluster and that of the parts.
+      if (mode == TargetMode::Smallest ? w.lo.s == lo && w.lo.nu != s.lo.nu
+                                       : w.hi.s == hi && w.hi.nu != s.hi.nu)
+        sure = false;
+    }
+    if (holds < s.required() || (!sure && need_bytes <= 0.9 * budget_left(c_))) {
+      c_.rep.warnings.resize(warned);
+      return false;
+    }
+    const std::vector<std::size_t> ids = replace_cluster(i, s, counted);
+    // Of the parts, and of theirs if one was itself solved in parts.
+    const auto of_the_parts = [&](index_t q) {
+      const auto id = static_cast<std::size_t>(pool_.slice[q]);
+      return id == i || id >= slices_before;
+    };
+    bool found_all = true;
+    for (std::size_t j : ids) {
+      try {
+        solve_here(j);
+      } catch (const Error& e) {
+        // A shift among such eigenvalues can be singular or cost a run its orthogonality.
+        const auto code = e.code();
+        const bool of_the_cut = code == Error::Code::InvalidInput ||
+                                code == Error::Code::Singular || code == Error::Code::NotConverged;
+        if (!of_the_cut || need_bytes > 0.9 * budget_left(c_)) throw;
+        event(c_, "cluster_part_failed",
+              {{"slice", static_cast<std::int64_t>(j)}, {"why", std::string(e.what())}});
+        found_all = false;
+      }
+      found_all =
+          found_all && reports_[j].passed && reports_[j].count_found == slices_[j].required();
+    }
+    for (index_t q = 0; q < pool_.used; ++q)
+      if (of_the_parts(q)) found_all = found_all && pool_.metrics[q].backward_error <= c_.cfg.tol;
+    std::vector<std::size_t> solved{i};
+    for (std::size_t j = slices_before; j < slices_.size(); ++j) solved.push_back(j);
+    for (const Window& w : counted) found_all = found_all && pairs_inside(w, solved);
+    if (found_all || not_completed != not_completed_before || need_bytes > 0.9 * budget_left(c_))
+      return true;
+    std::vector<char> drop(static_cast<std::size_t>(pool_.used), 0);
+    for (index_t q = 0; q < pool_.used; ++q) drop[static_cast<std::size_t>(q)] = of_the_parts(q);
+    compact_pool(drop);
+    c_.rep.warnings.resize(warned);  // about results that are not kept
+    windows = windows_before;
+    slices_.resize(slices_before);
+    slices_[i] = s;
+    if (reports_.size() > slices_before) reports_.resize(slices_before);
+    return false;
+  };
+  // One slice on the leader. A partial cluster whose eigenvalues are not all equal is cut
+  // (split_cluster); its eigenvalues are all computed where a cut does not pay or its slices do not
+  // find what they should.
+  solve_here = [&](std::size_t i) {
     try {
-      if (!full && run_slice(slices_[i], static_cast<index_t>(i))) return;
-      // A partial cluster that is not numerically equal: all of its eigenvalues are needed - one
-      // slice (counts cannot split it), whose output and working set must fit the budget.
-      Slice& s = slices_[i];
+      ClusterCheck check;
+      const bool done = run_slice(slices_[i], static_cast<index_t>(i), &check);
+      const Slice s = slices_[i];
+      if (done) {
+        if (!check.equal) return;
+        for (Window& w : windows)  // the certificate states the interval that the counts proved
+          if (w.lo.s == s.lo.s && w.hi.s == s.hi.s) w.focus = check.centre, w.proven = check.width;
+        describe_windows();
+        return;
+      }
+      // The whole cluster is one slice, whose output and working set must fit the budget.
       const double need_bytes = 8.0 * static_cast<double>(n_) * sizeof(T) * static_cast<double>(s.count());
+      const std::vector<Window> split = split_cluster(s, check);
+      if (!split.empty() && solve_parts(i, s, split, need_bytes)) return;
       const double avail = budget_left(c_);
       if (need_bytes > 0.9 * avail)
         HS_THROW(OutOfMemoryBudget, "the target ends inside a cluster of "
@@ -2249,12 +4036,17 @@ Solution<T> WindowSolver<T>::solve() {
                                         << " GiB needed (zero_filter_tol?)");
       warn(c_, "cluster [" + fmt(s.lo.s) + ", " + fmt(s.hi.s) + "] is not numerically multiple: all " +
                    std::to_string(s.count()) + " of its eigenvalues computed");
-      for (auto& w : windows)
-        if (w.lo.s == s.lo.s && w.hi.s == s.hi.s) w.want = -1;
-      required += s.count() - s.want;
-      cert.count_inertia = required;
-      s.want = -1;
-      run_slice(s, static_cast<index_t>(i));
+      Window whole{s.lo, s.hi};
+      whole.whole = true;
+      {
+        std::vector<Window> counted{whole};
+        if (check_ends(counted) && counted.front().count() >= s.required()) whole = counted.front();
+      }
+      if (s.hi.s - s.lo.s > kFarCentre * check.spread &&
+          solve_parts(i, s, {drawn_in(whole, check.centre, kWholeReach)}, need_bytes))
+        return;
+      replace_cluster(i, s, {whole});
+      run_slice(slices_[i], static_cast<index_t>(i));
     } catch (const CountFailure& e) {
       const Slice& s = slices_[i];
       if (static_cast<index_t>(reports_.size()) <= static_cast<index_t>(i)) reports_.resize(i + 1);
@@ -2275,8 +4067,46 @@ Solution<T> WindowSolver<T>::solve() {
     }
   };
   solve_slices(solve_here);
+  // The cuts of a partial cluster are ends as well. All have been looked at by now, unless a
+  // cluster was not solved here; an end that stays open makes the certificate fail.
+  certain = check_ends(windows) && certain;
+  tally_windows();
+  if (mode != TargetMode::Interval && required < std::min(planned, k)) certain = false;
+  // Smallest / largest: from that end of the spectrum to the last window, every eigenvalue lies in a
+  // window or in the zero band, by the corrected counts too.
+  if (mode == TargetMode::Smallest || mode == TargetMode::Largest) {
+    std::vector<Window> covered = windows;
+    if (!band_ends_.empty()) covered.push_back({band_ends_.front(), band_ends_.back()});
+    std::sort(covered.begin(), covered.end(),
+              [](const Window& p, const Window& q) { return p.lo.s < q.lo.s; });
+    const bool low = mode == TargetMode::Smallest;
+    if (!low) std::reverse(covered.begin(), covered.end());
+    index_t nu = low ? 0 : n_, left_out = 0;
+    for (const Window& w : covered) {
+      left_out += std::abs((low ? w.lo.nu : w.hi.nu) - nu);
+      nu = low ? w.hi.nu : w.lo.nu;
+    }
+    if (left_out > 0) {
+      certain = false;
+      warn(c_, "certificate: by the checked counts " + std::to_string(left_out) +
+                   " eigenvalue(s) lie outside the windows, " + (low ? "below" : "above") +
+                   " the last of them, and are not returned");
+    }
+  }
+  describe_windows();
+  if (mode != TargetMode::Nearest && cfg.certificate_fault_drop > 0 && pool_.used > 0) {
+    // Fault injection (tests): pairs that the slices found and lost; the check must see it.
+    const index_t lost = std::min(cfg.certificate_fault_drop, pool_.used);
+    std::vector<char> drop(static_cast<std::size_t>(pool_.used), 0);
+    std::fill(drop.end() - lost, drop.end(), 1);
+    compact_pool(drop);
+    warn(c_, "certificate_fault_drop: " + std::to_string(lost) +
+                 " found pair(s) of the slices removed");
+  }
   const index_t removed = deduplicate();
   if (removed > 0) event(c_, "deduplicate", {{"removed", static_cast<std::int64_t>(removed)}});
+  std::stable_sort(reports_.begin(), reports_.end(),
+                   [](const SliceReport& p, const SliceReport& q) { return p.lower < q.lower; });
   rep.slices = reports_;
 
   // ---- 4. Global certificate: distinct pairs per window vs its inertia count (partial cluster:
@@ -2285,16 +4115,16 @@ Solution<T> WindowSolver<T>::solve() {
   //         it (assign_to_windows): from outside only where a count at 2 d beyond the end shows no
   //         further eigenvalue there (d = end_resolution); a count that cannot be made confirms
   //         nothing, and the certificate then fails rather than claim a pair it cannot place.
+  //         The numbers prove something only about distinct eigenpairs: every pair counted has
+  //         to meet the tolerance, belong to an eigenvalue inside (pairs_inside) and be orthogonal
+  //         to the others; one that was corrected for the second or third is counted again.
   std::vector<WindowTally> tally;
   tally.reserve(windows.size());
   for (const Window& w : windows) tally.push_back({w.lo.s, w.hi.s, w.required(), w.want >= 0});
-  const std::vector<double> pool_lambda(pool_.lambda.begin(), pool_.lambda.begin() + pool_.used);
-  std::vector<char> in_zero_band(static_cast<std::size_t>(pool_.used), 0);
-  for (index_t j = 0; j < pool_.used; ++j) in_zero_band[static_cast<std::size_t>(j)] = in_band(pool_lambda[j]);
   auto end_is_clear = [&](std::size_t w, bool upper) {
     const CountPoint& end = upper ? windows[w].hi : windows[w].lo;
     const double dir = upper ? 1.0 : -1.0;
-    const double beyond = end.s + dir * 2.0 * end_resolution(scale_, end.s);
+    const double beyond = end.s + dir * 2.0 * end_resolution(scale_, end.s, width_of(windows[w]));
     index_t nu = -1;
     try {
       nu = count(beyond, dir).nu;
@@ -2309,11 +4139,44 @@ Solution<T> WindowSolver<T>::solve() {
                                    {"nu_beyond", static_cast<std::int64_t>(nu)}, {"clear", clear}});
     return clear;
   };
-  std::vector<index_t> found;
-  std::vector<index_t> in = assign_to_windows(pool_lambda, in_zero_band, tally, scale_, end_is_clear, found);
-  cert.count_found = static_cast<index_t>(in.size());
-  cert.passed = true;
-  for (std::size_t w = 0; w < windows.size(); ++w) cert.passed = cert.passed && found[w] == windows[w].required();
+  std::vector<index_t> found, in;
+  bool placed = true;
+  double loss = 0.0;
+  const auto assign = [&] {
+    const std::vector<double> lambda(pool_.lambda.begin(), pool_.lambda.begin() + pool_.used);
+    std::vector<char> in_zero_band(static_cast<std::size_t>(pool_.used), 0);
+    for (index_t j = 0; j < pool_.used; ++j)
+      in_zero_band[static_cast<std::size_t>(j)] = in_band(lambda[static_cast<std::size_t>(j)]);
+    in = assign_to_windows(lambda, in_zero_band, tally, scale_, end_is_clear, found);
+    cert.passed = true;
+    for (std::size_t w = 0; w < windows.size(); ++w)
+      cert.passed = cert.passed && found[w] == windows[w].required();
+  };
+  constexpr int kRounds = 4, kCorrecting = 2;
+  for (int round = 0; round < kRounds; ++round) {
+    assign();
+    placed = true;
+    for (const Window& w : windows)
+      placed = placed && (!cert.passed || pairs_inside(w, {}, round < kCorrecting ? 2 : 0));
+    if (!make_independent(in, round == 0 ? kOrthonormal : kOrthonormalLimit, loss)) break;
+    if (round + 1 == kRounds) {  // changed once more: not checked again
+      assign();
+      placed = false;
+    }
+  }
+  const auto loose = std::count_if(in.begin(), in.end(), [&](index_t j) {
+    return !(pool_.metrics[static_cast<std::size_t>(j)].backward_error <= cfg.tol);
+  });
+  cert.count_found = static_cast<index_t>(in.size()) - static_cast<index_t>(loose);
+  if (!placed) warn(c_, kNotPlaced);
+  const bool orthonormal = loss <= kOrthonormalLimit;
+  if (!orthonormal) warn(c_, not_orthonormal(loss));
+  cert.passed = cert.passed && placed && orthonormal && loose == 0 && band_doubt.empty() && certain;
+  if (cert.passed && !std::all_of(windows.begin(), windows.end(),
+                                  [&](const Window& w) { return pairs_proven(w); })) {
+    cert.passed = false;
+    warn(c_, std::string("certificate: ") + kUnsurePair);
+  }
   event(c_, "certificate", {{"lower", cert.lower}, {"upper", cert.upper},
                             {"count_inertia", static_cast<std::int64_t>(cert.count_inertia)},
                             {"count_found", static_cast<std::int64_t>(cert.count_found)}, {"passed", cert.passed}});
@@ -2321,9 +4184,13 @@ Solution<T> WindowSolver<T>::solve() {
   if (!completed)
     warn(c_, "certificate not completed: no inertia count possible for the slice(s) " + not_completed + "; the " +
                  std::to_string(cert.count_found) + " pair(s) of the completed slices are returned");
-  else if (!cert.passed)
+  else if (!cert.passed && placed && cert.count_found != cert.count_inertia)
     warn(c_, "certificate failed: inertia " + std::to_string(cert.count_inertia) + " vs found " +
-                 std::to_string(cert.count_found) + " over " + std::to_string(slices_.size()) + " slice(s)");
+                 std::to_string(cert.count_found) + " over " + std::to_string(slices_.size()) +
+                 " slice(s)" +
+                 (loose > 0 ? "; not counted: " + std::to_string(loose) +
+                                  " pair(s) above the residual tolerance"
+                            : std::string()));
   if (slices_.size() > 1) {
     const std::string sl = std::to_string(slices_.size()) + " slices";
     cert.note = cert.note.empty() ? sl : sl + "; " + cert.note;
@@ -2352,6 +4219,15 @@ Solution<T> WindowSolver<T>::solve() {
     std::stable_sort(in.begin(), in.end(), [&](index_t p, index_t q) {
       return std::abs(pool_.lambda[p] - t.sigma) < std::abs(pool_.lambda[q] - t.sigma);
     });
+  if (mode == TargetMode::Nearest && cert.passed && !in.empty()) {
+    // The window of a plain run lies around the wrong pairs if their values were wrong.
+    const index_t last = in[std::min(in.size(), static_cast<std::size_t>(k)) - 1];
+    const double r = std::abs(pool_.lambda[static_cast<std::size_t>(last)] - t.sigma);
+    if (!window_reaches(cert, t.sigma, r, beyond, kCountRounding * std::max(scale_, r))) {
+      cert.passed = false;
+      warn(c_, "certificate: " + short_window(r));
+    }
+  }
   if (cert.passed) {
     // The certified windows of the subspace bound (DESIGN §3.6-8c), with the pairs found in them
     // beyond k, which the target does not return.
@@ -2365,6 +4241,9 @@ Solution<T> WindowSolver<T>::solve() {
       std::copy(pool_.x.col(in[i]), pool_.x.col(in[i]) + n_, vectors.col(static_cast<index_t>(i - keep)));
       c_.unreturned_lambda.push_back(pool_.lambda[static_cast<std::size_t>(in[i])]);
     }
+    std::vector<double> lambda;
+    for (const index_t j : in) lambda.push_back(pool_.lambda[static_cast<std::size_t>(j)]);
+    claim_windows(windows, lambda);
   }
   if (mode != TargetMode::Interval && static_cast<index_t>(in.size()) > k) in.resize(static_cast<std::size_t>(k));
   std::vector<index_t> perm = in;
@@ -2389,7 +4268,7 @@ Solution<T> WindowSolver<T>::solve() {
   if (static_cast<index_t>(sol.eigenvalues.size()) != expected)
     warn(c_, "only " + std::to_string(sol.eigenvalues.size()) + " of " + std::to_string(expected) + " pairs found");
   add_pair_reports<T>(rep, sol.eigenvalues, metrics, cfg.tol, all_ok);
-  rep.success = all_ok && cert.passed;
+  rep.success = all_ok && cert.passed;  // which includes the B-orthonormality of the vectors
   rep.restarts = restarts_;
   rep.op_applies = applies_;
   if (!rep.slices.empty()) rep.sigma_used = rep.slices.front().sigma;
@@ -2397,6 +4276,109 @@ Solution<T> WindowSolver<T>::solve() {
 }
 
 }  // namespace
+
+// Solves a target again by `attempt`, which fills an empty report. sol and the report become those
+// of the attempt if it succeeds (true); otherwise they stay as they are, with its work added.
+// warned: the number of warnings that belong to neither.
+template <class T, class Attempt>
+bool second_attempt(Ctx& c, std::size_t warned, Solution<T>& sol, Attempt attempt) {
+  SolveReport& rep = c.rep;
+  const index_t restarts = rep.restarts, applies = rep.op_applies;
+  const InertiaCertificate certificate = rep.certificate;
+  const std::vector<PairReport> pairs = rep.pairs;
+  const std::vector<SliceReport> slices = rep.slices;
+  const std::vector<std::string> warnings = rep.warnings;
+  const index_t filtered = rep.zero_modes_filtered, block_size = rep.block_size;
+  const double sigma_used = rep.sigma_used;
+  const auto certified = c.certified;
+  const std::vector<ClaimWindow> claimed =
+      c.claim ? c.claim->windows() : std::vector<ClaimWindow>{};
+  if (c.claim) c.claim->restart();
+  rep.certificate = InertiaCertificate{};
+  rep.certificate.solves = certificate.solves;
+  rep.pairs.clear();
+  rep.slices.clear();
+  rep.warnings.resize(warned);
+  rep.zero_modes_filtered = 0;
+  bool done = false;
+  try {
+    Solution<T> again = attempt();
+    rep.restarts += restarts;
+    rep.op_applies += applies;
+    done = rep.success;
+    if (done) sol = std::move(again);
+  } catch (const Error& e) {
+    if (e.code() == Error::Code::Internal) throw;
+    rep.restarts = restarts;
+    rep.op_applies = applies;
+  }
+  if (done) return true;
+  rep.success = false;
+  rep.certificate = certificate;
+  rep.pairs = pairs;
+  rep.slices = slices;
+  rep.warnings = warnings;
+  rep.zero_modes_filtered = filtered;
+  rep.block_size = block_size;
+  rep.sigma_used = sigma_used;
+  c.certified = certified;
+  if (c.claim) {
+    c.claim->restart();
+    if (!claimed.empty())
+      c.claim->set_windows(claimed, static_cast<index_t>(sol.eigenvalues.size()));
+  }
+  return false;
+}
+
+// An interval whose ends lie among eigenvalues much closer together than the scale of the spectrum
+// can fail with ends and shifts that move by a part of its width only (width_of): once more with
+// steps relative to the scale. The ends then lie farther outside, in a gap, and more eigenvalues
+// are returned and certified than were asked for.
+template <class T>
+void solve_interval_by_scale(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac,
+                             double n2a, double n2b, double scale, const SpectrumEstimate& spectrum,
+                             std::size_t warned, Solution<T>& sol) {
+  const bool done = second_attempt(c, warned, sol, [&] {
+    WindowSolver<T> ws(c, pencil, fac, n2a, n2b, scale, spectrum);
+    ws.set_by_scale();
+    return ws.solve();
+  });
+  const InertiaCertificate& cert = c.rep.certificate;
+  event(c, "interval_by_scale", {{"lower", cert.lower}, {"upper", cert.upper}, {"solved", done}});
+  if (done)
+    warn(c,
+         "the interval's ends lie among eigenvalues too close together, seen from the scale of the "
+         "spectrum, to solve it as it is: [" +
+             fmt(cert.lower) + ", " + fmt(cert.upper) + "] is solved and certified instead");
+}
+
+// A nearest target whose pairs prove nothing (BandHandOver::in_doubt) once more as a window target:
+// its slices have shifts between eigenvalues, with counts around them, where the plain run has one
+// at sigma, which may be an eigenvalue, and pairs next to an end are corrected with the
+// factorization there. The same checks decide. First in the window of the plain run, whose ends lie
+// in wide gaps, then in one found by counts.
+template <class T>
+void solve_nearest_by_windows(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac,
+                              double n2a, double n2b, double scale,
+                              const SpectrumEstimate& spectrum, std::size_t warned,
+                              BandHandOver plain, Solution<T>& sol) {
+  bool done = false;
+  for (bool own = plain.has_window(); !done; own = false) {
+    if (!own) plain.lower = -kInf;
+    done = second_attempt(c, warned, sol, [&] {
+      WindowSolver<T> ws(c, pencil, fac, n2a, n2b, scale, spectrum);
+      ws.set_nearest(plain);
+      return ws.solve();
+    });
+    const InertiaCertificate& cert = c.rep.certificate;
+    event(c, "nearest_by_windows",
+          {{"lower", cert.lower},
+           {"upper", cert.upper},
+           {"window_of_plain_run", own},
+           {"solved", done}});
+    if (!own) break;
+  }
+}
 
 template <class T>
 Solution<T> solve_definite(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac, double n2a,
@@ -2422,9 +4404,16 @@ Solution<T> solve_definite(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactori
     return std::move(sol);
   };
   if (c.cfg.target.mode == TargetMode::Nearest) {
-    double r0 = -1.0;
-    Solution<T> sol = solve_nearest(c, pencil, fac, n2a, n2b, scale, &r0);
-    if (!(r0 > 0)) return finish(std::move(sol));
+    // With sigma in the zero band every plain run would be handed over: none is made.
+    BandHandOver over;
+    over.taken =
+        c.cfg.zero_filter_tol >= 0 && std::abs(c.cfg.target.sigma) <= c.cfg.zero_filter_tol * scale;
+    Solution<T> sol;
+    const std::size_t warned = c.rep.warnings.size();
+    if (!over.taken) sol = solve_nearest(c, pencil, fac, n2a, n2b, scale, over);
+    if (over.in_doubt)
+      solve_nearest_by_windows(c, pencil, fac, n2a, n2b, scale, spectrum, warned, over, sol);
+    if (!over.taken) return finish(std::move(sol));
     // The zero band interferes: k nearest outside it from windows [sigma - r, sigma + r] minus the
     // band (slices with shifts kept away from the band), r from inertia counts.
     warn(c, "zero band |lambda| <= " + fmt(c.cfg.zero_filter_tol * scale) +
@@ -2438,7 +4427,7 @@ Solution<T> solve_definite(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactori
     c.rep.certificate.solves = solves;
     c.rep.zero_modes_filtered = 0;
     WindowSolver<T> ws(c, pencil, fac, n2a, n2b, scale, spectrum);
-    ws.set_nearest_radius(r0);
+    ws.set_nearest(over);
     sol = ws.solve();
     c.rep.restarts += restarts;
     c.rep.op_applies += applies;
@@ -2451,8 +4440,12 @@ Solution<T> solve_definite(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactori
   else if (c.cfg.certificate == CertificateMode::Randomized)
     warn(c, "certificate=randomized applies to nearest targets: interval / smallest / largest targets count "
             "exactly (their count points are slice cuts and shifts)");
-  WindowSolver<T> ws(c, pencil, fac, n2a, n2b, scale, spectrum);
-  return finish(ws.solve());
+  const std::size_t warned = c.rep.warnings.size();
+  Solution<T> sol = WindowSolver<T>(c, pencil, fac, n2a, n2b, scale, spectrum).solve();
+  const Target& t = c.cfg.target;
+  if (t.mode == TargetMode::Interval && !c.rep.success && is_narrow(t.upper - t.lower, scale))
+    solve_interval_by_scale(c, pencil, fac, n2a, n2b, scale, spectrum, warned, sol);
+  return finish(std::move(sol));
 }
 
 // A helper process's slice (DESIGN §3.9): the leader's planned slice solved by the same run_slice,

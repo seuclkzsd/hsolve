@@ -86,6 +86,7 @@ const char* profile_path() noexcept {
 std::string flags_string(Op op, unsigned flags) {
   switch (op) {
     case Op::Dgemm:
+    case Op::Zgemm:
       return std::string{(flags & 1u) ? 'T' : 'N', (flags & 2u) ? 'T' : 'N'};
     case Op::Dtrsm:
       return std::string{(flags & 1u) ? 'R' : 'L', (flags & 2u) ? 'L' : 'U',
@@ -188,8 +189,8 @@ ExitDump g_exit_dump;
 }  // namespace
 
 const char* op_name(Op op) noexcept {
-  static const char* const names[] = {"dgemm", "dtrsm", "dgemv", "daxpy", "dcopy",
-                                      "dscal", "dswap", "dnrm2", "idamax"};
+  static const char* const names[] = {"dgemm", "dtrsm", "dgemv", "daxpy",  "dcopy",
+                                      "dscal", "dswap", "dnrm2", "idamax", "zgemm"};
   const auto i = static_cast<unsigned>(op);
   return i < static_cast<unsigned>(Op::kCount) ? names[i] : "?";
 }

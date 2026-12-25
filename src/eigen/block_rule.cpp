@@ -22,8 +22,10 @@ namespace {
 //
 // Operator application to a block of p columns, apply(p) = a + b p for p >= 2 and
 // apply(1) = kSingleRhs (a + b) (MUMPS solves one right-hand side by a different, BLAS2 path that
-// does not use 16 threads well), with n_eff = n (real) or 2n (complex: MUMPS factorizes the real
-// embedding of order 2n), E = factor entries and the small-front term s = n_eff^2 / E
+// does not use 16 threads well), with n_eff = n (real) or 2n (complex) the real numbers of a
+// vector, E = factor entries in real numbers and the small-front term s = order^2 / entries of the
+// matrix MUMPS factorizes: n_eff^2 / E, or n^2 / (E / 2) for the Hermitian LDL^H of a complex
+// matrix
 // (= n_eff / (fill per row): factors with little fill per row consist of many small fronts whose
 // per-front overhead dominates both the fixed and the per-column cost):
 //   a = kApplyPerEntry E + kApplyPerSmallFront s      (reading the factors once per solve)
@@ -118,6 +120,20 @@ constexpr double kOrthoSinglePerRow = 0.772e-9;
 // those and four cases that keep 8: 1.001 -> 1.017. The calibration shapes keep their picks within
 // +-10 % of their factor entries (cost(8) / cost(4) at most 0.898 for the 8-picks, at least 0.907
 // for the moved ones).
+//
+// Slices (results/slices_small_windows.md; hsolve CLI --block-size 4 against 8, one binary, windows
+// of 40 to 300 eigenvalues on 15 definite cases of n = 2e3..1.1e5 with 24 to 172 pairs per slice,
+// 3 alternating runs, 14 and 4 threads). Block steps at width 8 over those at width 4: 0.72 (37
+// pairs, distinct eigenvalues), 0.66..0.72 (53..103), 0.62..0.63 (111..152), 0.59 (144..172), less
+// where eigenvalues are multiple (cubes: 0.56..0.60 at 60..107). With wide_slice_steps the
+// modelled cost(8) / cost(4) orders the cases by what 8 brings in total time (14 / 4 threads):
+//   0.79..0.92: 1.04x .. 1.24x / 1.00x .. 1.19x (3-D of n >= 3.8e4, complex 3-D of n = 1e4);
+//   0.94: 1.09x / 1.13x (cube of n = 2.2e4);
+//   0.97..1.03: 0.94x .. 0.95x / 0.94x .. 0.98x (3-D of n = 1e4 and 2e4, distinct eigenvalues);
+//   1.04..1.07: 0.98x .. 1.16x / 1.02x .. 1.09x (n = 4e3 and 1e4 with multiple eigenvalues);
+//   1.22 and more: 0.92x .. 0.98x / 0.86x (little fill).
+// Hence 8 from a modelled gain of kRuleMargin on: no loss on these cases, at the price of the gain
+// on small ones with multiple eigenvalues, which the model cannot see.
 
 /// Average basis size of a step of a width-p run with the automatic ncv (block_dimensions).
 double average_basis(index_t n, index_t nev, index_t p) {
@@ -144,7 +160,7 @@ WidthTable modelled_step_seconds(const ShiftInvertShape& shape) {
   const double n_eff = static_cast<double>(shape.n) * (shape.complex_scalars ? 2.0 : 1.0);
   // A factor holds at least its diagonal; the bound keeps the small-front term finite.
   const double entries = std::max(shape.factor_entries, n_eff);
-  const double small_fronts = n_eff * (n_eff / entries);
+  const double small_fronts = n_eff * (n_eff / entries) * (shape.hermitian_factors ? 0.5 : 1.0);
   const double a = kApplyPerEntry * entries + kApplyPerSmallFront * small_fronts;
   const double b = kApplyPerRhsRow * n_eff + kApplyPerRhsSmallFront * small_fronts;
   const double rows = shape.nnz_b + n_eff;
@@ -243,6 +259,25 @@ index_t recommended_block_size(index_t n, index_t nev, const WidthTable& step_co
 
 index_t recommended_block_size(const ShiftInvertShape& shape) {
   return recommended_block_size(shape.n, shape.nev, modelled_step_seconds(shape));
+}
+
+double wide_slice_steps(index_t nev) {
+  constexpr double kFew = 24.0, kMany = 170.0, kStepsFew = 0.73, kStepsMany = 0.60;
+  const double x = std::clamp(static_cast<double>(nev), kFew, kMany);
+  return kStepsFew + (x - kFew) / (kMany - kFew) * (kStepsMany - kStepsFew);
+}
+
+index_t slice_block_size(const ShiftInvertShape& shape) {
+  static_assert(kRuleWidths[2] == kRuleFloorWidth && kRuleWidths[3] == 8);
+  const WidthTable step = modelled_step_seconds(shape);  // checks the shape
+  if (shape.nev < kRuleFloorMinNev) return 1;
+  if (shape.nev < kSliceWideMinNev) return kRuleFloorWidth;
+  LanczosSetup s;
+  s.n = s.n_free = shape.n;
+  s.nev = shape.nev;
+  s.ncv = std::min(shape.n, std::max(2 * shape.nev + 1, shape.nev + 16));
+  const bool pays = step[3] * wide_slice_steps(shape.nev) < (1.0 - kRuleMargin) * step[2];
+  return pays && block_dimensions(s, 8, true).feasible ? 8 : kRuleFloorWidth;
 }
 
 }  // namespace hs::eigen_detail

@@ -136,6 +136,8 @@ def test_build_info_records_the_smoke_solve_without_time_or_memory():
 def test_packaging_a_build_twice_gives_the_same_archive(tmp_path):
     if (cache_value("HSOLVE_NATIVE") or "OFF").upper() in ("ON", "1", "TRUE", "YES"):
         pytest.skip("a -march=native build is not packaged")
+    if cache_value("HSOLVE_MUMPS_ROOT") == "":
+        pytest.skip("a build with the environment's MUMPS (HS_MUMPS=env) is not packaged")
     archives = []
     for run in ("a", "b"):
         proc = subprocess.run([sys.executable, str(ROOT / "tools" / "release" / "package.py"), "--build", str(BUILD),

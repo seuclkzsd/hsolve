@@ -127,8 +127,10 @@ struct HermitianEigResult {
 ///   * Early stop: a cycle also runs Rayleigh-Ritz at block boundaries, from base basis vectors on
 ///     in the first cycle and from k + p on in later ones, and ends there once all nev wanted
 ///     pairs (or the lead_nev leading ones, KrylovSchurOptions::lead_nev) have converged (one
-///     heev of the projected matrix per block); ritz_all then holds the Ritz values of that
-///     shorter basis. The result then just meets tol, whereas p = 1 tests
+///     eigendecomposition of the projected matrix per tested boundary; where that costs about as
+///     much as a block step, boundaries at which the estimates cannot have converged yet are
+///     passed over, at most three in a row and never the end of a cycle); ritz_all then holds
+///     the Ritz values of that shorter basis. The result then just meets tol, whereas p = 1 tests
 ///     only at cycle ends and usually overshoots tol by orders of magnitude: compare the two at
 ///     matched residuals, not at equal tol.
 ///   * A free space below twice the basis plus its residual block (n - d < 2 (ncv + p)), and any

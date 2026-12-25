@@ -53,9 +53,15 @@
 | P28 | 2026-10-16 | 原生复数 PETSc / SLEPc 基线；线程筛查与窄带原型 | 基线采用；求解器未改动 | [p28](../../results/p28_measurements.md) |
 | P29 | 2026-10-16 | Bloch 周期结构候选 | 采用（0.9.0；1.0.0 起默认关闭） | [p29](../../results/p29_measurements.md) |
 | P30–P32 | 2026-10-16 | 原生窄带 LDLᴴ、带状 LU、AVX-512 多右端回代 | 未合入 | [p30](../../results/p30_measurements.md)、[p31](../../results/p31_measurements.md)、[p32](../../results/p32_measurements.md) |
-| P33–P35 | 2026-10-16 之后 | 原位移探测与回退；残差修正、补算基与证书窗口；存储复用与限量追加求解；重根与尺度的压力测试 | 残差修正与证书窗口 1.1 起合入（见本表末行），其余未合入；压力测试的发现见下 | [p33](../../results/p33_measurements.md)、[p34](../../results/p34_measurements.md)、[p35](../../results/p35_measurements.md) |
+| P33–P35 | 2026-10-16 之后 | 原位移探测与回退；残差修正、补算基与证书窗口；存储复用与限量追加求解；重根与尺度的压力测试 | 残差修正与证书窗口 1.1 起合入（见 1.1 一行），其余未合入；压力测试的发现见下 | [p33](../../results/p33_measurements.md)、[p34](../../results/p34_measurements.md)、[p35](../../results/p35_measurements.md) |
 | P36–P40 | 2026-10-16 之后 | 右端打包与因子复用、扩展精度残差、部分 Bloch 分解、子问题直接调用、SIMD 残差误差界 | 未合入 | [p36](../../results/p36_measurements.md)、[p37](../../results/p37_measurements.md)、[p38](../../results/p38_measurements.md)、[p39](../../results/p39_measurements.md)、[p40](../../results/p40_measurements.md) |
 | 1.1 | 2026-12-13 | P34 的残差修正、补算基与证书窗口合入正式代码（按代码审阅改两处补算规则）；60 个压力输入与 18 个困难场景的重测 | 采用（1.1.0） | [stress-rescue](../../results/stress-rescue.md)、[recheck-1.1](../../results/showcase/recheck-1.1.md) |
+| 1.1 之后 | 2026-12-24 | 特征值多的切片与小问题：投影问题用分治法、跳过不可能成功的收敛探测、切片块宽 8（按步代价模型）、小问题的自动线程数至多 8 | 采用（未发布）；“24 对以上一律用 8”因在填充少的小问题上慢 2–16% 未采用 | [slices_small_windows](../../results/slices_small_windows.md) |
+| 1.1 之后 | 2026-12-24 | 零带旁的 nearest：窗口半径在 log r 上搜索，由零带边界处的短运行给出首个半径，可推得的计数不再分解；修复过窄零带的边界越过零点 | 采用（未发布）；不定的 A、σ 紧邻零带之外时慢 11–18% | [nearest_zero_band](../../results/nearest_zero_band.md) |
+| 1.1 之后 | 2026-12-24 | 复厄密 LDLᴴ：原生分解（zmumps 补丁）、所链接库的运行时检验、窄 zgemm 切分、重特征值处重跑的重做 | 采用（未发布）；14 个复数测例几何平均：总时间降低 38%，因子条目降低 41%，分解内存降低 51%；特征值与证书同 1.1.0 一致 | [hermitian_ldlh](../../results/hermitian_ldlh.md) |
+| 1.1 之后 | 2026-12-24 | 证书导出（`--export-certificate`）：把证书两端的分解与窗口内的特征对写成目录，供另写的检验程序使用；9 个测例上与 1.1.0 的 A/B（8 线程） | 采用（未发布）；关闭时与 1.1.0 之差在波动之内，使用时多 5%–14%（写到 tmpfs；interval-slicing 在波动之内）或 15%–21%（三个较大测例，写到本地磁盘） | [certificate_export](../../results/certificate_export.md) |
+| 1.1 之后 | 2026-12-24 | 谱中有极大特征值时的错误结果：smallest / largest 的「相等」由分解的分辨率判断、在簇内找切点；窗口目标与 nearest 以残差证实每个对在窗口内；返回的向量重新正交化，证书只数达标且彼此无关的对，nearest 不能证实时按窗口再解 | 采用（未发布）；证书通过而结果错误的，smallest / largest 在 3360 次随机求解中由 112 次降到 1 次（精度），nearest 在一组 1728 次中由 161 次降到 0，其中 scale 3e12 的 576 次里证书通过且正确的由 415 次增加到 543 次；成功的求解 max\|XᴴBX − I\| ≤ 1e-8（1.1.0 在 15302 个随机铅笔中 176 次超过） | [graded_spectra](../../results/graded_spectra.md) |
+| 1.1 之后 | 2026-12-24 | 合并后的复查：极大特征值与病态的 B 同时出现时端点计数的核对与改正；nearest 的窗口按最后的值检查够不够远；重跑换随机种子；dsyevd 不收敛时改用 QL；`check_claim` 核对特征对 | 采用（未发布）；计数的误差是测得的估计，严格的界须靠导出的声明和另写的检验程序（不在本仓库）；曾试过「对够得着端点就拒绝」与以镶边前的分解判定符号，前者拒绝了约五分之一的正确结果，后者仍有错，未采用 | [count_check](../../results/count_check.md)，[设计文档](../DESIGN.md) §3.6-8b |
 
 P33 及以后的报告正文没有注明日期，它们与其余记录一起于 2026-10-22 入库。
 

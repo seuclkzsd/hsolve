@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "eigen/block_lanczos.hpp"
+#include "eigen/probe_schedule.hpp"
 #include "hsolve/eigen.hpp"
 #include "hsolve/error.hpp"
 #include "hsolve/sparse.hpp"
@@ -882,6 +883,35 @@ TYPED_TEST(LanczosTyped, InvalidOptionsThrowInvalidInput) {
   EXPECT_LT(gram_deviation<T>(d, nullptr, r.vectors, false), 1e-13);
 }
 
+// The deflated copies of a multiple eigenvalue are the projections of the first run's random
+// vectors. A rerun with the same seed meets these vectors again, inside the span of what it has:
+// that says nothing about b_inner (here: none).
+TYPED_TEST(LanczosTyped, ARandomVectorInsideTheBasisIsReplaced) {
+  using T = TypeParam;
+  std::vector<double> spectrum(26, 0.75);  // 26 copies and 14 others
+  for (int i = 0; i < 14; ++i) spectrum.push_back(0.5 / (1.0 + i));
+  auto op = diagonal_operator<T>(spectrum);
+  for (const index_t block : {1, 2}) {
+    KrylovSchurOptions<T> opt;
+    opt.nev = 4;
+    opt.block_size = block;
+    const auto first = hs::lanczos_krylov_schur<T>(op, nullptr, Which::LargestMagnitude, opt);
+    ASSERT_TRUE(first.converged);
+    for (const index_t again : {1, 2}) {
+      SCOPED_TRACE(std::to_string(block) + " then " + std::to_string(again));
+      KrylovSchurOptions<T> more = opt;
+      more.nev = 30;
+      more.block_size = again;
+      more.deflation = &first.vectors;
+      const auto r = hs::lanczos_krylov_schur<T>(op, nullptr, Which::LargestMagnitude, more);
+      EXPECT_TRUE(r.converged);
+      EXPECT_EQ(std::count_if(r.theta.begin(), r.theta.end(),
+                              [](double v) { return std::abs(v - 0.75) < 1e-12; }),
+                22);
+    }
+  }
+}
+
 TYPED_TEST(LanczosTyped, NumericallyMalformedInputsThrowInvalidInput) {
   // Input errors that only show up in the arithmetic (non-finite blocks or operator values, a
   // b_inner that is not positive definite) are InvalidInput, never Internal.
@@ -1234,6 +1264,74 @@ TYPED_TEST(LanczosBlockTyped, DeflationInBInnerProduct) {
       EXPECT_LT(gram_deviation<T>(first.vectors, &bop, second.vectors, false), 1e-12);
     }
   }
+}
+
+TYPED_TEST(LanczosBlockTyped, SkippedConvergenceTestsChangeOnlyWhenARunStops) {
+  // BlockTuning::skip_probes against a test at every block boundary, on operators small enough
+  // that a test is modelled dearer than a step: the same pairs within tol, the contract, fewer
+  // tests, and never more than kMaxTestDistance - 1 block steps more. Distinct eigenvalues, and a
+  // spectrum of a few values of high multiplicity, where the Krylov space becomes invariant and
+  // every estimate drops to rounding level within one step.
+  using T = TypeParam;
+  const index_t n = 400;
+  index_t all_tests = 0, skipped_tests = 0;
+  for (bool multiple : {false, true}) {
+    DenseMatrix<T> d(n, n);
+    d.set_zero();
+    std::vector<double> exact;
+    for (index_t i = 0; i < n; ++i) {
+      const double v = multiple ? 1.0 + static_cast<double>(i % 5)
+                                : 1.0 / (0.3 + static_cast<double>(i) / 7.0) * (i % 2 ? 1.0 : -1.0);
+      d(i, i) = T(v);
+      exact.push_back(v);
+    }
+    DenseOperator<T> op(d);
+    for (index_t p : {2, 4, 8}) {
+      for (index_t nev : {6, 30, 60}) {
+        for (index_t lead : {index_t{0}, nev / 2}) {
+          SCOPED_TRACE(std::string(multiple ? "multiple" : "distinct") +
+                       ", p = " + std::to_string(p) + ", nev = " + std::to_string(nev) + ", lead " +
+                       std::to_string(lead));
+          KrylovSchurOptions<T> opt;
+          opt.nev = nev;
+          opt.tol = 1e-10;
+          opt.block_size = p;
+          opt.lead_nev = lead;
+          HermitianEigResult<T> r[2];
+          hs::eigen_detail::BlockRunStats st[2];
+          for (int skip = 0; skip < 2; ++skip) {
+            hs::eigen_detail::BlockTuning tuning;
+            tuning.skip_probes = skip == 1;
+            hs::eigen_detail::LanczosTimings tm;
+            r[skip] = hs::eigen_detail::block_lanczos_krylov_schur_timed<T>(
+                op, nullptr, Which::LargestMagnitude, opt, tm, tuning, &st[skip]);
+            ASSERT_GT(st[skip].rayleigh_ritz_steps, r[skip].restarts);
+            ASSERT_EQ(static_cast<index_t>(r[skip].history.size()), r[skip].restarts + 1);
+            const index_t want = lead > 0 ? lead : nev;
+            ASSERT_GE(r[skip].nconv, want);
+            // (100: rounding of the residuals, sqrt(n) eps |theta|, for a perfectly conditioned op)
+            if (lead == 0)
+              check_contract<T>(op, nullptr, r[skip], Which::LargestMagnitude, opt, 100.0);
+          }
+          EXPECT_LE(st[1].rayleigh_ritz_steps, st[0].rayleigh_ritz_steps);
+          EXPECT_GE(r[1].op_applies, r[0].op_applies);
+          if (!multiple) {
+            EXPECT_LE(
+                r[1].op_applies,
+                r[0].op_applies + p * (hs::eigen_detail::ProbeSchedule::kMaxTestDistance - 1));
+          }
+          all_tests += st[0].rayleigh_ritz_steps;
+          skipped_tests += st[1].rayleigh_ritz_steps;
+          if (lead == 0 && !multiple) {
+            const auto expect = wanted(exact, Which::LargestMagnitude, nev);
+            expect_values(r[0].theta, expect, 1e-9 * std::abs(expect[0]));
+            expect_values(r[1].theta, expect, 1e-9 * std::abs(expect[0]));
+          }
+        }
+      }
+    }
+  }
+  EXPECT_LT(skipped_tests, all_tests);
 }
 
 TYPED_TEST(LanczosBlockTyped, FastAndTwoPassBlockOrthogonalizationAgree) {

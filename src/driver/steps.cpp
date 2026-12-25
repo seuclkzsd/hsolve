@@ -58,11 +58,25 @@ void event(Ctx& c, const std::string& name, std::initializer_list<LogField> fiel
   if (c.log) c.log->event(name, fields);
 }
 
-std::string fmt(double x) {
+namespace {
+std::string with_digits(double x, int digits) {
   std::ostringstream os;
-  os.precision(6);
+  os.precision(digits);
   os << x;
   return os.str();
+}
+}  // namespace
+
+std::string fmt(double x) {
+  return with_digits(x, 6);
+}
+
+std::string fmt_exact(double x) {
+  return with_digits(x, std::numeric_limits<double>::max_digits10);
+}
+
+std::string fmt_bound(double x) {
+  return with_digits(x * (1.0 + 1e-5), 6);
 }
 
 double memory_in_use(const Ctx& c) {
@@ -205,19 +219,31 @@ double model_analysis_s(double order, double entries, double factor_entries) {
   return kAnalysisPerOrder * order + kAnalysisPerEntry * entries + kAnalysisPerFactorEntry * factor_entries;
 }
 
+double model_analysis_s(const MumpsInputSize& in, const FactorEstimate& e) {
+  return model_analysis_s(in.order, in.entries, static_cast<double>(e.factor_entries) / in.reals);
+}
+
+template <class T>
+MumpsInputSize mumps_input_size(const ShiftedPencil<T>& pencil, ComplexForm form) {
+  const double n = static_cast<double>(pencil.order()), nnz = static_cast<double>(pencil.nnz());
+  if constexpr (is_complex_v<T>) {
+    // The real embedding of order 2n holds up to 4 real entries per off-diagonal complex one (3 per
+    // diagonal entry) in its upper triangle.
+    if (form != ComplexForm::Hermitian) return {2.0 * n, 4.0 * nnz - n, 1.0};
+    return {n, nnz, 2.0};
+  }
+  return {n, nnz, 1.0};
+}
+
 template <class T>
 MumpsInputSize mumps_input_size(const ShiftedPencil<T>& pencil) {
-  const double n = static_cast<double>(pencil.order()), nnz = static_cast<double>(pencil.nnz());
-  // Complex T: the real embedding of order 2n holds up to 4 real entries per off-diagonal complex
-  // one (3 per diagonal entry) in its upper triangle.
-  if constexpr (is_complex_v<T>) return {2.0 * n, 4.0 * nnz - n};
-  return {n, nnz};
+  return mumps_input_size(pencil, resolved_complex_form<T>());
 }
 
 // ------------------------------------------------------------------------- factorization steps
 
-index_t near_null_eigenvalues(index_t null_pivots, bool complex_scalars) {
-  return complex_scalars ? (null_pivots + 1) / 2 : null_pivots;
+index_t near_null_eigenvalues(index_t null_pivots, bool real_embedding) {
+  return real_embedding ? (null_pivots + 1) / 2 : null_pivots;
 }
 
 // Factorize K(sigma0) (DESIGN §3.6-4). A null pivot means sigma0 is (numerically) ON an eigenvalue:
@@ -229,11 +255,11 @@ index_t near_null_eigenvalues(index_t null_pivots, bool complex_scalars) {
 // so there K is factorized AT sigma0 with null-pivot detection off (tiny pivots are kept;
 // shift-invert then amplifies exactly the wanted near-null directions). `detection_off` tells
 // later refactorizations at this shift to do the same.
-// Which case it is: more than one eigenvalue's worth of null pivots at sigma0 (near_null_eigenvalues:
-// the complex embedding doubles them) means several eigenvalues within the threshold - the
-// perturbation, of the threshold's size, would reorder them - and the perturbation is skipped; a
-// perturbed shift that still looks singular means the same. The null-pivot count decides first
-// because whether the perturbed shift is flagged depends on the pivot order: on
+// Which case it is: more than one eigenvalue's worth of null pivots at sigma0
+// (near_null_eigenvalues: the real embedding doubles them) means several eigenvalues within the
+// threshold - the perturbation, of the threshold's size, would reorder them - and the perturbation
+// is skipped; a perturbed shift that still looks singular means the same. The null-pivot count
+// decides first because whether the perturbed shift is flagged depends on the pivot order: on
 // syn-zero-cluster-real-1e5 (21 wanted of 10^4 eigenvalues spaced 2e-9 around sigma0 = 0) AMD's
 // factors flagged it, METIS', SCOTCH's and hsolve's nested dissection's did not, and their runs at
 // sigma0 + 1e-8 found 21 pairs out to 2.85e-8 while 34 lie that close to 0 (the 21 nearest reach
@@ -241,8 +267,8 @@ index_t near_null_eigenvalues(index_t null_pivots, bool complex_scalars) {
 // Exactly zero pivots at sigma0 with detection off (factorize() false): the perturbed shift after
 // all.
 template <class T>
-double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double scale, bool& detection_off,
-                      bool on_eigenvalue) {
+double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double scale,
+                      bool& detection_off, bool on_eigenvalue, double room) {
   PhaseScope phase(c.clock, Phase::Factor);
   detection_off = false;
   if (c.held.shift == sigma0 && !c.held.detection_off) return sigma0;  // e.g. right after counting there
@@ -273,18 +299,37 @@ double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double
     c.held = FactorHeld{sigma0, true};
     return sigma0;
   }
-  const bool cluster = !on_eigenvalue && near_null_eigenvalues(nulls, is_complex_v<T>) >= 2;
+  const bool embedded = fac.stats().complex_form == ComplexForm::RealEmbedding;
+  const bool cluster = !on_eigenvalue && near_null_eigenvalues(nulls, embedded) >= 2;
   const bool may_perturb = c.cfg.max_shift_retries > 0;
-  const double perturbed = sigma0 + 1e-8 * std::max(scale, std::abs(sigma0));
+  // In a slice much narrower than the perturbation (a few huge eigenvalues raise the scale) the
+  // shift moves by `room` only. Everything there is within the null-pivot threshold: no detection.
+  const double usual = 1e-8 * std::max(scale, std::abs(sigma0));
+  const bool confined = std::abs(room) < usual;
+  double perturbed = sigma0 + usual;
   event(c, "singular_shift", {{"sigma", sigma0}, {"null_pivots", static_cast<std::int64_t>(nulls)},
                               {"cluster", cluster}, {"on_eigenvalue", on_eigenvalue}});
   auto at_perturbed = [&]() {
-    if (!fac.factorize(1.0, -perturbed)) return false;
+    bool ok = false;
+    if (confined) {  // by as little as is enough
+      fac.set_null_pivot_detection(false);
+      for (const double part : {0.1, 1.0}) {
+        if (part < 1.0 && on_eigenvalue) continue;
+        perturbed = sigma0 + part * room;
+        ok = fac.factorize(1.0, -perturbed);
+        if (ok) break;
+      }
+      fac.set_null_pivot_detection(true);
+    } else {
+      ok = fac.factorize(1.0, -perturbed);
+    }
+    if (!ok) return false;
     if (!on_eigenvalue) {
       c.rep.shift_retries = std::max<index_t>(c.rep.shift_retries, 1);
       warn(c, "shift perturbed to " + fmt(perturbed) + " (A - sigma B singular at the requested shift)");
     }
-    c.held = FactorHeld{perturbed, false};
+    detection_off = confined;
+    c.held = FactorHeld{perturbed, confined};
     return true;
   };
   if (!cluster && may_perturb && at_perturbed()) return perturbed;
@@ -520,7 +565,7 @@ bool counter_pays(const SolverConfig& cfg, const FactorEstimate& e, const MumpsI
                   index_t counts) {
   if (cfg.inertia_counter != Toggle::Auto) return cfg.inertia_counter == Toggle::On;
   const double saving = static_cast<double>(counts) * kCounterSaving * model_factor_s(e, in.order, threads);
-  return saving > model_analysis_s(in.order, in.entries, static_cast<double>(e.factor_entries));
+  return saving > model_analysis_s(in, e);
 }
 
 // nu_-(A - s B): number of eigenvalues below s (DESIGN §4.2). The count must come from an exact
@@ -657,10 +702,10 @@ index_t CostModel::best_slice() const {
   return std::clamp<index_t>(static_cast<index_t>(std::llround(c)), kMinSlice, kMaxSlice);
 }
 
-CostModel make_cost_model(const FactorEstimate& est, index_t n, int threads, bool complex_scalars) {
+CostModel make_cost_model(const FactorEstimate& est, const MumpsInputSize& in, index_t n,
+                          int threads, bool complex_scalars) {
   CostModel m;
-  const double order = static_cast<double>(n) * (complex_scalars ? 2.0 : 1.0);
-  m.t_factor = model_factor_s(est, order, threads);
+  m.t_factor = model_factor_s(est, in.order, threads);
   m.t_solve = model_solve_s(est);
   m.vec_bytes = static_cast<double>(n) * (complex_scalars ? 16.0 : 8.0);
   m.stream_bw = std::min(kStreamBwMax, kStreamBwPerThread * std::max(1, threads));
@@ -681,12 +726,12 @@ OrderingDecision decide_ordering(const FactorEstimate& amd, const MumpsInputSize
   OrderingDecision d;
   const double t_f = model_factor_s(amd, in.order, std::max(1, threads));
   const double t_s = model_solve_s(amd);
-  d.fill_ratio = static_cast<double>(amd.factor_entries) / std::max(1.0, pencil_nnz);
+  d.fill_ratio = static_cast<double>(amd.factor_entries) / (in.reals * std::max(1.0, pencil_nnz));
   const bool three_d_like = d.fill_ratio > 20.0;
   const double keep_f = three_d_like ? 0.35 : 0.6, keep_e = three_d_like ? 0.6 : 0.85;
   d.saving_s = static_cast<double>(expected_factorizations) * t_f * (1.0 - keep_f) +
                static_cast<double>(expected_solves) * t_s * (1.0 - keep_e);
-  d.amd_analysis_s = model_analysis_s(in.order, in.entries, static_cast<double>(amd.factor_entries));
+  d.amd_analysis_s = model_analysis_s(in, amd);
   d.nd_cost_s = kNdAnalysisOverAmd * d.amd_analysis_s;
   d.use_nd = d.saving_s > d.nd_cost_s;
   return d;
@@ -884,20 +929,27 @@ double shape_log_ratio(const double (&knots)[OrderingModel::kShapeKnots], double
 }
 
 template <class T>
-OrderingInput ordering_input(const ShiftedPencil<T>& pencil) {
+OrderingInput ordering_input(const ShiftedPencil<T>& pencil, ComplexForm form) {
   OrderingInput in;
-  in.mumps = mumps_input_size(pencil);
+  in.mumps = mumps_input_size(pencil, form);
   in.nd = in.mumps;
   if constexpr (is_complex_v<T>) {
     // compute_ordering's Embedding::Auto: the n-vertex graph of K when most couplings are complex.
-    if (ordering::complex_coupling_fraction(pencil) >= ordering::kCompressedFraction)
+    if (form != ComplexForm::Hermitian &&
+        ordering::complex_coupling_fraction(pencil) >= ordering::kCompressedFraction)
       in.nd = {static_cast<double>(pencil.order()), static_cast<double>(pencil.nnz())};
   }
   // ... after merging indistinguishable vertices (OrderingOptions::compress, from 85% on): r of the
   // vertices remain, about r^2 of the edges (classes of c vertices: c^2 couplings become one).
   const double r = ordering::indistinguishable_ratio(pencil);
-  if (r <= ordering::kCompressionRatio) in.nd = {in.nd.order * r, in.nd.entries * r * r};
+  if (r <= ordering::kCompressionRatio)
+    in.nd = {in.nd.order * r, in.nd.entries * r * r, in.nd.reals};
   return in;
+}
+
+template <class T>
+OrderingInput ordering_input(const ShiftedPencil<T>& pencil) {
+  return ordering_input(pencil, resolved_complex_form<T>());
 }
 
 // Candidates of the adaptive ordering, in order of preference on near-equal scores: AMD, hsolve's
@@ -917,6 +969,7 @@ bool taken_on_prediction(int ordering) { return ordering == kOrderingScotch; }
 
 double ordering_analysis_s(const OrderingModel& m, int ordering, const OrderingInput& in, double factor_entries,
                            int threads) {
+  factor_entries /= in.mumps.reals;  // orderings and symbolic factorizations work on the pattern
   const double floor = given_order_analysis_s(m, in.mumps, factor_entries);
   switch (ordering) {
     case 0: return floor + m.amd_order * in.mumps.order + m.amd_entry * in.mumps.entries;
@@ -935,7 +988,8 @@ double ordering_analysis_s(int ordering, const OrderingInput& in, double factor_
 }
 
 double factorization_s(const OrderingModel& m, const MumpsInputSize& in, double flops, double entries, int threads) {
-  return (m.fac_order * in.order + m.fac_entry * in.entries + m.fac_fe * entries + m.fac_flops * flops) *
+  return (m.fac_order * in.order + m.fac_entry * in.reals * in.entries + m.fac_fe * entries +
+          m.fac_flops * flops) *
          thread_factor(threads, m.fac_thread_gamma);
 }
 
@@ -1135,9 +1189,9 @@ std::unique_ptr<SparseFactorization<T>> adaptive_analysis(Ctx& c, const FactorOp
                                                           const ShiftedPencil<T>& pencil, double sigma0,
                                                           const PlannedWork& work) {
   PhaseScope phase(c.clock, Phase::Factor);
-  const OrderingInput oin = ordering_input(pencil);
+  const OrderingInput oin = ordering_input(pencil, resolved_complex_form<T>(fopts));
   const MumpsInputSize& in = oin.mumps;
-  const double nnz = static_cast<double>(pencil.nnz());
+  const double nnz = static_cast<double>(pencil.nnz()), nnz_reals = in.reals * nnz;
   const int threads = std::max(1, fopts.threads);
   if (c.cfg.deterministic) {
     // The P4 rule and its inputs, unchanged: AMD or METIS. deterministic_runs_are_bitwise_equal in
@@ -1172,7 +1226,8 @@ std::unique_ptr<SparseFactorization<T>> adaptive_analysis(Ctx& c, const FactorOp
   for (std::size_t i = 0; i < orderings.size(); ++i) cand[i].ordering = orderings[i];
   std::vector<std::unique_ptr<SparseFactorization<T>>> obj(orderings.size());
   std::vector<double> seconds(orderings.size(), 0.0);
-  OrderingPricer pricer{ordering_model(), c.cfg, work, oin, nnz, threads, fopts.max_memory_mb, {}};
+  OrderingPricer pricer{ordering_model(), c.cfg, work, oin, nnz_reals, threads,
+                        fopts.max_memory_mb, {}};
   auto analyse = [&](std::size_t i) {
     FactorOptions o = fopts;
     o.ordering = orderings[i];
@@ -1189,7 +1244,7 @@ std::unique_ptr<SparseFactorization<T>> adaptive_analysis(Ctx& c, const FactorOp
   for (std::size_t i = 0; i < cand.size(); ++i)
     if (i != pick) obj[i].reset();
   const FactorEstimate& amd_estimate = pricer.amd;
-  const double fill = cand[0].entries / std::max(1.0, nnz);
+  const double fill = cand[0].entries / std::max(1.0, nnz_reals);
   // The log: every candidate's price, which were analysed (with their wall time), the choice; for
   // hsolve's nested dissection its rules' flags (e effort, n no flow refinement) and ratio (r).
   std::string summary;
@@ -1211,25 +1266,51 @@ std::unique_ptr<SparseFactorization<T>> adaptive_analysis(Ctx& c, const FactorOp
   return std::move(obj[pick]);
 }
 
-#define HS_INSTANTIATE_DRIVER_STEPS(T)                                                                        \
-  template void recompute_products<T>(const CsrMatrix<T>&, const CsrMatrix<T>*, Block<T>&);                  \
-  template Block<T> take_columns<T>(const Block<T>&, const std::vector<index_t>&);                          \
-  template void append_columns<T>(DenseMatrix<T>&, const DenseMatrix<T>&);                                  \
-  template double factorize_near<T>(Ctx&, SparseFactorization<T>&, double, double, bool&, bool);            \
-  template void refactorize_at<T>(Ctx&, SparseFactorization<T>&, double, bool);                             \
-  template bool try_refactorize_at<T>(Ctx&, SparseFactorization<T>&, double, bool);                         \
-  template class CountSource<T>;                                                                            \
-  template index_t count_below<T>(Ctx&, CountSource<T>&, double&, double, double, bool*, bool, bool*);      \
-  template void analyze_within_budget<T>(Ctx&, SparseFactorization<T>&, const ShiftedPencil<T>&, double, bool); \
-  template MumpsInputSize mumps_input_size<T>(const ShiftedPencil<T>&);                                     \
-  template OrderingInput ordering_input<T>(const ShiftedPencil<T>&);                                       \
-  template std::unique_ptr<SparseFactorization<T>> adaptive_analysis<T>(                                    \
-      Ctx&, const FactorOptions&, const ShiftedPencil<T>&, double, const PlannedWork&);                    \
-  template void choose_precision<T>(Ctx&, std::unique_ptr<SparseFactorization<T>>&, const ShiftedPencil<T>&, \
-                                    double);                                                                \
+#define HS_INSTANTIATE_DRIVER_STEPS(T)                                                           \
+  template void recompute_products<T>(const CsrMatrix<T>&, const CsrMatrix<T>*, Block<T>&);      \
+  template Block<T> take_columns<T>(const Block<T>&, const std::vector<index_t>&);               \
+  template void append_columns<T>(DenseMatrix<T>&, const DenseMatrix<T>&);                       \
+  template double factorize_near<T>(Ctx&, SparseFactorization<T>&, double, double, bool&, bool,  \
+                                    double);                                                     \
+  template void refactorize_at<T>(Ctx&, SparseFactorization<T>&, double, bool);                  \
+  template bool try_refactorize_at<T>(Ctx&, SparseFactorization<T>&, double, bool);              \
+  template class CountSource<T>;                                                                 \
+  template index_t count_below<T>(Ctx&, CountSource<T>&, double&, double, double, bool*, bool,   \
+                                  bool*);                                                        \
+  template void analyze_within_budget<T>(Ctx&, SparseFactorization<T>&, const ShiftedPencil<T>&, \
+                                         double, bool);                                          \
+  template MumpsInputSize mumps_input_size<T>(const ShiftedPencil<T>&, ComplexForm);             \
+  template MumpsInputSize mumps_input_size<T>(const ShiftedPencil<T>&);                          \
+  template OrderingInput ordering_input<T>(const ShiftedPencil<T>&, ComplexForm);                \
+  template OrderingInput ordering_input<T>(const ShiftedPencil<T>&);                             \
+  template std::unique_ptr<SparseFactorization<T>> adaptive_analysis<T>(                         \
+      Ctx&, const FactorOptions&, const ShiftedPencil<T>&, double, const PlannedWork&);          \
+  template void choose_precision<T>(Ctx&, std::unique_ptr<SparseFactorization<T>>&,              \
+                                    const ShiftedPencil<T>&, double);                            \
   template class DriverShiftInvert<T>;
 HS_FOR_EACH_SCALAR(HS_INSTANTIATE_DRIVER_STEPS)
 #undef HS_INSTANTIATE_DRIVER_STEPS
+
+// ------------------------------------------------------------------------------ threads
+
+// Calibration (results/slices_small_windows.md; 2x Xeon Silver 4314, one socket, medians of 5
+// alternating runs, nearest targets and windows): time at 15 threads over time at 8 threads
+//   real, n = 2e3..2.9e4: 0.98 .. 1.54 (18 targets); n = 3.8e4: 1.04 .. 1.10; 4.3e4: 1.00;
+//   6.1e4: 0.98;
+//   complex, n = 4e3: 1.06 .. 1.13; 7.6e3: 1.00 .. 1.03; 1.0e4: 1.00 .. 1.02; 1.1e4: 0.94
+//   (factorized in the real embedding; L D L^H of order n has half the work to share out).
+// On quiet cores 16 threads over 8: 0.98 .. 1.20 (n = 2e3..2.9e4, 13 targets). With 16 threads on
+// 16 cores of which another process takes one, 8 threads are up to 2.7x faster: every parallel
+// region waits for the thread that shares its core.
+int team_size(int configured, const char* omp_num_threads, int max_threads, int procs, index_t n,
+              bool complex_scalars) {
+  if (configured > 0) return configured;
+  if (omp_num_threads != nullptr && *omp_num_threads != '\0') return 0;
+  if (max_threads != procs || procs <= kSmallProblemThreads) return 0;
+  const index_t limit =
+      complex_scalars ? kSmallProblemOrder / kComplexOrderWeight : kSmallProblemOrder;
+  return n < limit ? kSmallProblemThreads : 0;
+}
 
 // ------------------------------------------------------------------------------ block Krylov
 
@@ -1271,8 +1352,9 @@ index_t rerun_block_size(const SolverConfig& cfg, index_t p, index_t missing) {
   return rerun_block_size(cfg.block_size > 0 ? p : std::min(p, kMaxAutoBlockSize), missing);
 }
 
-// P4 auto block width (spectrum slices and plan_work; nearest-target runs take the blocktune rule
-// below, whose measurements and calibration are in src/eigen/block_rule.cpp), from end-to-end
+// P4 auto block width (plan_work, and slices of fewer than 24 pairs through slice_block_size;
+// nearest-target runs and larger slices take the rules below, whose measurements and calibration
+// are in src/eigen/block_rule.cpp), from end-to-end
 // runs of p = 1, 4, 8 (ncv auto) on the 30 HEP/GHEP data cases
 // (bench reproduction: tools/run/guard.py + hsolve --block-size, medians of 3 interleaved runs,
 // 4 threads; the full table is in the drvint report). Iterate-phase time p = 1 -> 4 -> 8:
@@ -1318,6 +1400,13 @@ index_t block_size_for(const SolverConfig& cfg, const eigen_detail::ShiftInvertS
   return eigen_detail::recommended_block_size(shape);
 }
 
+// Spectrum slices: the P4 width, 8 for large slices where the step model says that it pays
+// (measurements in src/eigen/block_rule.cpp, "Slices").
+index_t slice_block_size_for(const SolverConfig& cfg, const eigen_detail::ShiftInvertShape& shape) {
+  if (cfg.block_size > 0) return cfg.block_size;
+  return eigen_detail::slice_block_size(shape);
+}
+
 // The memory plan reserves the P4 width (internal.hpp). The p = 8 basis reserved for nearest
 // targets in the P5c integration shrank the factorization cap by 27 n-vectors at k = 10..12: on
 // syn-near-singular-complex-1e5 (AMD, 4 threads; factors in core 142 MB, out of core 74 MB)
@@ -1330,12 +1419,22 @@ index_t reserved_block_size(const SolverConfig& cfg) {
 }
 
 template <class T>
+index_t slice_pairs_fitting(index_t n, double bytes) {
+  // slice_work_bytes(n, c) = (7 n c + 20 c^2) sizeof(T) = bytes, the positive root in a form
+  // without cancellation.
+  const double s = std::max(bytes, 0.0) / sizeof(T), b = 7.0 * static_cast<double>(n);
+  return static_cast<index_t>(2.0 * s / (b + std::sqrt(b * b + 4.0 * 20.0 * s)));
+}
+
+template <class T>
 index_t fit_block_size(Ctx& c, index_t n, index_t nev, index_t d, index_t extra_columns, index_t p,
                        index_t warn_below) {
   const double vec = static_cast<double>(n) * sizeof(T);
   const double avail = budget_left(c);
   const auto bytes = [&](index_t q) {
-    return vec * static_cast<double>(lanczos_basis_columns(n, d, nev, c.cfg.ncv, q) + extra_columns);
+    const index_t basis = lanczos_basis_columns(n, d, nev, c.cfg.ncv, q);
+    return vec * static_cast<double>(basis + extra_columns) +
+           projected_scalars(basis - d) * sizeof(T);
   };
   const index_t wanted = std::max<index_t>(p, 1);
   p = wanted;
@@ -1371,8 +1470,9 @@ KrylovReservation krylov_reservation(const SolverConfig& cfg, ProblemType type, 
   return r;
 }
 
-#define HS_INSTANTIATE_DRIVER_BLOCKS(T)                                                                     \
-  template index_t fit_block_size<T>(Ctx&, index_t, index_t, index_t, index_t, index_t, index_t);         \
+#define HS_INSTANTIATE_DRIVER_BLOCKS(T)                                                           \
+  template index_t slice_pairs_fitting<T>(index_t, double);                                       \
+  template index_t fit_block_size<T>(Ctx&, index_t, index_t, index_t, index_t, index_t, index_t); \
   template KrylovReservation krylov_reservation<T>(const SolverConfig&, ProblemType, index_t);
 HS_FOR_EACH_SCALAR(HS_INSTANTIATE_DRIVER_BLOCKS)
 #undef HS_INSTANTIATE_DRIVER_BLOCKS

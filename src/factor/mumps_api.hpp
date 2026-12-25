@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Lin Zihan and the hsolve contributors
 // Thin RAII layer over the MUMPS C interface (module-internal to src/factor).
-// hsolve drives only the real arithmetics: dmumps (U = double) and smumps (U = float). Complex
-// Hermitian matrices are factorized through their real symmetric embedding (see factor.hpp),
-// because complex MUMPS with SYM=2 is complex-symmetric, not Hermitian.
+// Arithmetics: dmumps (U = double), smumps (U = float) and zmumps (U = cplx). MUMPS' own complex
+// SYM=2 is complex-SYMMETRIC; with patches/mumps-5.8.2-hermitian.patch and KEEP(457) = 1 zmumps
+// factorizes a Hermitian matrix as L D L^H instead. Nothing outside MumpsFactorization<cplx, cplx>
+// uses zmumps, and complex_form.hpp decides when that class is used at all: only after the linked
+// library has shown that it carries the patch (the real embedding otherwise, factor.hpp).
 #pragma once
 
 #include <dmumps_c.h>
 #include <pthread.h>
 #include <smumps_c.h>
+#include <zmumps_c.h>
 
 #include <cstdint>
 #include <memory>
@@ -17,6 +20,7 @@
 #include <vector>
 
 #include "hsolve/error.hpp"
+#include "hsolve/types.hpp"
 
 namespace hs::mumps {
 
@@ -104,6 +108,12 @@ inline constexpr int kCbUpdateBlock = 2000;
 inline constexpr int kL0PanelWidth = 128;
 inline constexpr int kL0Block = 64;
 
+/// KEEP entry that makes the patched zmumps (patches/mumps-5.8.2-hermitian.patch) read its SYM=2
+/// input as a Hermitian matrix: 1 = L D L^H, 0 = MUMPS' complex-symmetric L D L^T. MUMPS 5.8.2 does
+/// not use this entry, so an unpatched library ignores it and factorizes the wrong matrix without
+/// an error (it reports no negative pivots at all in complex arithmetic): see complex_form.hpp.
+inline constexpr int kKeepHermitian = 457;
+
 /// Fortran communicator understood by the sequential (libmpiseq) MUMPS build.
 inline constexpr int kUseCommWorld = -987654;
 
@@ -130,6 +140,11 @@ template <>
 struct Api<float> {
   using Struc = SMUMPS_STRUC_C;
   static void call(Struc* s) { smumps_c(s); }
+};
+template <>
+struct Api<cplx> {
+  using Struc = ZMUMPS_STRUC_C;
+  static void call(Struc* s) { zmumps_c(s); }
 };
 
 /// MUMPS reports integer statistics that overflow 32 bits as negative numbers in millions
@@ -172,7 +187,8 @@ struct MumpsControlOverrides {
   bool empty() const { return icntl.empty() && keep.empty() && cntl.empty(); }
 };
 
-/// One MUMPS instance with SYM=2 (symmetric indefinite LDL^T) and PAR=1 (host works).
+/// One MUMPS instance with SYM=2 (symmetric indefinite LDL^T; Hermitian LDL^H for U = cplx, see
+/// kKeepHermitian) and PAR=1 (host works).
 /// JOB=-1 runs at construction, JOB=-2 at destruction (which also deletes out-of-core files);
 /// every job holds call_mutex().
 /// The control structure is heap-allocated and never moves; the wrapper is neither copyable
@@ -190,6 +206,7 @@ class Instance {
     if (run(kInit) < 0)
       HS_THROW(FactorizationFailed, "MUMPS initialization (JOB=-1) failed: INFOG(1)="
                                         << infog(1) << ", INFOG(2)=" << infog(2));
+    if constexpr (is_complex_v<U>) keep(kKeepHermitian) = 1;  // JOB=-1 has zeroed it
   }
   ~Instance() {
     std::lock_guard<CallMutex> lock(call_mutex());
@@ -202,8 +219,8 @@ class Instance {
   Instance& operator=(Instance&&) = delete;
 
   int& icntl(int i) { return s_->icntl[i - 1]; }
-  U& cntl(int i) { return s_->cntl[i - 1]; }
-  /// MUMPS' internal KEEP array (exposed by [sd]mumps_c.h; set by JOB=-1, read at analysis and
+  real_t<U>& cntl(int i) { return s_->cntl[i - 1]; }
+  /// MUMPS' internal KEEP array (exposed by [sdz]mumps_c.h; set by JOB=-1, read at analysis and
   /// factorization). Written for the block sizes above (Blocking), the version-guarded storage
   /// switch in MumpsFactorization::count(), and measurement code (MumpsControlOverrides).
   int& keep(int i) { return s_->keep[i - 1]; }

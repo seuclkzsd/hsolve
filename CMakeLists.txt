@@ -35,8 +35,9 @@ find_package(LAPACK REQUIRED)
 # MUMPS: HSOLVE_MUMPS_ROOT names an install of tools/dev/build_mumps.sh (same library names and
 # sonames as conda-forge's mumps-seq); empty = the environment's conda-forge mumps-seq. The default
 # build (tools/dev/build.sh, HS_MUMPS=source) sets it to MUMPS 5.8.2 built from
-# third_party/mumps/ with patches/mumps-5.8.2-l0-blocking.patch (tools/dev/mumps_cache.sh, P9
-# integration); `HS_MUMPS=env tools/dev/build.sh` or a plain `cmake --preset` without
+# third_party/mumps/ with the patches in patches/ (tools/dev/mumps_cache.sh, P9 integration; the
+# environment's library has no Hermitian LDL^H, so complex problems then run in the real embedding,
+# src/factor/complex_form.hpp); `HS_MUMPS=env tools/dev/build.sh` or a plain `cmake --preset` without
 # -DHSOLVE_MUMPS_ROOT links the environment's. The install's lib/ goes first into the RPATH of
 # executables, shared libraries and the Python module, ahead of the environment's (conda's LDFLAGS
 # carry -rpath $CONDA_PREFIX/lib), so that the dynamic loader picks the rebuilt libraries
@@ -100,12 +101,17 @@ list(FILTER HSOLVE_SOURCES EXCLUDE REGEX "/src/(blas|gpu)/")
 # libhsolve's multi-process sessions (src/parallel) are MPI-free.
 list(FILTER HSOLVE_SOURCES EXCLUDE REGEX "/src/mpi/")
 add_library(hsolve ${HSOLVE_SOURCES})
+# Error-free sums and products of doubles (src/linalg/double_double.hpp): no fused operations.
+set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/driver/count_check.cpp"
+                            "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_driver_counts.cpp"
+  PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 target_include_directories(hsolve
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+# ${CMAKE_DL_LIBS}: src/factor/complex_form.cpp asks the process for a GPU offload (hsolve/gpu.hpp).
 target_link_libraries(hsolve
   PUBLIC OpenMP::OpenMP_CXX hsolve_options
-  PRIVATE MUMPS::MUMPS LAPACK::LAPACK BLAS::BLAS ZLIB::ZLIB nlohmann_json::nlohmann_json)
+  PRIVATE MUMPS::MUMPS LAPACK::LAPACK BLAS::BLAS ZLIB::ZLIB nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 string(TOUPPER "${CMAKE_BUILD_TYPE}" _bt)
 target_compile_definitions(hsolve PRIVATE
   HSOLVE_VERSION="${PROJECT_VERSION}"
@@ -228,6 +234,10 @@ if(HSOLVE_BUILD_TESTS)
   enable_testing()
   find_package(GTest REQUIRED)
   include(GoogleTest)
+  # The logs that tests write (testing::TempDir): in the build, not in a /tmp shared with the tests
+  # of other builds and users.
+  set(_hs_test_tmp "${CMAKE_CURRENT_BINARY_DIR}/test-tmp")
+  file(MAKE_DIRECTORY "${_hs_test_tmp}")
   # Shared test fixtures (dense reference operators, known-spectrum generators).
   file(GLOB HSOLVE_TEST_SUPPORT_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/support/*.cpp")
   add_library(hsolve_test_support STATIC ${HSOLVE_TEST_SUPPORT_SOURCES})
@@ -250,10 +260,10 @@ if(HSOLVE_BUILD_TESTS)
       # alone, so that tests beside it on a small machine (a 4-CPU CI runner, ctest -j4) do not
       # inflate that time and turn "too cheap for the helpers" into "worth it".
       gtest_discover_tests(${name} TEST_PREFIX "${name}." DISCOVERY_MODE PRE_TEST
-        PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1" RUN_SERIAL TRUE)
+        PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1;TEST_TMPDIR=${_hs_test_tmp}" RUN_SERIAL TRUE)
     else()
       gtest_discover_tests(${name} TEST_PREFIX "${name}." DISCOVERY_MODE PRE_TEST
-        PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1")
+        PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1;TEST_TMPDIR=${_hs_test_tmp}")
     endif()
   endforeach()
   # Multi-process sessions over MPI (tests/cpp/mpi/): every test program runs as an MPI job of 1, 2
@@ -272,7 +282,7 @@ if(HSOLVE_BUILD_TESTS)
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${ranks} ${HSOLVE_MPIEXEC_TEST_FLAGS}
                          $<TARGET_FILE:${name}>)
         set_tests_properties(${name}.ranks${ranks} PROPERTIES
-          ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1" TIMEOUT 600 PROCESSORS ${ranks})
+          ENVIRONMENT "OMP_NUM_THREADS=2;OPENBLAS_NUM_THREADS=1;TEST_TMPDIR=${_hs_test_tmp}" TIMEOUT 600 PROCESSORS ${ranks})
       endforeach()
     endforeach()
     add_test(NAME test_mpi_cli.helper_log_failure
@@ -338,15 +348,15 @@ add_library(hsolve_blashook SHARED src/blas/hook_symbols.cpp)
 target_include_directories(hsolve_blashook PRIVATE $<TARGET_PROPERTY:MUMPS::MUMPS,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_options(hsolve_blashook PRIVATE -Wall -Wextra -Wno-unused-parameter $<$<BOOL:${HSOLVE_WERROR}>:-Werror>)
 target_link_libraries(hsolve_blashook PRIVATE hsolve_blas)
-# Links the hook's entry points into an executable that uses libhsolve. Its own dmumps_c / smumps_c
-# then satisfy libhsolve's references, so a linker running with --as-needed (conda-forge's LDFLAGS)
+# Links the hook's entry points into an executable that uses libhsolve. Its own dmumps_c / smumps_c /
+# zmumps_c then satisfy libhsolve's references, so a linker running with --as-needed (conda-forge's LDFLAGS)
 # would drop the MUMPS libraries from DT_NEEDED and the wrappers would find no real routine:
 # --no-as-needed (after the toolchain's flags) keeps every library of the link line. The dynamic
 # list exports the executable's entry points, so the shared libraries' calls (MUMPS' BLAS calls)
 # bind to them.
 set(HSOLVE_BLASHOOK_DYNLIST "${CMAKE_CURRENT_BINARY_DIR}/hsolve_blashook.dynlist")
 file(WRITE "${HSOLVE_BLASHOOK_DYNLIST}"
-     "{ dgemm_; dtrsm_; dgemv_; daxpy_; dcopy_; dscal_; dswap_; dnrm2_; idamax_; dmumps_c; smumps_c;\n"
+     "{ dgemm_; dtrsm_; dgemv_; daxpy_; dcopy_; dscal_; dswap_; dnrm2_; idamax_; zgemm_; dmumps_c; smumps_c; zmumps_c;\n"
      "  hsolve_gpu_set_mode; hsolve_gpu_report_json; };\n")
 function(hsolve_link_blas_hook target)
   target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src/blas/hook_symbols.cpp")

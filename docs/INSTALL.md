@@ -32,7 +32,7 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/seuclkzsd/hsolve 
   [`.github/workflows/release.yml`](../.github/workflows/release.yml) 在发布时构建，先跑完自检与全部示例才推送。
 - 本地构建：在源码目录 `docker build -t hsolve .`（[`Dockerfile`](../Dockerfile)：conda-forge 工具链编译、打包，
   运行层只含二进制包与 Python、numpy、scipy，以普通用户运行）。
-- 线程数：默认用容器能用的全部 CPU；用 `docker run --cpus N` 限制容器时，同时给 `hsolve` 加 `--threads N`。
+- 线程数：默认用容器能用的全部 CPU（小问题至多 8 个线程）；用 `docker run --cpus N` 限制容器时，同时给 `hsolve` 加 `--threads N`。
 
 ## 2. 二进制包
 
@@ -179,7 +179,7 @@ hsolve: error [out_of_memory_budget]: predicted factorization memory 13909 MB (o
 - **`GLIBC_2.xx not found`**：系统的 glibc 早于 2.17（CentOS 6 及更早），二进制包与 conda-forge 工具链都不支持，
   请用容器镜像。
 - **容器写不了挂载目录**：加 `-u "$(id -u):$(id -g)"`，让容器以当前用户身份运行。
-- **线程**：`--threads N`（0 = 全部可用 CPU）。hsolve 自己设置 OpenMP 线程数；同时设置了
+- **线程**：`--threads N`（0 = `OMP_NUM_THREADS`；没有设置时用全部可用 CPU，小问题至多 8 个线程）。hsolve 自己设置 OpenMP 线程数；同时设置了
   `OPENBLAS_NUM_THREADS=1` 会让分解中的稠密运算只用一个线程，变慢。
 - **内存**：默认预算由 cgroup、`ulimit`、`HSOLVE_MEMORY_LIMIT_GB` 与物理内存中最小者推出（约其 85%），
   放不下时分解自动转外存；`--memory-budget-gb G` 指定预算，`report.json` 的 `memory` 一节记录用了多少、

@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include "driver/internal.hpp"
+#include "factor/complex_form.hpp"
 #include "hsolve/factor.hpp"
 #include "hsolve/log.hpp"
 #include "hsolve/solver.hpp"
@@ -148,14 +149,22 @@ TEST(DriverOrderingModel, CompressedGraphOfMostlyComplexPencils) {
     for (index_t p = c.rowptr[i]; p < c.rowptr[i + 1]; ++p)
       if (c.colind[p] != i) c.values[p] = cplx(c.values[p].real(), c.colind[p] > i ? 0.25 : -0.25);
   const hs::ShiftedPencil<cplx> pc(c, nullptr);
-  const auto x = hs::driver::ordering_input(pc);
+  const auto x = hs::driver::ordering_input(pc, hs::ComplexForm::RealEmbedding);
   EXPECT_EQ(x.mumps.order, 2.0 * c.nrows);
   EXPECT_EQ(x.nd.order, static_cast<double>(c.nrows));
   EXPECT_EQ(x.nd.entries, static_cast<double>(pc.nnz()));
   // Real values in complex storage: the embedding decouples, the full graph is ordered.
   const auto rc = hs::to_complex(real);
   const hs::ShiftedPencil<cplx> prc(rc, nullptr);
-  EXPECT_EQ(hs::driver::ordering_input(prc).nd.order, 2.0 * rc.nrows);
+  EXPECT_EQ(hs::driver::ordering_input(prc, hs::ComplexForm::RealEmbedding).nd.order,
+            2.0 * rc.nrows);
+  // The Hermitian form has that graph to begin with, whatever the couplings.
+  for (const auto* p : {&pc, &prc}) {
+    const auto h = hs::driver::ordering_input(*p, hs::ComplexForm::Hermitian);
+    EXPECT_EQ(h.mumps.order, static_cast<double>(c.nrows));
+    EXPECT_EQ(h.nd.order, h.mumps.order);
+    EXPECT_EQ(h.nd.entries, h.mumps.entries);
+  }
 }
 
 TEST(DriverOrderingModel, NumericWorkGrowsWithTheFactorsAndTheWork) {
@@ -318,11 +327,15 @@ TEST(DriverAdaptiveOrdering, AmdOnTwoDimensionalAndNestedDissectionOnThreeDimens
 }
 
 // When the numeric work dwarfs an analysis, the expected gain of an actual estimate pays for more
-// analyses than one: here 2000 planned factorizations of a 3-D Laplacian.
+// analyses than one: here 2000 planned factorizations of a 3-D Laplacian. The size goes with the
+// form: with the Hermitian LDL^H already a single solve of the 16^3 cube pays for a second analysis
+// (the graph has half the vertices of the embedding's, the factorization is complex); for the
+// embedding, the only form of an unpatched MUMPS, AMD is the best order of the 12^3 cube.
 TEST(DriverAdaptiveOrdering, HeavyWorkAnalysesMoreCandidates) {
   auto cfg = nearest_cfg(0.0, 12);
   cfg.threads = 2;
-  const auto cube = laplacian_3d<cplx>(16, 16, 16);
+  const index_t m = hs::mumps::hermitian_probe().ok ? 12 : 16;
+  const auto cube = laplacian_3d<cplx>(m, m, m);
   auto w = hs::driver::plan_work(cfg, hs::ProblemType::Standard, cube.nrows, 12.0);
   const auto light = run_adaptive(cube, cfg, w, "light");
   w.factorizations = 2000.0;

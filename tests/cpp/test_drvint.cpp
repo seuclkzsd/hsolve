@@ -350,15 +350,41 @@ TEST(DriverModels, OrderingDecisionIsAPureFunctionOfTheEstimate) {
   EXPECT_LT(model_analysis_s(1e4, 1e5, 1e6), model_analysis_s(1e4, 1e5, 2e6));
 }
 
-TEST(DriverModels, MumpsInputSizeOfTheEmbedding) {
+TEST(DriverModels, MumpsInputSizeOfBothComplexForms) {
   const auto a = hs::test::laplacian_1d<double>(10);  // 10 diagonal + 9 upper entries
   const hs::ShiftedPencil<double> pr(a, nullptr);
   EXPECT_EQ(hs::driver::mumps_input_size(pr).order, 10.0);
   EXPECT_EQ(hs::driver::mumps_input_size(pr).entries, static_cast<double>(pr.nnz()));
   const auto ac = hs::test::laplacian_1d<cplx>(10);
   const hs::ShiftedPencil<cplx> pc(ac, nullptr);
-  EXPECT_EQ(hs::driver::mumps_input_size(pc).order, 20.0);
-  EXPECT_EQ(hs::driver::mumps_input_size(pc).entries, 4.0 * static_cast<double>(pc.nnz()) - 10.0);
+  const auto embedded = hs::driver::mumps_input_size(pc, hs::ComplexForm::RealEmbedding);
+  EXPECT_EQ(embedded.order, 20.0);
+  EXPECT_EQ(embedded.entries, 4.0 * static_cast<double>(pc.nnz()) - 10.0);
+  EXPECT_EQ(embedded.reals, 1.0);
+  const auto hermitian = hs::driver::mumps_input_size(pc, hs::ComplexForm::Hermitian);
+  EXPECT_EQ(hermitian.order, 10.0);
+  EXPECT_EQ(hermitian.entries, static_cast<double>(pc.nnz()));
+  EXPECT_EQ(hermitian.reals, 2.0);
+  EXPECT_EQ(hs::driver::mumps_input_size(pc).order,
+            hs::resolved_complex_form<cplx>() == hs::ComplexForm::Hermitian ? 10.0 : 20.0);
+}
+
+// Symbolic work and fill ratios follow the pattern, not the real numbers per entry: a complex
+// pencil in the Hermitian form is priced as the real pencil of its pattern where only the pattern
+// matters, and its factorization by the real flops and real numbers of its factors.
+TEST(DriverModels, HermitianFormIsPricedByItsPattern) {
+  hs::FactorEstimate real, complex;
+  real.factor_entries = 40000000, real.flops = 5e10;
+  complex.factor_entries = 2 * real.factor_entries, complex.flops = 4 * real.flops;
+  const hs::driver::MumpsInputSize r{1e5, 1.3e6}, c{1e5, 1.3e6, 2.0};
+  EXPECT_EQ(hs::driver::model_analysis_s(r, real), hs::driver::model_analysis_s(c, complex));
+  EXPECT_EQ(hs::driver::decide_ordering(real, r, 1.3e6, 4, 3, 40).fill_ratio,
+            hs::driver::decide_ordering(complex, c, 1.3e6, 4, 3, 40).fill_ratio);
+  for (const int o : {0, 3, 4, 5, hs::kOrderingNestedDissection})
+    EXPECT_EQ(hs::driver::ordering_analysis_s(o, {r, r}, 4e7, 4),
+              hs::driver::ordering_analysis_s(o, {c, c}, 8e7, 4));
+  EXPECT_GT(hs::driver::factorization_s(c, complex.flops, 8e7, 4),
+            hs::driver::factorization_s(r, real.flops, 4e7, 4));
 }
 
 TEST(DriverPhases, CertificateTimeIsItsOwnPhase) {

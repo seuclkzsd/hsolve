@@ -47,7 +47,7 @@ Input<T, U>::Input(const ShiftedPencil<T>& pencil) : pencil_(&pencil) {
   const auto& pcol = pencil.colind();
   constexpr index_t kMaxOrder = std::numeric_limits<int>::max();  // MUMPS_INT is 32-bit
 
-  if constexpr (!is_complex_v<T>) {
+  if constexpr (!kEmbedded) {
     if (n > kMaxOrder)
       HS_THROW(Unsupported, "MUMPS input: order " << n << " exceeds the 32-bit MUMPS_INT range");
     order_ = static_cast<int>(n);
@@ -127,7 +127,7 @@ Input<T, U>::Input(const ShiftedPencil<T>& pencil) : pencil_(&pencil) {
 
 template <class T, class U>
 void Input<T, U>::assemble(double alpha, double beta) {
-  if constexpr (!is_complex_v<T>) {
+  if constexpr (!kEmbedded) {
     pencil_->assemble(alpha, beta, values_.data());
   } else {
     pencil_->assemble(alpha, beta, scratch_.data());
@@ -155,5 +155,6 @@ void Input<T, U>::assemble(double alpha, double beta) {
 
 HS_FOR_EACH_SCALAR(HS_INSTANTIATE_MUMPS_INPUT)
 #undef HS_INSTANTIATE_MUMPS_INPUT
+template class Input<cplx, cplx>;
 
 }  // namespace hs::mumps

@@ -86,7 +86,9 @@ struct SolverConfig {
                                     ///< factors, nnz(B) and the scalar type, calibrated at 16
                                     ///< threads; p >= 4 from 8 wanted pairs on; no timing enters);
                                     ///< spectrum slices (interval / smallest / largest, windowed
-                                    ///< nearest) p = 4 for >= 8 wanted pairs of the slice, else 1.
+                                    ///< nearest) p = 4 for >= 8 wanted pairs of the slice, else 1,
+                                    ///< and 8 for >= 24 where the same step model says that it pays
+                                    ///< (3-D factors; slice_block_size).
                                     ///< A deflated certificate rerun missing m pairs uses
                                     ///< max(q, min(4, m rounded up to even)) (rerun_block_size),
                                     ///< q = p for a configured width, min(p, 4) for the auto one,
@@ -106,7 +108,8 @@ struct SolverConfig {
                                     ///< most this many eigenvalues per shift; 0 = auto (cost model)
   index_t max_restarts = 1000;
   std::uint64_t seed = 2026;
-  int threads = 0;                  ///< 0 = OMP_NUM_THREADS / all available
+  int threads = 0;                  ///< 0 = OMP_NUM_THREADS; without it all available cores, at
+                                    ///< most 8 for a small problem (n < 30000, complex n < 10000)
   /// Memory the solve plans with, GiB (DESIGN §3.6-3): factors in core if their estimate fits,
   /// else out of core, else OutOfMemoryBudget (nothing allocated); Krylov block widths and slice
   /// sizes fit into what is left. 0 (kMemoryBudgetAuto, the default) = auto: a share of the
@@ -181,6 +184,8 @@ struct SolverConfig {
   /// largest multiple eigenvalue among the selected pairs (one copy always stays), then the
   /// farthest selected ones with their Ritz hints - so that the solve must find them missing (a
   /// check detecting a copy, or fewer than k selected pairs) and the deflated rerun recover them.
+  /// Interval / smallest / largest: this many pairs are removed after the slices are solved, and
+  /// the certificate must fail.
   index_t certificate_fault_drop = 0;
   /// FAULT INJECTION, for tests only (false = off): the result of an attempt with inexact factors
   /// (single precision, BLR) is not accepted - its first pair is marked above tol - so that the
@@ -220,6 +225,14 @@ struct SolverConfig {
   /// the estimate stays below every shift a count showed to be too large, rigorous is false and
   /// the note gives the counts' outcome; Off - not computed (report.subspace.note says so).
   Toggle subspace_bound = Toggle::Auto;
+  /// A directory for the certificate in a form that another program can check (docs/FORMATS.md §6):
+  /// the certified window, a factorization of A - s B at each of its ends and every eigenpair in
+  /// it. Empty (the default): off. It must not exist, or be empty. HEP / GHEP in one process, with
+  /// A and B exactly Hermitian (hermitian_tol = 0) and the certificate on: a nearest target then
+  /// counts exactly and on the main factorization (certificate, inertia_counter = auto), which must
+  /// fit in core in double precision. Refused before the solve when that does not hold; a failure
+  /// to write leaves the solution as it is (report.certificate_export).
+  std::string export_certificate;
   /// Data protection (docs/FORMATS.md §5): the report and the event log carry no file system
   /// paths - the solve reduces where a memory limit was read (report.memory.limits[].detail) to
   /// the file's name (strip_paths, util.hpp); the command line records the inputs by shape, nnz,
@@ -391,19 +404,24 @@ struct InertiaCertificate {
                                ///< certificate not completed because no count was possible)
   index_t count_found = -1;    ///< distinct (B-orthogonal) computed eigenvectors in the window
   index_t endpoint_moves = 0;  ///< endpoints moved because inertia came back invalid
-  bool passed = false;         ///< counts: count_inertia == count_found; randomized: the exclusion
+  bool passed = false;         ///< counts: count_inertia == count_found, the residual of every pair
+                               ///< places it inside, and for Nearest the window reaches as far as
+                               ///< the k-th pair on both sides of sigma; randomized: the exclusion
                                ///< check passed (no further eigenvalue within the window radius,
-                               ///< kappa of B proven). Always a proof (rigorous): screening
-                               ///< results are never reported as the verdict
+                               ///< kappa of B proven). Screening results are never reported as the
+                               ///< verdict. A proof up to rounding: the effect of rounding on a
+                               ///< count is measured (DESIGN §3.6-8b), not bounded; an exported
+                               ///< certificate can be verified rigorously by another program
   std::string note;            ///< e.g. "not available for GHIEP"; "not completed: no inertia count
                                ///< possible ..." when every count source failed (P8; a window
                                ///< target names the slices it could not solve)
   /// "exact" (double Sylvester counts), "exact_single" (single-precision counts under the
   /// perturbation rule of verify.hpp), "randomized" (exclusion check), "none" (not performed).
   std::string method = "none";
-  /// passed is a proof: true for counts (exact_single: under the rule's assumed backward error,
-  /// stated); for the randomized check when its kappa is proven (B = I, diagonal or diagonally
-  /// dominant B) or its Krylov space covered the complement. false when not passed.
+  /// passed is a proof (up to rounding, see passed): true for counts (exact_single: under the
+  /// rule's assumed backward error, stated); for the randomized check when its kappa is proven (B =
+  /// I, diagonal or diagonally dominant B) or its Krylov space covered the complement. false when
+  /// not passed.
   bool rigorous = false;
   /// Bound on P(passed although a pair within the claimed radius is missing): 0 for counts, the
   /// achieved delta(s) of the randomized check (<= SolverConfig::certificate_delta), 1 = no statement.
@@ -454,6 +472,24 @@ struct ParallelReport {
   std::vector<std::string> notes;  ///< what was (not) handed out and why, failures
 };
 
+/// What SolverConfig::export_certificate wrote (report.json: "certificate_export", present when
+/// asked for).
+struct CertificateExportReport {
+  struct Window {
+    double lower = 0.0, upper = 0.0;  ///< +-inf: open
+    index_t count = 0;                ///< eigenvalues in it
+  };
+  bool requested = false;
+  bool written = false;         ///< the directory is complete
+  std::string note;             ///< why nothing was written, or what the claim leaves out
+  std::vector<Window> windows;  ///< one claim each: the directory itself, or its window1, window2
+  index_t returned = 0;    ///< pairs in its eigenvalues.npy: first the solution's, in its order,
+  index_t unreturned = 0;  ///< then those in the windows that the target did not ask for
+  std::int64_t bytes = 0;  ///< size of the factorizations
+  index_t factorizations = 0;  ///< made for the export besides those of the certificate
+  double seconds = 0.0;        ///< contained in time_certificate_s
+};
+
 struct SolveReport {
   // problem
   index_t n = 0;
@@ -502,6 +538,7 @@ struct SolveReport {
   // results
   std::vector<PairReport> pairs;
   InertiaCertificate certificate;
+  CertificateExportReport certificate_export;
   SubspaceReport subspace;          ///< eigenvector subspace-angle bounds (HEP/GHEP, passed certificate)
   std::vector<SliceReport> slices;  ///< per-run records of sliced / one-sided solves
   index_t zero_cluster_dim = -1;    ///< GHIEP: dim null(A) (zero pivots of A), when it was needed;

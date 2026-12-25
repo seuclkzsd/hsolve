@@ -70,7 +70,7 @@ A = hsolve.load_matrix("case/A.npz")           # scipy.sparse.csr_array，值与
 
 ## 3. API
 
-### `hsolve.solve(A, B=None, *, sigma=None, k=6, mode='nearest', lower=None, upper=None, tol=1e-10, config=None, threads=0, verbose=0, storage='auto') -> SolveResult`
+### `hsolve.solve(A, B=None, *, sigma=None, k=6, mode='nearest', lower=None, upper=None, tol=1e-10, config=None, threads=0, verbose=0, storage='auto', export_certificate=None) -> SolveResult`
 
 | 参数 | 含义 |
 |---|---|
@@ -81,16 +81,17 @@ A = hsolve.load_matrix("case/A.npz")           # scipy.sparse.csr_array，值与
 | `lower`, `upper` | interval 模式的闭区间 |
 | `tol` | 接受阈值：每对后向误差 η ≤ tol（`docs/DESIGN.md` §4.5） |
 | `config` | dict 或 `config.json` 路径（`docs/FORMATS.md` §2 的全部键；未知键报错）。**显式传入**的关键字参数覆盖它，未传的关键字不覆盖 |
-| `threads` | OpenMP 线程数，0 = `OMP_NUM_THREADS` / 全部可用；调用结束后恢复进程原线程设置 |
+| `threads` | OpenMP 线程数，0 = `OMP_NUM_THREADS`；没有设置时用全部可用核，小问题（n < 30000，复数 n < 10000）至多 8 个；调用结束后恢复进程原线程设置 |
 | `verbose` | 0 静默，1 进度事件，2 调试；写到进程的 stderr（C 层，Jupyter 中显示在终端） |
 | `storage` | `auto`（某个严格三角为空时视为三角存储并镜像，与 CLI 相同）\| `full` \| `upper` \| `lower`（声明只存该三角，另一三角出现元素报错）；同时作用于 A 与 B |
+| `export_certificate` | 新目录（或空目录）：把证书的依据写进去，供独立的程序检验——窗口两端 A − sB 的分解与窗口内的全部特征对（[FORMATS](FORMATS.md) §6）。只用于 B 正定或 B = I，A、B 须逐位厄密。结果见 `report["certificate_export"]`；没有写成时发 `HsolveWarning`，解不受影响 |
 
 `SolveResult` 字段：
 
 | 字段 | 内容 |
 |---|---|
 | `eigenvalues` | float64 (m,)，实特征值，按目标排序（nearest：离 σ 由近到远；interval / smallest：升序；largest：降序） |
-| `eigenvectors` | (n, m)，Fortran 序；A 或 B 为复数 dtype（内存数组的 dtype，或文件中存储的值类型）时 complex128——虚部全为零、按实数求解时也是——否则 float64；HEP/GHEP 为 B-正交归一，GHIEP 为 2-范数归一 |
+| `eigenvectors` | (n, m)，Fortran 序；A 或 B 为复数 dtype（内存数组的 dtype，或文件中存储的值类型）时 complex128——虚部全为零、按实数求解时也是——否则 float64；HEP/GHEP 为 B-正交归一（`success` 时 max\|XᴴBX − I\| ≤ 1e-8，以双精度算出，`docs/FORMATS.md` §3），GHIEP 为 2-范数归一 |
 | `complex_eigenvalues`, `complex_eigenvectors` | GHIEP 的真复特征对，complex128 (c,) 与 (n, c)；通常为空 |
 | `report` | dict，与 CLI `report.json` 相同的键（`docs/FORMATS.md` §3）；输入预处理的说明以 `"input: A: ..."` 追加到 `report["warnings"]` |
 | `config` | dict，本次生效的**完整**配置——存成 `config.json` 即可用 CLI 或 `solve(config=...)` 复现 |

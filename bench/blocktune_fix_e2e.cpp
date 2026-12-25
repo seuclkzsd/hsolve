@@ -207,6 +207,7 @@ json warm_up(const Args& args, Case& c, int threads) {
   shape.factor_entries = entries;
   shape.nnz_b = rep.at("nnz_b").get<double>();
   shape.complex_scalars = rep.at("complex_scalars").get<bool>();
+  shape.hermitian_factors = rep.at("factor_stats").value("complex_form", "") == "hermitian";
   c.rule_p = hs::eigen_detail::recommended_block_size(shape);
   const auto cost = hs::eigen_detail::modelled_step_seconds(shape);
   head["n"] = shape.n;

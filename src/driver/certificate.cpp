@@ -105,7 +105,7 @@ const SingleCountRule& NearestCertifier<T>::single_rule(bool prove) {
 template <class T>
 double NearestCertifier<T>::bounds_budget_s() const {
   const FactorEstimate est = fac_.estimate();
-  const MumpsInputSize in = mumps_input_size(pencil_);
+  const MumpsInputSize in = mumps_input_size(pencil_, fac_.stats().complex_form);
   const double t_factor =
       timings_.factorize_s > 0.0 ? timings_.factorize_s : model_factor_s(est, in.order, fac_.options().threads);
   // The exact counts: two factorizations' worth (CertificateCostInputs::count_ratio ~ 0.9 each).
@@ -256,7 +256,7 @@ CertificateChoice NearestCertifier<T>::choose(const NearestWindow& w, const Roun
   const SolverConfig& cfg = c_.cfg;
   CertificateChoice ch;
   const index_t n = pencil_.order();
-  const MumpsInputSize in_size = mumps_input_size(pencil_);
+  const MumpsInputSize in_size = mumps_input_size(pencil_, fac_.stats().complex_form);
   const FactorEstimate est = fac_.estimate();
   const int threads = fac_.options().threads;
 
@@ -265,15 +265,18 @@ CertificateChoice NearestCertifier<T>::choose(const NearestWindow& w, const Roun
   in.deflated = std::min<index_t>(static_cast<index_t>(deflation_columns(w, pairs).size()), n - 1);
   in.complex_scalars = is_complex_v<T>;
   in.factorize_s = timings_.factorize_s > 0.0 ? timings_.factorize_s : model_factor_s(est, in_size.order, threads);
-  const double analysis = model_analysis_s(in_size.order, in_size.entries, static_cast<double>(est.factor_entries));
+  const double analysis = model_analysis_s(in_size, est);
   // The exact counts run on this certifier's counter once single counts built it (exact_counts);
   // its double instance is analysed at the first double count (deferred, see single()).
   in.counter_analysis_s = counter_ && counter_->double_analysed() ? 0.0 : analysis;
   // Single counts analyse the counter's single instance at the first one (a counter of an
   // earlier round has done it); the double instance only where a double check follows.
   in.single_analysis_s = counter_ && counter_->stats().single_counts > 0 ? 0.0 : analysis;
-  in.single_ratio = static_cast<double>(est.factor_entries) > kThreeDFill * in_size.entries ? kSingleRatio3d
-                                                                                             : kSingleRatioLowFill;
+  // A single count of a complex matrix takes the real embedding: twice the flops of the Hermitian
+  // LDL^H of a double count, which uses up what single precision saves.
+  const bool single_saves = fac_.stats().complex_form != ComplexForm::Hermitian &&
+                            static_cast<double>(est.factor_entries) > kThreeDFill * in_size.entries;
+  in.single_ratio = single_saves ? kSingleRatio3d : kSingleRatioLowFill;
   // Measured solve calls of the Krylov run; t_apply(q) = apply1 (1 + rhs_ratio (q - 1)).
   const double q = std::max(1.0, timings_.rhs_per_call);
   const double call = timings_.solve_call_s > 0.0 ? timings_.solve_call_s

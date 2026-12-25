@@ -2,17 +2,21 @@
 // SPDX-FileCopyrightText: 2026 Lin Zihan and the hsolve contributors
 // MUMPS-backed SparseFactorization (docs/DESIGN.md §3.4). See include/hsolve/factor.hpp for the
 // contract and the MUMPS facts it relies on; the class is declared in mumps_factorization.hpp.
+#include "factor/mumps_factorization.hpp"
+
 #include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <type_traits>
 #include <vector>
 
-#include "factor/mumps_factorization.hpp"
-
+#include "factor/complex_form.hpp"
+#include "factor/factor_view.hpp"
+#include "factor/ldl_file.hpp"
 #include "factor/mumps_api.hpp"
 #include "factor/mumps_input.hpp"
 #include "factor/ordering_detail.hpp"
@@ -68,6 +72,9 @@ const FactorOptions& validated(const FactorOptions& o) {
   if (o.ooc_dir.size() >= sizeof(DMUMPS_STRUC_C::ooc_tmpdir))
     HS_THROW(InvalidInput, "FactorOptions.ooc_dir is longer than MUMPS allows ("
                                << sizeof(DMUMPS_STRUC_C::ooc_tmpdir) - 1 << " characters)");
+  if (o.complex_form != ComplexForm::Auto && o.complex_form != ComplexForm::Hermitian &&
+      o.complex_form != ComplexForm::RealEmbedding)
+    HS_THROW(InvalidInput, "FactorOptions.complex_form must be Auto, Hermitian or RealEmbedding");
   if (o.block_analysis < -1 || o.block_analysis > 1)
     HS_THROW(InvalidInput, "FactorOptions.block_analysis must be -1, 0 or 1, got " << o.block_analysis);
   if (o.verbosity < 0)
@@ -134,7 +141,52 @@ template <class T, class U>
 MumpsFactorization<T, U>::MumpsFactorization(const FactorOptions& options)
     // options_ is declared (and validated) before the MUMPS instance is created.
     : options_(validated(options)), relax_pct_(options.mem_relax_pct) {
+  if constexpr (is_complex_v<T>)
+    stats_.complex_form = kHermitian ? ComplexForm::Hermitian : ComplexForm::RealEmbedding;
+  if (kHermitian && (options_.blr || options_.blr_estimates))
+    HS_THROW(Unsupported,
+             "the Hermitian LDL^H has no BLR factorization (use ComplexForm::RealEmbedding)");
   configure_static_controls();
+}
+
+// 1-based pivot positions of the n vertices of a complex K, or of the 2n variables (i, n+i) of its
+// embedding: whichever is given, the one this object's MUMPS matrix needs. n -> 2n eliminates the
+// two variables of a vertex one after the other; 2n -> n takes the vertices in the order of the
+// later of their two variables. Any other size is left to the check in analyze().
+template <class T, class U>
+std::vector<int> MumpsFactorization<T, U>::converted_order(std::vector<int> order, index_t n) {
+  if constexpr (is_complex_v<T>) {
+    const auto nn = static_cast<std::size_t>(n);
+    if (kEmbedded && order.size() == nn) {
+      std::vector<int> both(2 * nn);
+      for (std::size_t i = 0; i < nn; ++i) {
+        both[i] = 2 * order[i] - 1;
+        both[nn + i] = 2 * order[i];
+      }
+      return both;
+    }
+    if (!kEmbedded && order.size() == 2 * nn) {
+      // A vertex takes the place of the later of its two variables: it then stays in every
+      // separator that holds one of them. The place of the earlier one takes vertices out of the
+      // separators where the two halves of the embedding are ordered differently (few complex
+      // couplings, as in a Bloch cell): bloch-cell-complex, 197 MB instead of 122 for a count.
+      std::vector<int> vertex_at(2 * nn, 0);  // position -> vertex whose last variable is there
+      for (std::size_t i = 0; i < nn; ++i) {
+        const int last = std::max(order[i], order[nn + i]);
+        if (std::min(order[i], order[nn + i]) < 1 || last > static_cast<int>(2 * nn) ||
+            vertex_at[last - 1] != 0)
+          HS_THROW(InvalidInput,
+                   "SparseFactorization::analyze: the pivot order is not a permutation");
+        vertex_at[last - 1] = static_cast<int>(i) + 1;
+      }
+      std::vector<int> single(nn);
+      int next = 0;
+      for (const int v : vertex_at)
+        if (v > 0) single[v - 1] = ++next;
+      return single;
+    }
+  }
+  return order;
 }
 
 // Controls that never change during the object's life. ICNTL indices follow the MUMPS guide.
@@ -172,9 +224,10 @@ void MumpsFactorization<T, U>::configure_static_controls() {
   // threshold depends on the arithmetic: float rounding alone moves eigenvalues by ~1e-7*||K||,
   // so smumps needs a much larger one (calibration in factor.hpp).
   mumps_.icntl(24) = 1;
-  mumps_.cntl(3) = static_cast<U>(std::is_same_v<U, float> ? options_.single_null_pivot_tol
-                                                           : options_.null_pivot_tol);
-  mumps_.cntl(7) = static_cast<U>(options_.blr_tol);
+  using Real = real_t<U>;
+  mumps_.cntl(3) = static_cast<Real>(std::is_same_v<U, float> ? options_.single_null_pivot_tol
+                                                              : options_.null_pivot_tol);
+  mumps_.cntl(7) = static_cast<Real>(options_.blr_tol);
   // L0-OpenMP assembles subtrees in a thread-timing-dependent order, so results then differ in
   // the last bits from run to run; ICNTL(48)=0 keeps only node-level parallelism (reproducible).
   mumps_.icntl(48) = options_.deterministic ? 0 : 1;
@@ -204,7 +257,10 @@ void MumpsFactorization<T, U>::analyze(const ShiftedPencil<T>& pencil, double al
   s.nnz = input_->nnz();
   s.irn = input_->irn();
   s.jcn = input_->jcn();
-  s.a = input_->values();
+  if constexpr (kHermitian)
+    s.a = reinterpret_cast<ZMUMPS_COMPLEX*>(input_->values());  // two doubles, as std::complex
+  else
+    s.a = input_->values();
   // BLR must be enabled at analysis to be usable at factorization (and to obtain the BLR
   // memory estimates INFOG(36..39)); it can still be switched off for the factorization itself.
   blr_at_analysis_ = options_.blr || options_.blr_estimates;
@@ -225,11 +281,13 @@ void MumpsFactorization<T, U>::analyze(const ShiftedPencil<T>& pencil, double al
   if (pivot_order_in_.empty() && options_.ordering == kOrderingNestedDissection) {
     OrderingOptions oo = options_.nested_dissection;
     oo.threads = options_.ordering_threads > 0 ? options_.ordering_threads : mumps_.icntl(16);
+    if (kHermitian) oo.embedding = OrderingOptions::Embedding::Compressed;  // the graph of K itself
     Timer ordering_timer;
     computed_order = compute_ordering(pencil, oo);
     stats_.ordering_s += ordering_timer.seconds();
   }
-  std::vector<int>& given = pivot_order_in_.empty() ? computed_order : pivot_order_in_;
+  std::vector<int> given = converted_order(
+      pivot_order_in_.empty() ? std::move(computed_order) : pivot_order_in_, pencil.order());
   if (!given.empty()) {
     if (static_cast<index_t>(given.size()) != input_->order())
       HS_THROW(InvalidInput, "SparseFactorization::analyze: pivot order of size "
@@ -240,10 +298,10 @@ void MumpsFactorization<T, U>::analyze(const ShiftedPencil<T>& pencil, double al
     mumps_.icntl(7) = mumps_ordering();
     s.perm_in = nullptr;
   }
-  // Complex T with a MUMPS ordering: the embedding's pairs {i, n+i} as blocks (ICNTL(15)=1), so
+  // The embedding with a MUMPS ordering: its pairs {i, n+i} as blocks (ICNTL(15)=1), so
   // that MUMPS orders the n-vertex graph of K (FactorOptions::block_analysis).
   bool blocks = false;
-  if constexpr (kEmbeddingFactor == 2) {
+  if constexpr (kEmbedded) {
     if (given.empty() && options_.block_analysis != 0)
       blocks = options_.block_analysis > 0 ||
                ordering::complex_coupling_fraction(pencil) >= ordering::kCompressedFraction;
@@ -287,12 +345,12 @@ FactorEstimate MumpsFactorization<T, U>::estimate() const {
   HS_ASSERT(pencil_ != nullptr, "SparseFactorization::estimate() before a successful analyze()");
   // Sequential MUMPS: the "most loaded process" statistics equal the totals.
   FactorEstimate e;
-  e.factor_entries = mumps::decode_count(mumps_.infog(20));
+  e.factor_entries = mumps::decode_count(mumps_.infog(20)) * kRealPerEntry;
   e.incore_mb = mumps_.infog(16);
   e.ooc_mb = mumps_.infog(26);
   e.blr_incore_mb = blr_at_analysis_ ? mumps_.infog(36) : -1.0;
   e.blr_ooc_mb = blr_at_analysis_ ? mumps_.infog(38) : -1.0;
-  e.flops = mumps_.rinfog(1);
+  e.flops = mumps_.rinfog(1) * kRealFlopsPerFlop;
   return e;
 }
 
@@ -306,6 +364,8 @@ bool MumpsFactorization<T, U>::factorize(double alpha, double beta) {
   ++stats_.factorizations;
   factorized_ = false;
   inertia_ = Inertia{};
+  alpha_ = alpha;
+  beta_ = beta;
   input_->assemble(alpha, beta);
 
   mumps_.icntl(35) = options_.blr ? 2 : 0;
@@ -358,7 +418,7 @@ bool MumpsFactorization<T, U>::factorize(double alpha, double beta) {
 // Records the statistics and inertia after JOB=2; returns whether K is (numerically) singular.
 template <class T, class U>
 bool MumpsFactorization<T, U>::read_factorization_info(bool mumps_singular) {
-  stats_.factor_entries = mumps::decode_count(mumps_.infog(9));
+  stats_.factor_entries = mumps::decode_count(mumps_.infog(9)) * kRealPerEntry;
   stats_.factor_mb_used = mumps_.infog(21);
   stats_.factor_mb_allocated = mumps_.infog(18);
   stats_.null_pivots = mumps_.infog(28);
@@ -370,7 +430,7 @@ bool MumpsFactorization<T, U>::read_factorization_info(bool mumps_singular) {
   // Every eigenvalue of K appears twice in E. An odd count means the two copies of an
   // eigenvalue at the shift were given different signs, i.e. K is singular to working
   // precision even though no pivot fell below CNTL(3): treated like a null pivot.
-  const bool split_pair = (kEmbeddingFactor == 2) && (neg_m % 2 != 0);
+  const bool split_pair = kEmbedded && (neg_m % 2 != 0);
   const bool singular = mumps_singular || null_m > 0 || split_pair;
 
   inertia_.neg = neg_m / kEmbeddingFactor;
@@ -384,7 +444,7 @@ template <class T, class U>
 void MumpsFactorization<T, U>::apply_overrides() {
   for (const auto& [i, v] : overrides_.icntl) mumps_.icntl(i) = v;
   for (const auto& [i, v] : overrides_.keep) mumps_.keep(i) = v;
-  for (const auto& [i, v] : overrides_.cntl) mumps_.cntl(i) = static_cast<U>(v);
+  for (const auto& [i, v] : overrides_.cntl) mumps_.cntl(i) = static_cast<real_t<U>>(v);
 }
 
 template <class T, class U>
@@ -396,15 +456,15 @@ void MumpsFactorization<T, U>::set_max_memory_mb(double mb) {
 
 template <class T, class U>
 bool MumpsFactorization<T, U>::has_inertia_only_count() const {
-  return std::is_same_v<U, double> && !options_.out_of_core && !blr_at_analysis_ &&
+  return std::is_same_v<real_t<U>, double> && !options_.out_of_core && !blr_at_analysis_ &&
          !discard_at_analysis_ && std::strcmp(mumps_.raw().version_number, "5.8.2") == 0;
 }
 
 template <class T, class U>
 Inertia MumpsFactorization<T, U>::count(double alpha, double beta) {
-  // In 5.8.2 dana_driver sets KEEP(201)=-1 / KEEP(251)=1 for
+  // In 5.8.2 [dz]ana_driver sets KEEP(201)=-1 / KEEP(251)=1 for
   // ICNTL(31)=1. For full-rank symmetric factorization these change storage only;
-  // dfac_driver recomputes working-memory needs for the selected mode at JOB=2.
+  // [dz]fac_driver recomputes working-memory needs for the selected mode at JOB=2.
   // A retaining analysis has conservative (larger) memory estimates. Restrict this
   // optimization to the audited version and in-core double precision, with no BLR.
   if (!has_inertia_only_count())
@@ -456,6 +516,39 @@ bool MumpsFactorization<T, U>::release_factors() {
 }
 
 template <class T, class U>
+std::string MumpsFactorization<T, U>::write_factors_obstacle() const {
+  if constexpr (std::is_same_v<U, float>) {
+    return "the factors are single precision";
+  } else {
+    if (options_.out_of_core) return "the factors are out of core";
+    if (options_.blr) return "the factors are block low rank";
+    if (discard_at_analysis_) return "the factors are discarded (inertia-only object)";
+    return factor_view_obstacle<U>(mumps_.raw().version_number);
+  }
+}
+
+template <class T, class U>
+FactorFile MumpsFactorization<T, U>::write_factors(const std::string& path) const {
+  const std::string obstacle = write_factors_obstacle();
+  if (!obstacle.empty()) HS_THROW(Unsupported, "the factors cannot be written: " << obstacle);
+  if (!factorized_ || !holds_factors_ || alpha_ != 1.0)
+    HS_THROW(Internal, "SparseFactorization::write_factors() without a factorization of A - s B");
+  FactorFile out;
+  if constexpr (!std::is_same_v<U, float>) {
+    const FactorView<U> factors =
+        view_factors<U>(mumps_.raw().instance_number, mumps_.raw().version_number);
+    LdlMeaning meaning;
+    meaning.shift = -beta_;
+    meaning.real_form = kEmbeddingFactor == 2;
+    meaning.conjugate_l = is_complex_v<U>;  // a front keeps the rows of L^H
+    out.shift = meaning.shift;
+    out.negative_pivots = factors.negative_pivots;
+    out.bytes = static_cast<std::int64_t>(write_ldl_file(factors, meaning, path));
+  }
+  return out;
+}
+
+template <class T, class U>
 void MumpsFactorization<T, U>::solve(T* b, index_t nrhs, index_t ldb) {
   if (!factorized_)
     HS_THROW(Internal, "SparseFactorization::solve() without a valid factorization");
@@ -473,17 +566,20 @@ void MumpsFactorization<T, U>::solve(T* b, index_t nrhs, index_t ldb) {
 
   auto& s = mumps_.raw();
   s.nrhs = static_cast<int>(nrhs);
-  // Double-precision real right-hand sides are solved in place; everything else goes through a
-  // packed buffer of the MUMPS arithmetic: [Re b; Im b] per column for complex T (the
-  // embedding's right-hand side), rounded to float for smumps.
-  constexpr bool kInPlace = std::is_same_v<T, double> && std::is_same_v<U, double>;
+  // Right-hand sides in the MUMPS arithmetic itself (double, or complex with the Hermitian LDL^H)
+  // are solved in place; everything else goes through a packed buffer: [Re b; Im b] per column for
+  // the embedding, rounded to float for smumps.
+  constexpr bool kInPlace = std::is_same_v<T, U>;
   // Default-initialised (no zeroing pass: every entry is written before MUMPS reads it).
   std::unique_ptr<U[]> packed;
   if constexpr (kInPlace) {
     if (ldb > INT_MAX)
       HS_THROW(Unsupported,
                "SparseFactorization::solve: ldb=" << ldb << " exceeds the MUMPS_INT range");
-    s.rhs = b;
+    if constexpr (kHermitian)
+      s.rhs = reinterpret_cast<ZMUMPS_COMPLEX*>(b);
+    else
+      s.rhs = b;
     s.lrhs = static_cast<int>(ldb);
   } else {
     const index_t m = kEmbeddingFactor * n;
@@ -540,15 +636,40 @@ void SparseFactorization<T>::set_max_memory_mb(double) {
 }
 
 template <class T>
+FactorFile SparseFactorization<T>::write_factors(const std::string&) const {
+  HS_THROW(Unsupported, "SparseFactorization::write_factors: " << write_factors_obstacle());
+}
+
+template <class T>
 void SparseFactorization<T>::set_pivot_order(std::vector<int>) {
   HS_THROW(Unsupported, "SparseFactorization::set_pivot_order: this backend takes no pivot order");
 }
 
 template <class T>
 std::unique_ptr<SparseFactorization<T>> make_mumps_factorization(const FactorOptions& options) {
-  if (options.precision == FactorPrecision::Single)
-    return std::make_unique<mumps::MumpsFactorization<T, float>>(options);
-  return std::make_unique<mumps::MumpsFactorization<T, double>>(options);
+  if constexpr (is_complex_v<T>) {
+    mumps::ResolvedForm form = mumps::resolve_complex_form(options);
+    if (form.form == ComplexForm::Hermitian)
+      return std::make_unique<mumps::MumpsFactorization<T, cplx>>(options);
+    if (options.precision == FactorPrecision::Single) {
+      auto f = std::make_unique<mumps::MumpsFactorization<T, float>>(options);
+      f->set_complex_form_reason(std::move(form.reason));
+      return f;
+    }
+    auto f = std::make_unique<mumps::MumpsFactorization<T, double>>(options);
+    f->set_complex_form_reason(std::move(form.reason));
+    return f;
+  } else {
+    if (options.precision == FactorPrecision::Single)
+      return std::make_unique<mumps::MumpsFactorization<T, float>>(options);
+    return std::make_unique<mumps::MumpsFactorization<T, double>>(options);
+  }
+}
+
+template <class T>
+ComplexForm resolved_complex_form(const FactorOptions& options) {
+  if constexpr (is_complex_v<T>) return mumps::resolve_complex_form(options).form;
+  return ComplexForm::Auto;
 }
 
 template <class T>
@@ -560,12 +681,18 @@ Inertia compute_inertia(const ShiftedPencil<T>& pencil, double alpha, double bet
   exact.precision = FactorPrecision::Double;
   exact.blr = false;
   exact.blr_estimates = false;
-  mumps::MumpsFactorization<T, double> f(exact);
-  f.set_discard_factors(true);  // only the pivot signs are needed (working memory only)
-  f.analyze(pencil, alpha, beta);
-  // A singular K is reported through inertia().valid == false, never thrown.
-  static_cast<void>(f.factorize(alpha, beta));
-  return f.inertia();
+  auto run = [&](auto&& f) {
+    f.set_discard_factors(true);  // only the pivot signs are needed (working memory only)
+    f.analyze(pencil, alpha, beta);
+    // A singular K is reported through inertia().valid == false, never thrown.
+    static_cast<void>(f.factorize(alpha, beta));
+    return f.inertia();
+  };
+  if constexpr (is_complex_v<T>) {
+    if (mumps::resolve_complex_form(exact).form == ComplexForm::Hermitian)
+      return run(mumps::MumpsFactorization<T, cplx>(exact));
+  }
+  return run(mumps::MumpsFactorization<T, double>(exact));
 }
 
 #define HS_INSTANTIATE_FACTOR(T)                                                \
@@ -574,10 +701,12 @@ Inertia compute_inertia(const ShiftedPencil<T>& pencil, double alpha, double bet
   template class mumps::MumpsFactorization<T, float>;                           \
   template std::unique_ptr<SparseFactorization<T>> make_mumps_factorization<T>( \
       const FactorOptions&);                                                    \
+  template ComplexForm resolved_complex_form<T>(const FactorOptions&);          \
   template Inertia compute_inertia<T>(const ShiftedPencil<T>&, double, double,  \
                                       const FactorOptions&);
 
 HS_FOR_EACH_SCALAR(HS_INSTANTIATE_FACTOR)
 #undef HS_INSTANTIATE_FACTOR
+template class mumps::MumpsFactorization<cplx, cplx>;
 
 }  // namespace hs

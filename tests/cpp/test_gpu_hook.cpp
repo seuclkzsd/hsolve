@@ -241,6 +241,24 @@ TEST(GpuHook, HsolveWithGpuOnFindsTheSameEigenpairsAndCount) {
 #endif
 }
 
+// The offload takes dgemm only, the Hermitian LDL^H of a complex matrix calls zgemm: mode on asks
+// for the real embedding (unless the process already knows that there is no GPU), mode auto does
+// not.
+TEST(GpuHook, OnlyModeOnTakesTheRealEmbeddingOfAComplexMatrix) {
+  const hs::ComplexForm off = hs::resolved_complex_form<hs::cplx>();
+  hs::gpu_offload_set_mode("auto");
+  EXPECT_EQ(hs::resolved_complex_form<hs::cplx>(), off);
+  hs::gpu_offload_set_mode("on");
+  const bool no_gpu = json::parse(hs::gpu_offload_report_json())["available"] == false;
+  const auto f = hs::make_mumps_factorization<hs::cplx>();
+  EXPECT_EQ(f->stats().complex_form, no_gpu ? off : hs::ComplexForm::RealEmbedding);
+  if (!no_gpu && off == hs::ComplexForm::Hermitian) {
+    EXPECT_NE(f->stats().complex_form_reason.find("GPU"), std::string::npos);
+  }
+  hs::gpu_offload_set_mode("off");
+  EXPECT_EQ(hs::resolved_complex_form<hs::cplx>(), off);
+}
+
 // A hook built without the GPU module (CMake HSOLVE_GPU=OFF; this test runs in such a build): the
 // mode asked for is reported with the reason the CPU path runs - by the hook (hsolve_gpu_set_mode,
 // else HS_GPU) and in hsolve's report.json (--gpu on, HS_GPU=auto). P10 review finding: such a

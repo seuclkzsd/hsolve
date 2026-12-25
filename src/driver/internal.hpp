@@ -87,6 +87,7 @@ struct FactorHeld {
   bool detection_off = false;  ///< factorized without null-pivot detection (dense cluster)
 };
 
+class ClaimExport;
 class Helpers;
 
 struct Ctx {
@@ -98,6 +99,8 @@ struct Ctx {
   /// Helper processes of a multi-process solve (driver/helpers.hpp; DESIGN §3.9), a HelpersOf<T>
   /// of the solve's scalar type; nullptr: a single-process solve (hs::solve).
   Helpers* helpers = nullptr;
+  /// The claim directory of SolverConfig::export_certificate (driver/claim_export.hpp), or nullptr.
+  ClaimExport* claim = nullptr;
   /// The windows of a passed certificate (exact counts, or the radius a randomized check cleared):
   /// set by the solve paths, read by attach_subspace_bound (DESIGN §3.6-8c).
   std::vector<CertifiedWindow> certified{};
@@ -128,6 +131,10 @@ DenseMatrix<T>& unreturned_vectors(Ctx& c) {
 void warn(Ctx& c, const std::string& msg);
 void event(Ctx& c, const std::string& name, std::initializer_list<LogField> fields);
 std::string fmt(double x);
+/// With every digit, for a number that a proven statement is about (fmt gives 6 digits).
+std::string fmt_exact(double x);
+/// Six digits, rounded away from zero: for the bound in such a statement.
+std::string fmt_bound(double x);
 
 /// The memory of this process the budget is charged with (DESIGN §3.6-3): resident memory, or the
 /// address space / VmData when the budget derives from RLIMIT_AS / RLIMIT_DATA
@@ -177,6 +184,8 @@ double model_solve_s(const FactorEstimate& e);                               ///
 /// input with `entries` upper-triangle entries whose factors hold `factor_entries` (the analysis
 /// estimate), fitted on the data cases (steps.cpp). MUMPS' analysis is sequential: no threads.
 double model_analysis_s(double order, double entries, double factor_entries);
+struct MumpsInputSize;
+double model_analysis_s(const MumpsInputSize& in, const FactorEstimate& e);
 /// An InertiaCounter count (inertia-only factorization) saves this fraction of a factorization.
 constexpr double kCounterSaving = 0.13;
 /// A nested-dissection analysis (SCOTCH, or METIS for deterministic runs: nd_ordering) costs this
@@ -186,10 +195,17 @@ constexpr double kCounterSaving = 0.13;
 /// ordering as before on every data case).
 constexpr double kNdAnalysisOverAmd = 7.0;
 
+/// The matrix MUMPS factorizes. Factor estimates count real numbers (FactorEstimate); what depends
+/// on the pattern - fill ratios, symbolic work - divides them by `reals`.
 struct MumpsInputSize {
-  double order = 0.0;    ///< n, or 2n for complex T (real symmetric embedding)
+  double order = 0.0;    ///< n, or 2n for the real embedding of a complex pencil
   double entries = 0.0;  ///< upper-triangle entries passed to MUMPS
+  double reals = 1.0;    ///< real numbers per entry: 2 for the Hermitian LDL^H of a complex pencil
 };
+/// `form`: FactorStats::complex_form of the factorization (ignored for real T); without it, the
+/// form a default factorization has in this process.
+template <class T>
+MumpsInputSize mumps_input_size(const ShiftedPencil<T>& pencil, ComplexForm form);
 template <class T>
 MumpsInputSize mumps_input_size(const ShiftedPencil<T>& pencil);
 
@@ -272,13 +288,16 @@ class DriverShiftInvert final : public LinearOperator<T> {
 /// (near_null_eigenvalues >= 2), or the perturbed shift singular as well. Returns the shift used;
 /// detection_off tells later refactorizations at that shift to do the same. on_eigenvalue: sigma0
 /// was placed on an eigenvalue on purpose (a multiple eigenvalue's own shift): the perturbation is
-/// expected (whatever the null pivots), and not reported as a warning.
+/// expected (whatever the null pivots), and not reported as a warning. room: how far the shift may
+/// move without leaving the eigenvalues it is for; a perturbation larger than that is replaced by
+/// one of a tenth of `room`, or of `room` if K is singular there, too, factorized without
+/// detection. room < 0: it moves down.
 template <class T>
-double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double scale, bool& detection_off,
-                      bool on_eigenvalue = false);
-/// Eigenvalues the null pivots of a factorization stand for: a complex T factorizes the real
-/// embedding, in which every eigenvalue appears twice.
-index_t near_null_eigenvalues(index_t null_pivots, bool complex_scalars);
+double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double scale,
+                      bool& detection_off, bool on_eigenvalue = false, double room = kInf);
+/// Eigenvalues the null pivots of a factorization stand for: in the real embedding of a complex
+/// matrix (FactorStats::complex_form) every eigenvalue appears twice.
+index_t near_null_eigenvalues(index_t null_pivots, bool real_embedding);
 
 /// Refactorize K(sigma) the way factorize_near() did (needed after certificate factorizations).
 /// No-op when the object already holds exactly that factorization (Ctx::held).
@@ -583,12 +602,16 @@ constexpr int kOrderingScotch = 3;
 bool taken_on_prediction(int ordering);
 
 /// Sizes of the graphs the orderings work on: MUMPS orders its input (mumps_input_size), hsolve's
-/// nested dissection the same graph - or, for a complex pencil whose couplings are mostly complex,
-/// the n-vertex graph of K (compute_ordering's Embedding::Auto rule), with pencil.nnz() entries.
+/// nested dissection the same graph - or, for the real embedding of a complex pencil whose
+/// couplings are mostly complex, the n-vertex graph of K (compute_ordering's Embedding::Auto rule),
+/// with pencil.nnz() entries.
 struct OrderingInput {
   MumpsInputSize mumps;
   MumpsInputSize nd;
 };
+template <class T>
+OrderingInput ordering_input(const ShiftedPencil<T>& pencil,
+                             ComplexForm form);  ///< as mumps_input_size
 template <class T>
 OrderingInput ordering_input(const ShiftedPencil<T>& pencil);
 
@@ -639,9 +662,10 @@ double planned_numeric_s(const OrderingModel& m, const SolverConfig& cfg, const 
 double planned_numeric_s(const SolverConfig& cfg, const PlannedWork& w, const MumpsInputSize& in, double flops,
                          double entries, int threads, double amd_fill = 0.0);
 /// Predicted (flops, entries) of `ordering` on an input whose AMD analysis estimated `amd`
-/// (pencil_nnz: upper entries of the pencil), scaled from the actual estimate `anchor` of the
-/// analysed ordering `anchor_ordering` (AMD itself, or a nested dissection: the relative
-/// prediction between two nested dissections is much tighter than from AMD).
+/// (pencil_nnz: upper entries of the pencil, times MumpsInputSize::reals), scaled from the actual
+/// estimate `anchor` of the analysed ordering `anchor_ordering` (AMD itself, or a nested
+/// dissection: the relative prediction between two nested dissections is much tighter than from
+/// AMD).
 std::pair<double, double> predicted_shape(const OrderingModel& m, int ordering, const FactorEstimate& amd,
                                           double pencil_nnz, int anchor_ordering, const FactorEstimate& anchor);
 std::pair<double, double> predicted_shape(int ordering, const FactorEstimate& amd, double pencil_nnz,
@@ -658,7 +682,7 @@ struct OrderingPricer {
   const SolverConfig& cfg;
   PlannedWork work;
   OrderingInput in;
-  double pencil_nnz = 0.0;
+  double pencil_nnz = 0.0;  ///< upper entries of the pencil, times in.mumps.reals
   int threads = 1;
   double cap_mb = 0.0;  ///< in-core cap of the factors (0: none)
   FactorEstimate amd;   ///< the probe's estimate
@@ -716,7 +740,28 @@ struct CostModel {
   index_t best_slice() const;
 };
 
-CostModel make_cost_model(const FactorEstimate& est, index_t n, int threads, bool complex_scalars);
+/// `in`: the matrix the estimate describes; n and complex_scalars: the vectors of the basis.
+CostModel make_cost_model(const FactorEstimate& est, const MumpsInputSize& in, index_t n,
+                          int threads, bool complex_scalars);
+
+// ------------------------------------------------------------------------------ threads
+
+/// Most threads of a small problem under the automatic thread count (team_size), and the order
+/// below which a problem is small; a complex row counts as kComplexOrderWeight real ones (a complex
+/// multiply-add is four real ones, and the operations of a 3-D factorization grow with n^2).
+/// Measurements: steps.cpp.
+constexpr int kSmallProblemThreads = 8;
+constexpr index_t kSmallProblemOrder = 30000;
+constexpr index_t kComplexOrderWeight = 3;
+
+/// OpenMP threads that a solve of order n sets for itself; 0 = the count in force stays. A
+/// configured count (cfg.threads > 0) is returned as it is. Automatic (configured = 0) means every
+/// core that the process may use, and only then a small problem takes kSmallProblemThreads at
+/// most: a count from OMP_NUM_THREADS (`omp_num_threads`: its value, nullptr if unset) or from
+/// omp_set_num_threads (max_threads = omp_get_max_threads() differs from procs =
+/// omp_get_num_procs()) is the user's and stays.
+int team_size(int configured, const char* omp_num_threads, int max_threads, int procs, index_t n,
+              bool complex_scalars);
 
 // ------------------------------------------------------------------------------ block Krylov
 
@@ -727,6 +772,27 @@ CostModel make_cost_model(const FactorEstimate& est, index_t n, int threads, boo
 /// then runs one single-vector cycle over it). ncv: SolverConfig::ncv (0 = auto).
 index_t lanczos_basis_columns(index_t n, index_t d, index_t nev, index_t ncv, index_t p);
 
+/// Scalars of T that a Rayleigh-Ritz step holds beside the basis, for a projected matrix of order
+/// m: the matrix, its eigenvectors, the workspace of divide and conquer and the copy of the matrix
+/// for a second try with QL (lapack::heevd), 5 m^2.
+/// Small beside the basis except on small operators with many wanted pairs.
+inline double projected_scalars(index_t m) {
+  return 5.0 * static_cast<double>(m) * static_cast<double>(m);
+}
+
+/// Bytes of the working set of one spectrum slice of c pairs (order n): 7 n-vectors per pair (the
+/// Lanczos basis ~2c, X, AX, BX and a product temporary 4c, the selected block c) and the projected
+/// problems of a basis of 2c columns. A run whose block layout needs more columns than that
+/// (few pairs, a wide block) is narrowed by fit_block_size.
+template <class T>
+double slice_work_bytes(index_t n, index_t c) {
+  return (7.0 * static_cast<double>(n) * static_cast<double>(c) + projected_scalars(2 * c)) *
+         sizeof(T);
+}
+/// Most pairs whose slice_work_bytes fit `bytes` (0 for none).
+template <class T>
+index_t slice_pairs_fitting(index_t n, double bytes);
+
 /// Block width of the P4 auto rule, used for runs of at least kAutoBlockMinNev wanted pairs; also
 /// the cap of a deflated rerun's width (rerun_block_size).
 constexpr index_t kMaxAutoBlockSize = 4;
@@ -734,10 +800,14 @@ constexpr index_t kAutoBlockMinNev = 8;
 
 /// Block width of the P4 auto rule for nev wanted pairs: cfg.block_size if > 0, else
 /// kMaxAutoBlockSize for nev >= kAutoBlockMinNev and 1 below (measurements in steps.cpp). Used
-/// where no factorization of the run's shift exists or the blocktune rule was not calibrated:
-/// spectrum slices (per-slice nev) and the ordering choice's work plan (plan_work, before the
-/// analysis). Deterministic (no timing enters).
+/// where no factorization of the run's shift exists: the ordering choice's work plan (plan_work,
+/// before the analysis). Deterministic (no timing enters).
 index_t block_size_for(const SolverConfig& cfg, index_t nev);
+
+/// Block width of the run of a spectrum slice (shape.nev = the slice's pairs) at a factorized
+/// shift: cfg.block_size if > 0, else eigen_detail::slice_block_size(shape), the P4 rule with 8 for
+/// slices of 24 pairs or more where the step model says that it pays. Deterministic as below.
+index_t slice_block_size_for(const SolverConfig& cfg, const eigen_detail::ShiftInvertShape& shape);
 
 /// Block width of a nearest-target shift-invert Lanczos run (solve_nearest) once its shift is
 /// factorized: cfg.block_size if > 0, else eigen_detail::recommended_block_size(shape), one of
@@ -749,8 +819,9 @@ index_t block_size_for(const SolverConfig& cfg, const eigen_detail::ShiftInvertS
 
 /// Block width whose Lanczos basis the memory plan reserves before the analysis (solver.cpp step
 /// 3): the P4 width, min(cfg.block_size or kMaxAutoBlockSize when 0, kMaxAutoBlockSize), for every
-/// target. The factorization has priority: a wider width - an explicit one, or the blocktune
-/// rule's 8 for a nearest target (block_size_for(cfg, shape)) - is not reserved; after the
+/// target. The factorization has priority: a wider width - an explicit one, or an automatic 8 for
+/// a nearest target (block_size_for(cfg, shape)) or a slice (slice_block_size_for) - is not
+/// reserved; after the
 /// factorization fit_block_size takes it only where the factors leave room for its basis, and
 /// otherwise halves it (an auto width down to the reserved one without a warning). Reserving the
 /// p = 8 basis instead shrank the factorization cap by its extra columns (27 n-vectors at k =
@@ -773,10 +844,10 @@ template <class T>
 KrylovReservation krylov_reservation(const SolverConfig& cfg, ProblemType type, index_t n);
 
 /// p, halved while the basis of a run of width p (lanczos_basis_columns, plus `extra_columns`
-/// n-vectors the caller keeps, e.g. the candidate block X, AX, BX) would not fit the memory left
-/// in the budget. A reduction below `warn_below` (0: p, i.e. any reduction) warns; one that stops
-/// at or above it only logs the event block_size_fit (an auto width beyond the reserved one,
-/// reserved_block_size).
+/// n-vectors the caller keeps, e.g. the candidate block X, AX, BX) and its projected problem
+/// (projected_scalars) would not fit the memory left in the budget. A reduction below `warn_below`
+/// (0: p, i.e. any reduction) warns; one that stops at or above it only logs the event
+/// block_size_fit (an auto width beyond the reserved one, reserved_block_size).
 template <class T>
 index_t fit_block_size(Ctx& c, index_t n, index_t nev, index_t d, index_t extra_columns, index_t p,
                        index_t warn_below = 0);
@@ -845,7 +916,12 @@ Solution<T> solve_definite(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactori
 /// Resolution of a window end or slice end s of the windowed solve (definite.cpp): an eigenvalue
 /// within this distance of s is numerically on it - 1e-9 * max(scale, |s|), ten times the
 /// eigenvalue error an accepted pair can carry at the default tol; 0 for an open (infinite) end.
-double end_resolution(double scale, double s);
+/// In a window (slice) of finite width it is at most kEndFraction of the width - a few huge
+/// eigenvalues can raise the scale until 1e-9 of it covers the whole window - but not less than
+/// kEndFloor * max(scale, |s|), beyond what rounding does to a count or a converged eigenvalue.
+constexpr double kEndFraction = 1e-3;
+constexpr double kEndFloor = 1e-13;
+double end_resolution(double scale, double s, double width = kInf);
 
 /// A target window of the windowed solve's global certificate (definite.cpp, step 4): [lo, hi]
 /// between two exact counts (+-inf: open), proven by `required` pairs; partial: a cluster of

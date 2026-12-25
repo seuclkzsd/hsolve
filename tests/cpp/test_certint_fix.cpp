@@ -375,7 +375,8 @@ struct Rig {
 TYPED_TEST(CertintFixTyped, SingleOvercountIsCheckedByDoubleCounts) {
   using T = TypeParam;
   auto s = solved_laplacian<T>(hs::CertificateMode::Auto);
-  const std::string path = ::testing::TempDir() + "/certint_fix_overcount.jsonl";
+  const std::string path = ::testing::TempDir() + "/certint_fix_overcount" +
+                           (hs::is_complex_v<T> ? "_complex" : "_real") + ".jsonl";
   {
     Rig<T> rig(*s, {}, path);
     rig.certifier.inject_single_miscount(0, 2);
@@ -411,7 +412,8 @@ TYPED_TEST(CertintFixTyped, SingleOvercountIsCheckedByDoubleCounts) {
 TYPED_TEST(CertintFixTyped, SingleCountsPerSideMustMatchTheCountAtSigma) {
   using T = TypeParam;
   auto s = solved_laplacian<T>(hs::CertificateMode::Auto);
-  const std::string path = ::testing::TempDir() + "/certint_fix_sides.jsonl";
+  const std::string path = ::testing::TempDir() + "/certint_fix_sides" +
+                           (hs::is_complex_v<T> ? "_complex" : "_real") + ".jsonl";
   {
     Rig<T> rig(*s, {}, path);
     rig.certifier.inject_single_miscount(1, 1);
@@ -444,7 +446,8 @@ TYPED_TEST(CertintFixTyped, SingleCountsPerSideMustMatchTheCountAtSigma) {
 TYPED_TEST(CertintFixTyped, SingleCountsPayOneCounterAnalysis) {
   using T = TypeParam;
   auto s = solved_laplacian<T>(hs::CertificateMode::Auto);
-  const std::string path = ::testing::TempDir() + "/certint_fix_one_analysis.jsonl";
+  const std::string path = ::testing::TempDir() + "/certint_fix_one_analysis" +
+                           (hs::is_complex_v<T> ? "_complex" : "_real") + ".jsonl";
   {
     Rig<T> rig(*s, {}, path);
     const auto fresh = rig.certifier.choose(s->window, {s->all}).inputs;

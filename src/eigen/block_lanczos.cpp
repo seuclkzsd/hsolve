@@ -56,7 +56,10 @@
 // three distinct eigenvalues of multiplicity >= 30, p = 2: after each invariant-subspace breakdown
 // the space holds two more copies of each value, all converged exactly, so a probe after two
 // breakdowns sees 4 copies of the largest value plus a converged copy of the next one and accepts
-// a wrong set. The first cycle therefore never accepts on less evidence than p = 1 does. A probe
+// a wrong set. The first cycle therefore never accepts on less evidence than p = 1 does. Where a
+// probe costs about as much as a block step (small operators, many wanted pairs), boundaries at
+// which the estimates cannot have converged yet are passed over (ProbeSchedule, probe_schedule.hpp:
+// at most three block steps more, a cycle's end always tested). A probe
 // stops as soon as the estimates pass tol, whereas p = 1 tests only at cycle ends and usually
 // overshoots tol by orders of magnitude: equal tol is not equal final accuracy (bench
 // blockks_fix_matched compares the two at matched residuals). The single-vector solver keeps its
@@ -109,6 +112,7 @@
 #include <vector>
 
 #include "eigen/block_ortho.hpp"
+#include "eigen/probe_schedule.hpp"
 #include "hsolve/error.hpp"
 #include "linalg/blas_lapack.hpp"
 #include "linalg/dense_ops.hpp"
@@ -137,6 +141,7 @@ class BlockThickRestartLanczos {
     s.fast_steps = ortho_.fast_runs();
     s.two_pass_steps = two_pass_steps_;
     s.fallbacks = ortho_.fallbacks();
+    s.rayleigh_ritz_steps = rayleigh_ritz_steps_;
     return s;
   }
 
@@ -149,6 +154,7 @@ class BlockThickRestartLanczos {
   void set_start_block();
   bool expand(index_t first);
   void rayleigh_ritz();
+  double wanted_excess() const;
   void restart();
   HermitianEigResult<T> finish();
 
@@ -187,6 +193,9 @@ class BlockThickRestartLanczos {
   index_t restarts_ = 0;
   index_t op_applies0_ = 0;
   index_t two_pass_steps_ = 0;  ///< block steps orthonormalized by run()
+  index_t block_steps_ = 0;     ///< block steps of all cycles
+  index_t rayleigh_ritz_steps_ = 0;
+  ProbeSchedule probes_;
   std::vector<RestartRecord> history_;
 };
 
@@ -220,6 +229,7 @@ BlockThickRestartLanczos<T>::BlockThickRestartLanczos(LinearOperator<T>& op,
   h_.resize(ncv_, ncv_);
   rlast_.resize(p_, p_);
   op_applies0_ = op.applications();
+  probes_ = ProbeSchedule(n_, p_, is_complex_v<T>, tuning.skip_probes);
 }
 
 template <class T>
@@ -274,8 +284,8 @@ void BlockThickRestartLanczos<T>::set_start_block() {
 /// the end, V(:, 0:m) with the residual block V_{j+1} satisfies the Krylov-Schur relation as well:
 /// from m >= first_probe_ (first cycle) or keep_ + p (later cycles) on, a Rayleigh-Ritz probe there
 /// ends the cycle early, with basis size m_ = m, when all nev wanted pairs have converged (returns
-/// true; the probe's Rayleigh-Ritz state is then current). One heev of order m per probe, against
-/// p operator applications per block.
+/// true; the probe's Rayleigh-Ritz state is then current). One heevd of order m per probe, against
+/// p operator applications per block; probes_ passes over boundaries where that does not pay.
 template <class T>
 bool BlockThickRestartLanczos<T>::expand(index_t first) {
   const index_t p = p_;
@@ -312,7 +322,9 @@ bool BlockThickRestartLanczos<T>::expand(index_t first) {
     }
     m_ = j + p;
     rlast_ = rblk_;
-    if (m_ < ncv_ && m_ >= (restarts_ == 0 ? first_probe_ : keep_ + p)) {
+    ++block_steps_;
+    if (m_ < ncv_ && m_ >= (restarts_ == 0 ? first_probe_ : keep_ + p) &&
+        probes_.due(block_steps_)) {
       rayleigh_ritz();
       if (rr_.done(nev_, lead_)) return true;
     }
@@ -320,15 +332,32 @@ bool BlockThickRestartLanczos<T>::expand(index_t first) {
   return false;
 }
 
+/// Largest ratio of a wanted pair's estimate to the threshold that ends the run: tol, or the
+/// probe_tol from which the original residuals are tested (1 when every wanted pair passed).
+template <class T>
+double BlockThickRestartLanczos<T>::wanted_excess() const {
+  const double tol = residual_test_ ? std::max(opt_.tol, residual_test_->probe_tol) : opt_.tol;
+  double worst = 1.0;
+  for (index_t j = 0; j < (lead_ > 0 ? lead_ : nev_); ++j) {
+    const index_t i = rr_.order[j];
+    if (rr_.conv[i]) continue;
+    const double excess = rr_.est[i] / (tol * rr_.ref[i]);
+    if (!std::isfinite(excess)) return excess;
+    worst = std::max(worst, excess);
+  }
+  return worst;
+}
+
 template <class T>
 void BlockThickRestartLanczos<T>::rayleigh_ritz() {
   ScopedTimer t(time_.rayleigh_ritz);
+  ++rayleigh_ritz_steps_;
   const index_t m = m_, p = p_;
   const auto mm = static_cast<fint>(m), pp = static_cast<fint>(p);
   rr_.s.resize(m, m);  // H(0:m, 0:m), stored exactly Hermitian (both triangles)
   for (index_t c = 0; c < m; ++c) std::copy(h_.col(c), h_.col(c) + m, rr_.s.col(c));
   rr_.theta.assign(static_cast<std::size_t>(m), 0.0);
-  lapack::heev('V', 'L', mm, rr_.s.data(), mm, rr_.theta.data());
+  lapack::heevd('L', mm, rr_.s.data(), mm, rr_.theta.data());
   // Couplings of all Ritz vectors to V_m: R * S(m-p:m, :).
   coupling_.resize(p, m);
   lapack::gemm('N', 'N', pp, mm, pp, T(1), rlast_.data(), pp, rr_.s.data() + (m - p), mm, T(0),
@@ -340,6 +369,7 @@ void BlockThickRestartLanczos<T>::rayleigh_ritz() {
     rr_.est[i] = std::sqrt(e2);
   }
   rr_.classify(opt_.tol, which_);
+  probes_.tested(block_steps_, m, wanted_excess());
   if (residual_test_ && !rr_.done(nev_, lead_)) {
     const index_t wanted = lead_ > 0 ? lead_ : nev_;
     for (index_t j = 0; j < wanted; ++j) {

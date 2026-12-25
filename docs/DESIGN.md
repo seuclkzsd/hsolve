@@ -107,7 +107,7 @@ src/eigen    厚重启 Lanczos（厄密 Krylov-Schur）与一般 Krylov-Schur（
         │        ↑ 只依赖 include/hsolve/linear_operator.hpp、eigen.hpp 与 src/linalg
 src/ops      LinearOperator 实现：CsrOperator（A）、ShiftInvertOperator（(A−σB)⁻¹B，可选迭代修正）、
         │    FactorSolveOperator（K⁻¹，预条件子用）
-src/factor   MUMPS：分析/估计/分解/多右端回代/惯性；复数走实嵌入；InertiaCounter（只计惯性）；
+src/factor   MUMPS：分析/估计/分解/多右端回代/惯性；复厄密走 LDLᴴ（或实嵌入）；InertiaCounter（只计惯性）；
         │    自研并行嵌套剖分 compute_ordering（以 PERM_IN 交给 MUMPS）
 src/sparse   CsrMatrix 工具、SpMV/SpMM 与融合残差 shifted_residual（运行时分派：Reference / Portable /
              AVX-512）、ShiftedPencil（上三角并模式，无散射映射）、实嵌入、厄密化
@@ -242,9 +242,10 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
   快路径，§3.5）是同类核，暂归 eigen；是否并入 dense_ops 由维护者决定。
 
 ### 3.4 factor（`include/hsolve/factor.hpp`）
-- 唯一后端 MUMPS 5.8（顺序版 + OpenMP）。**一条分解路径且始终有惯性**：实数 SYM=2（LDLᵀ，
-  2×2 主元）；复数经实对称嵌入 E（2n 阶，SYM=2）——求解 E[Re x; Im x] = [Re b; Im b]，
-  惯性(K) = 惯性(E)/2。（MUMPS 复数 SYM=2 是复对称而非厄密。）
+- 唯一后端 MUMPS 5.8（顺序版 + OpenMP）。**每条分解路径都有惯性**：实数 SYM=2（LDLᵀ，
+  2×2 主元）；复厄密 K 有两种形式（`ComplexForm`，见下「复厄密 LDLᴴ」）：打补丁的 zmumps 直接做
+  n 阶 LDLᴴ（默认），或实对称嵌入 E（2n 阶，SYM=2）——求解 E[Re x; Im x] = [Re b; Im b]，
+  惯性(K) = 惯性(E)/2。（未打补丁的 MUMPS 复数 SYM=2 是复对称而非厄密。）
 - 接口：`analyze(pencil, α, β)`（以 αA+βB 作代表值，分析期匹配/缩放会用到数值）、`estimate()`、
   `[[nodiscard]] bool factorize(α, β)`、`solve(b, nrhs, ldb)`（多右端一次调用）、`inertia()`、
   `set_out_of_core()`、`set_null_pivot_detection(on)`、`release_factors()`。
@@ -253,7 +254,7 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
     CNTL(3)=0 时 3600 阶精确奇异矩阵也会「成功」分解。默认值经 P1 实测标定：双精度 1e-8、单精度
     `single_null_pivot_tol` 1e-4（单精度只能部分检测）；检测是依赖消去顺序的启发式，「近奇异但
     非奇异」的保证相对于 ‖K‖（即 scale）而非 |λ|；漏检时分解成功、位移反演照常工作。
-    复数时 INFOG(12) 为奇数视为奇异。
+    实嵌入的 INFOG(12) 为奇数视为奇异（成对的特征值被数成一个）；LDLᴴ 没有这条旁证，与实数问题同一判据。
   - `FactorOptions::deterministic`（ICNTL(48)=0，factor 层默认 true）使同一线程数下的分解与回代
     逐位可复现；**driver 默认 `SolverConfig::deterministic = false`**（ICNTL(48)=1，L0-OpenMP 子树
     并行：三角回代约快 1.75×，结果只在容差内可复现，5ccb144）。L0-OpenMP 下分解必须用其分析时的
@@ -412,8 +413,30 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
     完全求和的右端行数等于 N 时，用一个 OpenMP 团队并行遍历前沿，将各自的连续右端区间写入 RHSINTR，
     并省去未使用的 MPI 缓冲区分配。排列与缩放保持原计算，输出区间互不重叠；N < 32768 或前沿数 < 64
     仍走原路径。四种算术类型均应用，默认构建包含此补丁；实验与逐元素检查见 `results/p14_measurements.md`。
+  - **复厄密 LDLᴴ**：`patches/mumps-5.8.2-hermitian.patch` 使 zmumps 的 SYM=2 路径在 KEEP(457)=1 时按厄密矩阵分解
+    （P A Pᵀ = L D Lᴴ：实 1×1 与厄密 2×2 主元，INFOG(12) 为负特征值个数；0 时行为同 MUMPS）。n 阶复数分解的
+    flops 与因子存储都是 2n 阶实嵌入的一半。实现 `MumpsFactorization<cplx, cplx>`。
+    - **不允许静默出错**：未打补丁的 zmumps 忽略 KEEP(457)，把 K 当复对称矩阵分解，报告 0 个负主元而不报错。
+      因此每个进程首次使用前以三个小矩阵检验所链接的库（`hermitian_probe()`，`src/factor/complex_form.cpp`：复数
+      非对角元；2×2 主元；9×9 网格，惯性由稠密特征值给出；各核对惯性与解），不通过即用实嵌入。
+    - **形式的选择**（`FactorOptions::complex_form` = Auto，`resolve_complex_form`）：补丁未覆盖处用实嵌入——检验不
+      通过、单精度、BLR（含只取 BLR 估计）、GPU 模式 `on`（卸载只有 dgemm；`auto` 时仍用 LDLᴴ，它省下的一半运算远多于
+      GPU 的收益，§3.10）；明确要求 LDLᴴ 而不可行时抛 Unsupported。
+      `FactorStats::complex_form` / `complex_form_reason` 记录结果与原因，报告写入 `factor_stats`。补丁在 MUMPS 一侧
+      再设一道防线：KEEP(457)=1 时多进程、分布式或单元输入、Schur、BLR、秩揭示、行列式、迭代修正、误差分析、零空间、
+      A⁻¹ 元素一律返回 INFO(1) = −800，而不是走到未改共轭的代码。
+    - **单位**：`FactorEstimate`、`FactorStats` 的因子条目与 flops 都以实数计（LDLᴴ 每个复数条目 2 个实数、每次复数运算
+      4 个实数 flops），两种形式与实数问题因而可比；代价模型凡只看稀疏结构的量（符号分析、填充比）再除以
+      `MumpsInputSize::reals`。
+    - 主元顺序在两种形式间换算（n ↔ 2n，`set_pivot_order` 两种都接受；2n → n 时每个顶点取它两个变量中靠后的位置，
+      这样它留在含有其中任一变量的分隔集里），InertiaCounter 的双精度计数即使主对象是单精度或 BLR 的嵌入也用 LDLᴴ。
+    - 路径上每个例程改或不改的理由、测试与实测见 `results/hermitian_ldlh.md`。
+  - **因子在内存中的位置**：`patches/mumps-5.8.2-factor-view.patch` 只供证书导出（§3.6-8d）使用。它把
+    `[dz]mumps_f77.F` 里保存各实例的数组移进同一文件的模块，并增加 `hsolve_dmumps_factors`、`hsolve_zmumps_factors`：
+    用与 MUMPS 相同的结构体编译，返回 JOB=2 之后因子各数组的地址与长度，不复制也不改动。MUMPS 自己不调用它们，
+    分解与回代的代码不变。
   - **默认构建与回退**（P9 集成，`tools/dev/build.sh`、`tools/dev/mumps_cache.sh`）：`build.sh` 的每个预设先运行
-    `mumps_cache.sh ensure`（在 guard 下）：默认配置 = `build_mumps.sh` 的可移植默认值（nocona -O2）+ L0 分块补丁 + 主元极值补丁 + 本地右端整理补丁，
+    `mumps_cache.sh ensure`（在 guard 下）：默认配置 = `build_mumps.sh` 的可移植默认值（nocona -O2）+ L0 分块补丁 + 主元极值补丁 + 本地右端整理补丁 + 复厄密补丁 + 因子位置补丁，
     安装在 `$HS_MUMPS_CACHE/mumps-5.8.2-<key>`（默认 `build/deps/`；集群节点共用 `$HOME/deps/mumps-cache`），key 为
     源码包与补丁的 sha256、编译选项、两个构建脚本的 sha256、C 与 Fortran 编译器的版本行、环境前缀（库按 RPATH 链接
     其 METIS/SCOTCH/OpenBLAS）的哈希——这些都不变时直接复用（首次约 1.5 分钟，4 个作业）。并发的构建各在临时目录中
@@ -442,13 +465,13 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
     生成器 ⇒ **排列与线程数无关，逐位相同**。`imbalance` ∈ [1, 1.5]（默认 1.2；1.5 在三维实例上
     flops +14..+70%，更大时退化），越界抛 InvalidInput。总是开自己的并行区并等待全部任务，可在
     并行区内调用（无嵌套并行时单线程、结果相同）。
-  - 复数铅笔：至少一半的非对角耦合为复数时排 K 的 n 顶点图并把每个顶点的两个嵌入变量相继消去
-    （Compressed），否则排 2n 顶点的嵌入图（Full；`OrderingOptions::embedding` 可强制）。
+  - 复数铅笔：LDLᴴ 排 K 的 n 顶点图。实嵌入时，至少一半的非对角耦合为复数则排 K 的 n 顶点图并把每个顶点的
+    两个嵌入变量相继消去（Compressed），否则排 2n 顶点的嵌入图（Full；`OrderingOptions::embedding` 可强制）。
   - 接入 MUMPS：`FactorOptions::ordering = kOrderingNestedDissection`（10）时 analyze 先算排列，以
     PERM_IN（ICNTL(7)=1）交给 MUMPS；`ordering_threads`（0 = `threads`）为排序线程数；
     `FactorStats::ordering_s` 是 analyze_s 中排序所占部分。同一分析给定排列的部分只需 0.03–0.08 s
     （n ≈ 1e5）、0.5–0.6 s（n = 1e6）。
-  - `FactorOptions::block_analysis`（1 开、0 关（默认）、−1 自动：至少一半耦合为复数时开）：复数时
+  - `FactorOptions::block_analysis`（1 开、0 关（默认）、−1 自动：至少一半耦合为复数时开；只用于实嵌入）：复数时
     以 ICNTL(15)=1 把嵌入的 {i, n+i} 声明为块，MUMPS 自己的排序便排 n 顶点图（全复数测例 SCOTCH
     分析 3.0 → 0.30 s；Bloch Yee（3% 复耦合）METIS flops 2.24e12 → 2.69e12，故默认关）；
     `FactorStats::block_analysis` 记录是否生效。
@@ -531,8 +554,15 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
   在 span(D) 上的分量由 D 自身残差界定，driver 最后对 [D X] 做 Rayleigh–Ritz 消除。m == nev。
   正交化用 `Reorth::Auto`（重算模式下为 DGKS：每步 2 或 3 次 M 作用）；有 deflation 块时一律两遍
   （`Always`，每步 3 次；§3.3 的 DGKS 前提）。单向量 Krylov 对精确重特征值只能靠舍入得到其余
-  副本：driver 的惯性证书 + 收缩重跑负责补齐。block_size = 1 与 P2 的求解器逐位一致
-  （`test_lanczos_bitwise.cpp` 对 base e95db77 钉住每种标量 12 种配置的输出哈希）。
+  副本：driver 的惯性证书 + 收缩重跑负责补齐。block_size = 1 与 P2 的求解器在投影阶数 ncv ≤ 32 时逐位一致
+  （`test_lanczos_bitwise.cpp` 对 base e95db77 钉住每种标量 12 种配置的输出哈希）；更大的投影问题用分治法，
+  只差舍入。
+- **投影特征问题**（`lapack::heevd`）：需要特征向量时用分治法（?syevd / ?heevd；个别矩阵上不收敛，这时以
+  保存的副本改用 QL），阶数 ≤ `kHeevdMinOrder` = 32 时用 QL（?syev / ?heev，两者在此处相交）。只用于 Krylov 过程的投影矩阵；Rayleigh-Ritz 步
+  （`driver/projection.cpp`）一律用 QL：块里有极大的特征值（罚项）时，分治法给出的小特征值只准到 eps 乘最大的那个，nearest
+  便按错误的值取舍。4 线程（`bench_heevd_orders`）：实数 100 / 200 / 500 阶快约 2 / 4 / 9 倍，
+  复数 200 / 500 阶快 6 / 11 倍，正交性不差于 QL。工作区与保存的副本约 3m² 个标量，计入内存估计（§3.6-3）。`?syev('N')` 的
+  调用不变。
 - **`KrylovSchurOptions::lead_nev`**（P5c 集成，单向量与块模式都有；`krylov_schur_general` 对非零值抛
   InvalidInput）：0 < lead_nev < nev 时，按 which 排名最前的 lead_nev 个 Ritz 对全部收敛即结束运行（单向量在
   轮末、块模式也在提前停止探测处检查），不论其余 nev − lead_nev 个想要的对如何；它们照样决定基数与保留集，
@@ -542,7 +572,8 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
 - **块模式**（`KrylovSchurOptions::block_size = p > 1`，块 Krylov-Schur，Zhou & Saad 2008）：每步
   一次 p 列的 `op.apply`（多右端回代）；新块对 [D V] 做块 CGS2、块内做 M 内积 Cholesky-QR
   （`BlockOrthonormalizer`：G 非正定、R 的列尺度条件数 > 1e5 或某列在两遍后仍相关时回退逐列 CGS2，
-  相关列换成确定性随机向量——块版的 Lanczos 中断）；投影矩阵为块三对角加重启的箭形块，估计为
+  相关列换成确定性随机向量，投影后所剩无几时至多重取 3 次——块版的 Lanczos 中断）；投影矩阵为块三对角加
+  重启的箭形块，估计为
   ‖R s_last‖₂。起始块：`initial` 的前 min(p, cols) 列 + 随机列。
   - ncv：基数 = 单向量的 ncv（自动或给定）上取整到 p 的倍数，且 ≥ s + 2p（s = nev + 1 上取整到 p 的
     倍数）；给定 ncv 时即为基数，自动时再加 4p（受 n − d ≥ 2(ncv + p) 限制）。每次重启保留
@@ -550,6 +581,11 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
   - **提前停止探测**：在块边界也做 Rayleigh–Ritz（第一轮从基数处起，之后从 k + p 起），nev 个全部
     （或 `lead_nev` 个最前者，见上）收敛即结束本轮。块运行因此恰好达到 tol，而 p = 1 只在轮末检查、
     通常超出 tol 几个量级——两者须在相同残差下比较，不能在相同 tol 下比较。
+  - **跳过不可能成功的探测**（`ProbeSchedule`，`src/eigen/probe_schedule.hpp`，纯函数，不读计时）：一次探测
+    （64–500 阶）约 m² × 75 ns（复数 200 ns），与 n 无关；小算子上求很多对时比一个块步还贵，而且多数远早于收敛。探测的模型代价
+    ≥ 块步下限的 1/4 时，按最大未收敛估计与每块至多 30 倍（或本次运行出现过的最大下降的 2 倍）的下降推出最早可能
+    收敛的块边界，跳过其前的探测。两次探测至多相隔 4 块，轮末总要探测；跳过只会让运行晚停，验收条件不变：至多多做
+    3 个块步，且不越过轮末。120 次记录的运行上跳过 37% 的探测，没有一次多做块步。
   - 自由空间不足（n − d < 2(ncv + p)），或 p 大到放不下一个块基，则用一轮覆盖整个自由空间的单向量
     循环精确求解（n − d 次作用）。
   - 重数 ≤ p 的特征值的全部副本一轮内找到；超出 p 的副本只能靠舍入进入（同 p = 1）。
@@ -565,15 +601,16 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
     p = 2..8）：块运行的正交化时间降 28–76%，迭代时间降 3–24%，残差同量级、作用次数在逐次运行的波动内。
     `BlockTuning`（布局参数 extra_blocks、min_auto_ncv、keep_fraction 与 fast_ortho）与 `BlockRunStats`
     （各种步核的次数）只供测量与测试；16 线程的布局变体扫描是负结果（几何平均 −0.9%），默认布局不变。
-  - driver 的用法（§3.6-5）：nearest 的位移反演运行用块宽规则（下），切片与单边运行仍用 P4 规则（nev ≥ 8
-    时 p = 4，否则 1），证书收缩重跑宽度 max(q, min(4, 缺数上取偶))，q 为显式块宽 p、自动时 min(p, 4)。P3 的
+  - driver 的用法（§3.6-5）：nearest 的位移反演运行用块宽规则（下），切片与单边运行用切片规则（nev ≥ 8
+    时 p = 4，否则 1；nev ≥ 24 且步代价模型判定划算时 p = 8），证书收缩重跑宽度 max(q, min(4, 缺数上取偶))，
+    q 为显式块宽 p、自动时 min(p, 4)。P3 的
     eigen 层测量（相同精度下几何平均 1.36–1.41×）由 driver 端到端测量取代（`results/p4_measurements.md` §3）。
 - **块宽规则**（P5c，`src/eigen/block_rule.*`，eigen 内部、供 driver 用；纯函数，不读计时）：
-  `recommended_block_size(ShiftInvertShape{n, nev, factor_entries, nnz_b, complex_scalars})`，
-  factor_entries 为该运行位移处分解的因子条目（复数为实嵌入的），在 p ∈ `kRuleWidths` = {1, 2, 4, 8} 中
+  `recommended_block_size(ShiftInvertShape{n, nev, factor_entries, nnz_b, complex_scalars, hermitian_factors})`，
+  factor_entries 为该运行位移处分解的因子条目（以实数计），在 p ∈ `kRuleWidths` = {1, 2, 4, 8} 中
   选 步数比 × 每步代价 最小者：
   - 每步代价 `modelled_step_seconds`：一次 p 列回代 apply(p) = a + b·p（p = 1 时 1.1·(a + b)，MUMPS 的
-    单右端回代走另一条 BLAS2 路径），a、b 由因子条目、n_eff（复数 2n）与小波前项 n_eff²/条目拟合；加一步
+    单右端回代走另一条 BLAS2 路径），a、b 由因子条目、n_eff（复数 2n）与小波前项 n_eff²/条目（LDLᴴ 减半：n²/复数条目）拟合；加一步
     块正交化（按自动 ncv 下平均基大小与 nnz(B) + n_eff）。常数在 16 线程测量槽标定（`bench/blocktune_sweep.cpp`，
     17 个测例），16 线程以外未专门测量。
   - 步数比 `relative_block_steps(p, nev)`：互不相同特征值时块步数相对 p = 1 作用次数之比，p = 2 / 4 / 8 在
@@ -598,6 +635,12 @@ src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 
     测例的 1.05–1.13×；所以只给 4 → 8 加宽余量到 10%：最后一组改选 4（比选 8 快：yee-pec-box-1e5 1.058×、
     syn-lap3d-aniso-1e5 1.008×、ss-2cubes_sphere 1.020×），其余保留 8；这三例与四个保留 8 的测例上相对 P4 块宽的几何平均 1.001 → 1.017。标定形状的选择在因子条目
     ±10% 内不变（选 8 者 cost(8)/cost(4) ≤ 0.898，改选 4 者 ≥ 0.907）。
+  - **切片规则** `slice_block_size`：nev < 8 时 1，8–23 时 4；nev ≥ `kSliceWideMinNev` = 24 时，若
+    每步代价(8) × `wide_slice_steps`(nev) < 0.95 × 每步代价(4) 且块布局放得下则取 8，否则 4。`wide_slice_steps` 是
+    p = 8 对 p = 4 的块步数比：24 对时 0.73，170 对以上 0.60，其间线性（实测 37 对 0.72、100 对 0.68、172 对 0.59）。
+    15 个窗口测例（每片 24–172 对，4 与 14 线程，`results/slices_small_windows.md`）：选 8 的窗口总时间快
+    1.00–1.24×（与同一程序的块宽 4 比），选 4 的窗口若用 8 多数慢 2–16%；
+    例外是 n ≤ 1.1e4 而重特征值多的两例，8 快 2–16%，模型看不见重数。
   - 可复现性：p 只取决于输入。每次分析都给出同一排序时（AMD、METIS、自研嵌套剖分）因子条目、从而 p 逐次
     相同；SCOTCH（自适应排序在其得分最好时选它，§3.6-3b）的条目在三维数据测例上逐次运行相差 2.2–8.8%，处在
     两种宽度分界附近的形状可能在不同运行中得到不同 p（两者都有效、在容差内一致，同 SCOTCH 排序本身；标定
@@ -729,8 +772,8 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
 ### 3.6 driver（`include/hsolve/solver.hpp`）
 实现：`solver.cpp`（编排、输入检查、B 的正定性检验链）、`steps.cpp`（共用步骤：位移、计数、分析与预算、
 自适应排序与其代价模型）、`definite.cpp`（HEP/GHEP：最近 k 个与窗口/谱切片）、`certificate.*`（nearest 的
-快速完备性检验与 auto 选择，P5）、`norms.*`（范数估计与 B 正定性的严格证明）、`indefinite.cpp`（GHIEP）、
-`internal.hpp`。
+快速完备性检验与 auto 选择，P5）、`count_check.*`（端点计数的核对，8b）、`norms.*`（范数估计与 B 正定性的严格
+证明）、`indefinite.cpp`（GHIEP）、`internal.hpp`。
 
 0. **计时契约**：`PhaseClock` 把 `hs::solve` 的每一时刻记入且只记入一个阶段（嵌套作用域取最内层），
    共五个互斥阶段：setup（输入检查、范数估计、分析之前的 B 廉价检验、问题类型判定、规划）、factor
@@ -753,7 +796,10 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
    - ‖A‖₂/‖B‖₂ 估计（~30 步 Lanczos 的最大 |Ritz 值|：它是 ‖·‖₂ 的**下界**，从而 η 是真实后向误差的
      **上界**，验收偏保守）、scale = ‖A‖₂/‖B‖₂。
    - `threads > 0` 时把调用线程的 OpenMP 线程数设为 threads，`hs::solve` 返回或抛出时恢复原值
-     （`OmpThreadsScope`，P5：库调用不改变宿主进程的设置）。
+     （`OmpThreadsScope`，P5：库调用不改变宿主进程的设置）。`threads = 0` 时用当前的线程数；只有这个线程数是
+     “全部可用核”（没有设 `OMP_NUM_THREADS`，调用者也没有改过）且问题小（n < 30000，复数 n < 10000）时降到至多 8
+     （`team_size`，事件 `threads`；多进程运行不降）：8 线程在这些规模上的速度是安静的 16 线程的 0.98–1.20 倍，机器上有别的
+     进程占核时快得多（`results/slices_small_windows.md`）。显式的 `threads` 与 `OMP_NUM_THREADS` 一律照用。
    - **B 的正定性**（`problem = auto` 且给了 B；显式给定的类型不检验）：
      (a) **分析之前的廉价检验**（`test_b_definiteness`，O(nnz(B))，setup 阶段），依次：对角 B 看对角的符号；
          每行严格对角占优且对角为正 ⇒ HPD（Gershgorin）；任一对角元 ≤ 0（eᵢᴴBeᵢ ≤ 0）⇒ 非 HPD；B 的范数
@@ -862,12 +908,14 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
    `out_of_core ≠ on`，以同一主元顺序分析单精度对象，其内存内估计 ≤ cap 才改用单精度
    （`choose_precision`），否则双精度外存。默认仍为 double；auto 的实测取舍见 `results/p7_membudget.md`。
    窗口目标（§3.6-8b）在计数之后另查：n×m 输出加每片至多 4 对余量须 ≤ 0.9·(budget − 当前占用)，
-   否则 OutOfMemoryBudget；一片的工作集约 7·c·n·sizeof(T)（基 ~2c，Rayleigh–Ritz 的 X/AX/BX 与乘积
-   临时量 4c，选中块 c）限制片大小 c；**无固定特征值个数上限**（P2 的 max(2000, n/2) 已废）。
+   否则 OutOfMemoryBudget；一片的工作集 (7·c·n + 16·c²)·sizeof(T)（`slice_work_bytes`：基 ~2c，
+   Rayleigh–Ritz 的 X/AX/BX 与乘积临时量 4c，选中块 c；2c 阶投影问题的矩阵、特征向量与分治工作区）限制片大小 c；
+   **无固定特征值个数上限**（P2 的 max(2000, n/2) 已废）。
    **块基的运行时适配**（P4）：HEP/GHEP 每次运行前 `fit_block_size` 把 p 减半（告警），直到
    `lanczos_basis_columns`（p = 1：d + ncv + 2；p > 1：d + 块布局 ncv + 2p，块布局放不下时 d + n_free + 2）
-   加调用方保留的列（候选块 X、AX、BX 与返回向量：4·nev，重跑另加 3d）的字节 ≤ 0.9·(budget − 当前
-   占用)。例外（P5c）：nearest 的自动块宽减到不低于预留的块宽（规则的 8 → 4）时不告警，只记事件
+   加调用方保留的列（候选块 X、AX、BX 与返回向量：4·nev，重跑另加 3d）的字节，再加投影问题的 5m² 个标量
+   （`projected_scalars`），≤ 0.9·(budget − 当前占用)。例外（P5c）：nearest 与切片的自动块宽减到不低于预留的块宽
+   （规则的 8 → 4）时不告警，只记事件
    `block_size_fit`（想要的与用的块宽、可用 MB）；再往下减、以及显式块宽与重跑的任何减半仍告警。
    GHIEP 同理：峰值列 `krylov_schur_general_peak_columns` 加修正工作区 2np（开修正时）
    ≤ 0.9·(budget − 当前占用)（当前占用含活的分解与此前运行的 Schur 基），每种减法只告警一次。更后面
@@ -911,7 +959,7 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
      - 给定顺序的分析（MUMPS 带 PERM_IN：自研嵌套剖分交出排列、InertiaCounter 复用主顺序），也是每种分析
        的下限，[0.58, 1.56]；
      - 自研嵌套剖分：单线程功 W = w_v·顶点 + w_e·边 + w_fe·因子条目 [0.66, 1.24]；p 线程 W·(s + (1 − s)/p)，
-       s = 0.222 为 16 线程实测的中位数（四分位 0.13、0.31；P5c 的 0.383 来自 taskwait 缺陷，§3.4）；复数铅笔至少
+       s = 0.222 为 16 线程实测的中位数（四分位 0.13、0.31；P5c 的 0.383 来自 taskwait 缺陷，§3.4）；复数铅笔为 LDLᴴ 或至少
        一半的耦合为复数时排 n 顶点图（与 `compute_ordering` 的 Embedding::Auto 一致）；图的顶点与边按合并不可区分
        顶点之后计（`ordering::indistinguishable_ratio`：闭邻域的哈希沿边比较，不建图；剩 r 的顶点、约 r² 的边）——
        P5c 的 W 在 ss-tem152078 上偏差 2.1 倍正是因为它；
@@ -952,7 +1000,7 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
      剖分——SCOTCH，`deterministic = true` 时 METIS（5，固定种子）；该路径总是 deterministic，所以实际是
      AMD 或 METIS。模型：t_分解 ≈ 6e-7·order + flops/(12 GF/s·线程)，t_回代 ≈ 16 B·条目/12 GB/s；AMD 分析
      `model_analysis_s` = 3.4e-7 s·order + 2.5e-8 s·输入上三角条目 + 3.6e-10 s·AMD 因子条目（42 个数据测例
-     的相对最小二乘拟合，order 为 MUMPS 输入阶数，复数为 2n）；嵌套剖分分析代价 = 7 × 该值
+     的相对最小二乘拟合，order 为 MUMPS 输入阶数，实嵌入为 2n）；嵌套剖分分析代价 = 7 × 该值
      （`kNdAnalysisOverAmd`）；AMD 填充比 > 20 视为三维型（ND 保留 0.35 flops、0.6 条目），否则（0.6、
      0.85）；预计分解次数 = 1 + 2（有证书）+ 1（有 B），回代次数 max(40, 3k)（interval 以 k = 32 计）。
      `model_analysis_s` / `model_factor_s` / `model_solve_s` 另供证书的 `counter_pays` 与 auto 选择（缺实测值时）
@@ -971,7 +1019,9 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
    - 关闭检测仍失败（精确零主元）：簇的情形最后试一次扰动位移；仍失败抛 Singular。
    「最近 k 个」的选择始终相对原始 σ₀。P2 的第二次 10× 扰动在该例上落到所需半径的 5 倍处（证书数出 166 个、
    找到 21 个），已废。有意放在或紧挨重特征值的位移（§3.6-8b 的部分簇与重根重跑，`on_eigenvalue`）不按簇
-   判定、照常扰动，不告警、不计 shift_retries。
+   判定、照常扰动，不告警、不计 shift_retries。片内的位移至多移动片宽的 1%（`room`；先试其十分之一，紧邻零带时背离零
+   带）：少数极大特征值把 scale 抬高之后，1e-8·scale 可以比整片还宽（scale = 3e9 时为 30）；这时按 `room` 移动并关闭检
+   测分解。
 5. **候选向量与迭代求解**：**可选的结构识别路径**（实验性，`SolverConfig::structure_candidates`，默认 `off`：
    此时下面整段不执行，求解与没有这条路径时逐位相同，`tests/cpp/test_separable_curl.cpp`
    `OffByDefaultTakesTheGeneralPath`）。设为 `auto` 时，nearest 在 `method = auto`、`certificate = exact`、惯性检查开启且
@@ -1008,8 +1058,9 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
        告警）。依据（16 线程测量槽，§3.5）：标定时端到端相对 p = 1 快 1.03–2.45×，相对 P4 自动块宽
        0.98–1.19×；带 BLAS hook 的集成树中改选 4 的三例比选 8 快 1.008–1.058×，保留 8 的重特征值测例比 P4 快
        1.05–1.13×，yee-bloch-1e4 与 yee-photonic-*-1e4 选 8 比 P4 慢 2.5–3%。
-     - 谱切片与单边运行（每片的 nev，含零带干扰时转交窗口的 nearest）：P4 规则，nev ≥ 8 时 p = 4，否则 1
-       ——块宽规则只在 nearest 运行上标定。
+     - 谱切片与单边运行（每片的 nev，含零带干扰时转交窗口的 nearest）：切片规则 `slice_block_size`（§3.5），形状
+       取该片位移处的分解。nev ≥ 8 时 p = 4，否则 1；nev ≥ 24 且模型判定划算时 p = 8（大片加较多填充：三维实
+       n ≥ 约 2e4、三维复 n ≈ 1e4）。8 与 nearest 的 8 一样不预留，放不下时不告警地减到 4。
      报告的 `block_size` 是第一次运行的块宽（经内存适配后）。证书收缩重跑缺 m 对时宽度为
      `rerun_block_size(cfg, p, m)` = max(q, min(4, m 上取偶))，q = p（显式块宽）或 min(p, 4)（自动块宽，P5c
      集成）：宽度 ≥ 重数时随机起始块保证一轮取全副本；上限 4（不设上限时
@@ -1051,7 +1102,7 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
    至多 3 轮（1.1 起；之前为一轮，每步直接覆盖原向量）。事件 `rescue` 每轮一条：修正的对数、接受与拒绝的
    步数、合并掉的相关列、本轮前后的最大 η。仍不达标则 accepted=false。η > max(1e-6, tol) 的对视为幽灵，
    不计入找到数。
-8. **完备性检验（nearest，HEP/GHEP；复数经实嵌入同样可用）**：方法由 `SolverConfig::certificate` 选（P5，
+8. **完备性检验（nearest，HEP/GHEP；复数经 LDLᴴ 或实嵌入同样可用）**：方法由 `SolverConfig::certificate` 选（P5，
    `src/driver/certificate.*` 的 `NearestCertifier`，每次求解一个对象、跨轮保留起始缩放、计数器与失败过的方法；
    `inertia_check = off` 或 `certificate = off` 时不做，报告 note 为 "disabled by configuration"）。
    - 窗口（各方法相同）：r = max|λᵢ − σ|（选中的对），a ≤ σ − r、b ≥ σ + r，各自推到与更外侧最近的 Ritz
@@ -1087,11 +1138,33 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
      记下 `certificate_cost` 的全部输入（`bench/certint_model.cpp` 可用别的计时重算）。
    - **轮次**：每轮先做该模式的检验；结论「缺」（exact：计数 > 找到；exact_single：两种精度确认的亏缺；
      randomized：检出）→ 在 σ 处重分解后收缩重跑（nev = 缺数 + 2，块宽 `rerun_block_size`，§3.6-5），至多 2 轮，
-     每轮之后同法再检；精确计数少于找到数 → 告警（重复/幽灵收敛）。收缩基（1.1 起）：未选中的已收敛对（η ≤ 10·tol，
+     每次用不同的随机种子（已求出的重特征值副本是第一次运行的随机向量的投影，同样的向量里没有缺的那些副本的
+     分量）；窗口已收窄、缺数仍远大于 k 而有选中的对未达标时，窗口是由不可信的值围成的，只先补不足 k 的几个
+     （σ 在重特征值上、k 多于重数时见过 10734 对）；
+     每轮之后同法再检；精确计数少于找到数 → 告警（重复/幽灵收敛）。例外：重跑用的是关闭零主元检测的因子
+     （σ 在重特征值上，§3.6-4）时，它可能再次给出已收缩的向量；这时丢弃该次重跑，在 `factorize_near` 的扰动位移处
+     重做一次再检，计入 2 轮之内（`repeat_rerun_moved`，有告警）。不能一开始就用扰动位移：syn-zero-cluster-real-1e5 去掉
+     一对后，σ 处的重跑每次都补上，扰动处的一次也没有（簇内谁最近变了）。收缩基（1.1 起）：未选中的已收敛对（η ≤ 10·tol，
      与随机检验的收缩判据相同），加上残差修正后**达标**（η ≤ tol）的选中对——修正作用在选中的副本上，未修正的
      旧副本不能作收缩（P34 中认证器看到修正后的向量，追加求解的基却仍来自旧副本）；未达标的选中对不收缩，留给
      重跑重算，所以缺数 = max(窗口缺数 + 未达标的选中对数, k − 达标数)。并集做一次秩揭示 Rayleigh–Ritz 恢复
      B-正交，其后未收敛的列去掉。事件 `rerun_deflation`（列数、选中数、收缩的选中数）。
+   - **对在窗口的哪一侧**：同窗口目标（3.6-8b 的 `pairs_inside`），个数相符只有在每个对都属于窗口内的特征值时才证明
+     没有遗漏。谱中有极大的特征值时，残差按 tol·scale 验收的对可以带着沿那些方向的分量，(A, B) 上的 Rayleigh–Ritz 又把
+     它们混在一起：scale = 1.7e11、σ = 53.469、k = 5 时，1.1.0 的窗口内有 6 个特征值与 6 个对，其中 54.856 不是
+     特征值，53.647 缺失，证书通过。所以每个对的残差（以 diag(B)⁻¹ 计并乘 4）须小于它到两端的距离；伸出一端时不用随机检验与
+     单精度计数，由精确计数定论，并须再有一次计数证实伸出的范围内没有特征值。还有未达标的对时先照常重跑。残差都在窗口内时
+     没有多出的分解。
+   - **对本身**：个数相符也只在每个对都达标、彼此无关时才证明没有遗漏。所以最后检验返回的向量连同窗口内未选中的对：未达
+     标的先做残差修正；max|XᴴBX − I| > 1e-9（`kOrthonormal`）时重新正交化（`orthonormalize_b`、`ritz_vectors_b`，见 8b 的
+     「向量的独立性」），并重算残差、个数与上一条的判定。个数、残差或正交性（> 1e-8，`kOrthonormalLimit`）有一项不符，证书
+     不通过，陈述与告警写明原因；正交性不符时 `success` 也为 false。
+   - **按窗口再解一次**（`solve_nearest_by_windows`）：以上检验不通过、或窗口窄于 1e-4·scale 而求解没有成功时，把同一目标当作窗
+     口目标再解一次（事件 `nearest_by_windows`）：窗口先用普通运行的（其中特征值不超过 2k + 64 个时），再用由计数搜索的半
+     径。σ 常常正在特征值上，在那里 K⁻¹ 把所有向量都变成那一个特征向量，别的对既求不准也修不准；所以片的位移放在中点附
+     近、离 σ 与已知的值最远处，并多求 2 对。只有第二次通过全部检验才采用，否则返回第一次的结果与报告。1.1.0 与只在端点修
+     正的做法都不能解决这类谱：尺度 1e12 时 576 次求解中证书通过且正确的为 415 与 337 次，现在为 543 次
+     （`results/graded_spectra.md`）。
      重跑以 `lead_nev` = 缺数（§3.5，P5c 集成）运行：缺的那几个最近的对收敛即结束，多要的 2 对决定基、收敛了就
      保留，但不再拖住运行（下一轮照样检验窗口）。多要的对可能落在宽于内层容差的簇里：yee-pec-box-1e5（k = 10，
      删掉二重特征值 59.986 的一个副本）重跑的第三个对是 35475 重 curl-curl 零空间的向量，其估计停在
@@ -1104,7 +1177,7 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
      触发重跑（缺数至少为 k − 达标数），由不收缩它们的重跑重算。
    - `certificate_fault_drop`（只用于测试与测量）：第一次 Krylov 运行之后、检验之前删掉这么多已找到的对（先删
      选中对中最大重特征值的副本、至少留一个，再删离 target.sigma 最远的选中对及其 Ritz 提示），检验必须发现
-     它们缺失、重跑把它们找回。
+     它们缺失、重跑把它们找回。窗口目标（interval / smallest / largest）在切片解完之后删掉这么多对，证书须不通过。
    - 报告（`InertiaCertificate`，`docs/FORMATS.md` §3）：method（exact / exact_single / randomized / none）、
      rigorous、failure_probability、solves、seconds、statement；randomized 下结论时 count_inertia = −1、
      [lower, upper] = [σ − r_c, σ + r_c]、count_found 为 r_c 内找到的个数。
@@ -1208,17 +1281,19 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
    - 位移：内部片取中心（LargestMagnitude）；片外一侧没有特征值（谱端）或另一端紧邻零带时，在片端
      用单边位移（SmallestAlgebraic：取位移以下；LargestAlgebraic：取以上），直接复用该计数点的分解；
      被判奇异的端点（其上有特征值，如用户端点）不作锚点——有限片改取中心，开放片取该端旁谱隙中点。
-   - 每片收敛恰好其计数个对；离切点 δ = 1e-9·max(scale, |cut|) 以内的片外对也保留（这么近的特征值
+   - 每片收敛恰好其计数个对；离切点 δ（`end_resolution`，见下）以内的片外对也保留（这么近的特征值
      可能算到另一侧），交给去重。缺对时以已得对作 deflation 重跑（不用 `lead_nev`：片内缺的对不一定是排名
      最前的），只要还有新对（至多 缺数 + 4 轮、上限 32 轮、连续 2 轮无新对即停）；已得对中有重特征值时，
      重跑位移放在离它 1% 谱隙处（重根主导算子约 100 倍，舍入补出其余副本；正放在重根上会把数值重簇拆成
      逐个收敛的 θ）。
-   - P4：计数默认在主对象上（§3.6-8）；每片的块宽为 `block_size_for`(该片 nev)（≥ 8 对时 p = 4），
-     片大小的代价模型未按块运行重新标定，窗口目标的性能未重测。
+   - P4：计数默认在主对象上（§3.6-8）；每片的块宽由切片规则按该片 nev 与该片分解选（§3.5），
+     片大小的代价模型未按块运行重新标定。
    - 合并：来自不同片、特征值相差 ≤ 2e-9 相对的对成组，以 B-Gram 秩（1e-4）+ Rayleigh–Ritz 去重；
      全局证书逐窗口要求「不同对数 == 计数」。
    - 窗口端点上的特征值（`assign_to_windows`）：端点 s 的分辨率 δ = 1e-9·max(scale, |s|)（`end_resolution`，默认 tol
-     下已接受对特征值误差的约 10 倍，与各片自查的 δ 相同）。离端点约 eps·‖K‖ 以内的特征值算在哪一侧由端点的计数决定
+     下已接受对特征值误差的约 10 倍，与各片自查的 δ 相同），但不超过窗口（片）宽的 1e-3——scale 由少数极大特征值
+     决定时，1e-9·scale 可以盖住整个窗口——也不低于 1e-13·max(scale, |s|)。用户给的区间端点落在特征值上时，计数点的
+     首次外移同样以区间宽的 1e-3 为上限（至少 1e-12·scale）。离端点约 eps·‖K‖ 以内的特征值算在哪一侧由端点的计数决定
      （零主元检测不一定标出），算出的特征值却可能因末位舍入落在另一侧。所以对数少于计数的窗口可以收下端点外 δ 以内、
      不在零带内、未归属的对（离端点最近者优先），但该端须先由一次计数确认：端点外 2δ 处的计数等于端点的计数
      （上端 ν(hi + 2δ) = ν(hi)，下端 ν(lo − 2δ) = ν(lo)），即端点外 2δ 以内没有别的特征值，这个对只能属于端点计数
@@ -1227,13 +1302,92 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
      未确认处理（告警）。对数多于计数的
      窗口去掉端点内 δ 以内的对（最近者优先）。离端点更远的对从不移动。因此 interval 目标返回的特征值可能落在
      [lower, upper] 外至多 δ——它是端点上的特征值（FORMATS §3）。
+   - **端点计数的核对**（`driver/count_check.*`；窗口目标与 nearest 相同）：分解对 K + E 是精确的（K = A − sB），惯性也是
+     K + E 的。几个极大的特征值抬高 ‖K‖ 后，零主元检测在每个 s 都报奇异，计数只好关掉检测；而 B 又很病态时，E 能使一个
+     特征值从很远处（谱尺度 1.2e10、cond(B) = 1.2e6、宽 47 的窗口中为 0.2）落到 s 的另一侧。一个这样的错误恰好遮住一个漏掉
+     的特征值：找到的与数出的一样多。所以这样的端点在下结论之前核对：
+     - 何时核对（`count_needs_check`）：计数是关掉检测做的；或者舍入能使特征值移动的量——不超过
+       16u·maxᵢ(maxⱼ|Kᵢⱼ|/bᵢᵢ)/λ_min(D^{-1/2}BD^{-1/2})——大于窗口宽的 1e-4。后一条是因为检测按主元判断，E 那么大的特征
+       值不一定现在主元上。通常的问题两条都不满足，只多扫一遍矩阵元。
+     - 先测 E：对称缩放 DKD 使每行最大元约为 1，E 在各行便大小相近；对 8 个随机向量做 3 步反迭代，由各次回代的残差测出
+       e = ‖DED‖（再乘 4），由向量的增长测出 DKD 离奇异有多远。最近奇异矩阵的距离达到 4e 时计数可靠。
+     - 否则取反迭代得到的、DKD 在其上很小的向量 W（8 个不够时 32、128 个），镶边 G = [K V; Vᴴ 0]，V = D⁻¹W。G 离奇异很远，
+       惯性可靠（同法核对）；G⁻¹ 右下块 T = −(VᴴK⁻¹V)⁻¹ 由双倍双精度残差修正的回代得到（误差约 1e-26），于是
+       ν₋(K) = ν₋(G) − ν₋(T)（Haynsworth），与舍入无关。改正后的计数代替原来的；特征值与 s 近到连这也分不开、镶边超过
+       128 列、或预算放不下时，这一端没有定论，证书不通过并告警。
+     - 端点可靠之后，对也可能放错一侧：λ 的误差可达 e·‖D⁻¹x‖²。够得着端点的那些对按 (Bx)ᴴK⁻¹(Bx) 的符号判定在哪一侧，用同
+       一个镶边系统（`pairs_outside`）。
+     - e 是由几次回代测得的，不是严格的上界：在特征值已知的随机铅笔的 99380 个端点上（谱尺度至 1e12，cond(B) 至 1e9），
+       K 离奇异超过 0.9 倍测得值时没有一个计数是错的，这里取 4 倍。见 `results/count_check.md`。要严格的界，须用导出的声明（8d）和另写的检验程序，本仓库
+       没有带这样的程序。
+     - 代价：核对一个端点要一次分解（计数的因子已被覆盖时）与 24 个右端的回代，有近奇异的向量时另加一次分析和分解。先核对
+       因子还在的端点；两侧已核对的计数相等、或一侧已是 0 或 n 时直接推得，不再分解。
+     - 簇内的切点（`split_cluster`）和整簇的端点在求解中途才产生：在求解各段之前核对，各段按改正后的计数求；没有定论或改正后
+       不够 k 个时放弃这样切，改求整簇。例外：切点落在因舍入而散开的副本之间时，没有计数分得开它们；舍入误差
+       不到切开的整段的 1e-10 时也不必分开，照原来的计数用。结论之前对全部端点再过一遍（已核对的不重算）。
+     - smallest / largest 从谱的一端起不能漏：零带的两端（带外近侧没有特征值时那里没有窗口）与簇的近端同样核对；按改正后的
+       计数，相邻的窗口、零带与谱端之间还有特征值时证书不通过。切开的各段近端之外多出特征值时，先改求整簇。
+     - 一个对够不够得着端点由残差估计（`kResidualReach` 倍，按 diag(B) 缩放），B 很病态时可能估小（见过 4 倍）；所以
+       上面的计数核对才是依据，这个估计只是补充。
+       事件 `count_check`、`count_check_pairs`、`count_check_failed`。
+   - **nearest 的窗口够不够远**（`window_reaches`）：[a, b] 证明返回的是最近的 k 个，要求它在 σ 两侧都伸到第 k 个对的
+     距离 r。普通运行的窗口在修正之前由当时的值定出；修正改变了值，r 就可能超出窗口的一侧，那里更近的特征值无人数过。所以
+     下结论之前以最后的值再查一次，不够远时按窗口再解，仍不够则证书不通过。
    - 多进程求解（P10，§3.9）：切点照旧由 leader 计数，各片交给 helper 进程（同一 `run_slice`），leader 合并；有 ≥ 2 个
      helper 时含 ≥ 32 个特征值的窗口至少切成 helper 数那么多片。
    - smallest / largest：窗口 (−∞, U] 与 [L, +∞)，U（L）由上述惯性搜索确定：要求 ν(U) ∈ [k, k + slack]，
      slack = t_分解 / 边际每对代价（钳到 [1, max(16, k)]：多算几对比再做一次计数便宜时停止细化），
-     再在 U（L）处单边运行。第 k 个特征值落在数值相等的大簇（超出 k 的副本多于 max(16, k)，如零空间）
-     中时为「部分簇」窗口：只求仍需的副本数，由在其均值 ± Δ（Δ = max(16 × 副本散布, 1e-9 相对)，
-     ≤ 1e-8 相对）的两次计数证实整簇数值相等后接受任意这些副本；否则整簇求解（先查内存预算）。
+     再在 U（L）处单边运行。第 k 个特征值落在 `find_count` 没有分开的大簇（超出 k 的副本多于 max(16, k)，如零空间）
+     中时为「部分簇」窗口：先只求仍需的副本数，再判断整簇是否数值相等（`check_cluster`）。是，则任意这些副本都是正确
+     答案；否则在簇内找切点（`split_cluster`），或整簇求解（先查内存预算）。
+   - **数值相等**（`driver/cluster_split.*`）：由这次分解在这些向量上的分辨率 ρ 判断，不由谱的尺度判断。1.1.0 以
+     1e-8·scale 为界：80 个零、0.31–3.30 的 300 个特征值加四个 1e9–3e9 的特征值时，后者使那 300 个「相等」，求最小的 5
+     个返回 3.26–3.30，证书却通过。
+     - ρ（`factor_resolution`）：对至多 4 个求得的向量 x 解 K y = B x；因子精确地解 (K + E) y = B x，故残差 B x − K y =
+       E y，‖E y‖/‖B y‖ 就是舍入能使这些特征值移动的量；加上乘积本身的舍入 u(|A| + |σ||B|)|y|（A、B 的元素也只准到这个
+       程度）。按 diag(B) 缩放，取 2-范数与最大范数中较大者。极大的特征值只在与这些向量耦合时才抬高 ρ。所用分解的位移
+       离簇很远时 ρ 至少为 u|σ|，那是位移的舍入，不是簇的：u|σ − 中心| > ρ/8 时在簇的中心分解一次重测。
+     - 离均值 16ρ 以内算相等（`kEqualResolutions`，仍以 1e-8 相对为上限）。实测离重特征值 3–5ρ 之外的无检测计数都准确，
+       零空间的副本散布在 0.1ρ 之内；16 比前者大三倍以上（用 64 时，随机谱中有双精度分得开的特征值被当作相等）。求得的
+       副本须都在均值 ± 16ρ 内，且该处两次计数含整簇，才算相等；告警与证书 `note` 给出的正是这个被证实的区间。
+     - 平均每个 ρ 内不止一个特征值的簇无处可切，放宽到 min(个数, 128)·ρ（`kDenseResolutions`）。需要它的是元素由计算得
+       来的矩阵：4 × 4 块、特征值 1.0 的 100 个副本，元素的舍入使它们散布约 1e-14，为该分解的 34ρ，个别的到 100ρ 以
+       外。240 个这样的随机矩阵中 5 个仍被判为不相等而整簇求解（结果相同，算子作用约 500 次，其余多为 45–100 次）。
+     - 不相等时，切点由无检测的计数搜索（`split_search`）：从已有的全部计数出发，括号离零点或簇中心跨多个量级时在距离的
+       对数上二分，否则插值或二分（某点恰好奇异时改在它旁边计数），直到某点的计数落在 [k, k + slack]，或括号窄到 32ρ。
+       这个 ρ 由整簇中先求得的向量测得，对括号内的特征值可能偏大很多（特征值 24 附近测得 2e-4，0.002 附近为 4e-17）：
+       所以括号内的簇用自己的副本与分解再测一次，仍分不开才按部分簇返回并给出该区间，否则在括号内继续找切点。一次搜索
+       至多 64 次计数，也不多于整簇求解的估计代价；2 万个随机谱上中位数 12 次、至多 57 次
+       （`tests/cpp/test_driver_split.cpp`）。
+     - 整簇求解比约 8 次计数便宜时不找切点，直接整簇求解。簇上的运行与切出的片至多重启 100 次（相等的副本几次重启就收
+       敛）；任何一片缺对、有对未达 tol、有对不能证实在窗口内（见下）或因奇异位移失败时，放弃切点，改为整簇求解：切点
+       只会省时间，不会使原来能解的问题失败。
+   - **对在窗口的哪一侧**（`pairs_inside`）：窗口内不同对数等于计数，只有在每个对都属于窗口内的特征值时才证明没有遗漏。
+     残差按 tol·scale 验收，scale = 4e7 时允许 4e-3；端点落在密集的特征值之间（簇内的切点、窄区间）时，端点外的特征值的
+     向量可以带着端点内的 Ritz 值通过验收。例：谱为 54 个相距 8e-10 的特征值、26 个 0.2–12.2 的和两个 3e7、4e7 的，切点
+     在前者之中，40 种未知量排列中有 2 种以端点外的对凑足了个数，漏掉窗口内的特征值，而个数相符。所以证书另要求：每个
+     对的残差（B⁻¹-范数，以 diag(B)⁻¹ 计并乘 4）小于它到端点的距离；伸出端点时，须由一次计数证实该处与端点的计数相等，
+     即其间没有特征值。否则先修正（`correct_at`）：在该端点分解，对伸出端点的那些对作用一次 K⁻¹B 再做
+     Rayleigh–Ritz——端点处的分解最能分开端点两侧的特征值——然后重新判定，至多两轮；仍不能判定，或修正后的对落到窗口外，证书不通过并告警。多数对由已有的残差与 diag(B) 的最小元直接判定，不另做乘法，也没有多出的分解。
+     - 提纯：Krylov 运行在 θ = 1/(λ − σ) 上收敛，几乎看不到沿极大特征值方向（θ ≈ 0）的分量：scale = 1.8e11 时 6e-8 的
+       分量通过了收敛判据，对 (A, B) 却是 1e4 的残差，随后的 Rayleigh–Ritz 把 −2 与 −3 之间的特征值混在一起，丢了一
+       个。有对因此不能判定在哪一侧时（以及切出的片、整簇求解中后向误差大于 1e-14 时），用仍在手的分解对整块再作用一次
+       K⁻¹B，这些分量即消去，再做 Rayleigh–Ritz；误差没有变小则保留原块。端点附近的对另由残差修正（3.6-7）压到所需精
+       度。
+   - **向量的独立性**（`make_independent`，`projection.hpp`）：不同片的对、逐个修正过的对只在各自的误差之内彼此正交，一个未收敛的副本可以
+     落在任何值上，按特征值去重发现不了。上一条的修正尤其如此：Rayleigh–Ritz 把相邻的特征向量混在一起时，混合的几列彼此正
+     交；只修正其中一列，它与其余未修正的列就不再正交（实测损失到 5e-2，而每个对的残差都达标）。所以在去重与上一条之后计算
+     窗口内全部向量的 max|XᴴBX − I|：不超过 1e-9（`kOrthonormal`）时一位不改；否则按残差由小到大做 Gram–Schmidt（准确的不受不准确的影
+     响；在前面各列之外的部分不到 1e-4 的列是重复，去掉），再在这些列的张成内做 Rayleigh–Ritz 分开仍混合的列，重算残差与
+     Rayleigh 商，然后重新归属、计数、判定在哪一侧（事件 `orthonormalize`）。至多 4 轮，其中只有前 2 轮再作修正；最后
+     损失仍大于 1e-8（B 的条件数太大）时证书不通过、`success = false` 并告警。这个损失以双精度算出，自身的舍入随 cond(B)
+     增大：diag(B) 缩放后的条件数在约 1e8 以内时它就是真实的损失；到 1e9 时，随机铅笔中见过以更高精度重算为 1e-8–2e-7 而
+     仍通过的。
+   - **只计达标的对**：片内的计数只数 η ≤ tol 的对，未达标的（1e-6 以内）同缺失的一样触发收缩重跑，补不上时照常返回，但证书不
+     通过。片端点外 δ 之内的对只有残差（或该端计数的舍入，1e-14·scale）够得到端点时才算作本片的，否则它是邻片的：
+     1.1.0 一律算作本片的，切点旁有重特征值时片以邻片的副本凑足个数，去重之后全局个数不符。
+   - 窄区间（宽度小于 1e-4·scale）：端点与位移的移动、δ 都以区间宽为准；这样求解未通过时，按 scale 的步长再解一次
+     （`solve_interval_by_scale`）：端点落到更外面的谱隙中，返回并证实的特征值多于所要求的，并告警。
    - 报告：每次运行一条 `slices[]`（窗口、位移、which、计数、找到数、nev、重跑、重启、算子作用
      次数、是否通过）；`sigma_used` 为首片位移。
 8c. **特征向量子空间夹角的后验界**（`driver/subspace.*`，`SolverConfig::subspace_bound` = auto（默认）/ on / off；报告
@@ -1299,15 +1453,70 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
      13%–100%。其中 syn-ghep-near-singular-real-1e5 在 θ/2（auto 的估计）处的计数有负主元、在 θ/20 处证明：auto 的估计
      偏大 10 倍，它的（非严格）界比 on 的严格界小 0.11%。
 
+8d. **证书的导出**（`driver/claim_export.*`，`SolverConfig::export_certificate`；格式、限制与失败的处理见
+   `docs/FORMATS.md` §6）。检验程序不能相信 hsolve 的计数，但可以用很少的计算验证一个给定的分解；所以导出的是计数所依据的
+   分解本身。
+   - **哪两个分解**：窗口以最后通过的一轮为准（重跑、收缩后的窗口）。nearest 为 nu(a)、nu(b) 两次计数的端点；interval 为两个
+     端点；smallest / largest 的外侧开放（该侧计数为 0 / n 且不推断）；零带把窗口分成两段，带内没有特征值时合并。切片之间的
+     切点不导出：声明只关于整个窗口。部分簇（无人证明其完整）在窗口之外；簇前没有别的特征值、又紧挨零带时，声明的窗口从零带
+     到簇的证实区间（§3.6-8b 的均值 ± 宽度）的一半处，内有 0 个特征值。在簇内切开的几段（`split_cluster`）首尾计数相同，
+     合为一个窗口。
+   - **复用证书的分解**：导出时计数在主分解对象上做（nearest 平时会释放主因子，改为保留），每次端点计数后、下一次分解覆盖
+     它之前，`ClaimExport::keep` 直接从内存写出。符合的条件：双精度、内存内、满秩、开着零主元检测且没有零主元、位移就是端点。
+     不符合的（推断的计数、单精度 / BLR / 外存、端点紧挨特征值）由 `finish` 在同一主元顺序上另做一次。hsolve 只分解
+     A − sB，没有内部的平移或缩放，文件中的位移就是用户矩阵的位移。
+   - **读因子**（`factor/factor_view.*`）：MUMPS 没有公开的接口；补丁增加的函数给出数组地址（§3.4），各数组的含义按 5.8.2 的
+     回代代码解释。版本、整数宽度、前沿头部、KEEP 值与每个下标都核对，不认识的一律拒绝。L0-OpenMP 层的子树各线程有自己的
+     值数组，也由补丁给出。
+   - **写文件**（`factor/ldl_file.*`，按数值类型的模板）：各前沿的行按主元序号重排，按约 1 MB 的段并行写到算好的偏移处
+     （`util/parallel_file.*`：tmpfs 上 fallocate + mmap，其它文件系统上 pwrite），不复制整个因子。写之前由 D 重数负主元
+     （2×2 块的行列式符号以无误差变换算准），与 INFOG(12) 不等即拒绝。
+   - **复厄密矩阵**：原生 LDLᴴ（§3.4）写成文件类型 2，变量 i 即第 i 行。打了补丁的 zmumps 按列存 Lᴴ，写出器原样写出，所以文件里
+     是 L 的共轭（标志位 0）；2×2 主元旁存的则是 D[k+1, k] 本身。没有原生分解时的实嵌入写成类型 0、变量 1。两种都在
+     `MumpsFactorization<T, U>::write_factors` 里写明。
+   - **推得的计数**（§3.6-9，零带旁的 nearest）没有自己的分解：外侧没有特征值时声明把那一端写成开放，否则 `finish` 在该点另做
+     一次分解，它的负主元数必须等于推得的计数。
+   - **求解不依赖导出**：开始求解后的任何导出失败只结束导出。没有设置时 `Ctx::claim` 为空，各处只多一次空指针判断。
+   - **测试**：`tests/cpp/test_factor_export.cpp`（逐个前沿乘回原矩阵：实、复厄密、复矩阵的实嵌入、2×2 主元、延迟主元、
+     n = 1 与 2、L0-OpenMP 开关、共轭取反时必须不符、拒绝的情形、一个小例的逐字节比较）、`tests/cpp/test_certificate_export.cpp`（各目标与各失败路径），
+     `tests/py/test_check_claim.py`（`tools/eval/check_claim.py` 对改坏的目录）。
+
 9. **零模（零空间）处理**：EM 零空间可达 n 的 20% 以上，**不得显式 deflation 或剔除重算**；零簇
    靠位移放置排除，不靠事后过滤。`zero_filter_tol` 定义为相对 scale（< 0 关闭）。
    - HEP/GHEP（仅当 `zero_filter_tol` ≥ 0；带宽 band = zero_filter_tol·scale）：在 −band、+band 两点
      计数（零带边界），窗口在这两个计数点之间切掉零带——过滤与计数完全一致，`zero_modes_filtered`
-     即带内特征值数（由惯性得出）；紧邻零带的片把单边位移放在远离零带的一端；一直延伸到零带的开放
-     窗口改在谱端之外的点封口。nearest：先做普通单位移运行；若零带进入选择或证书窗口，转交窗口求解
-     [σ − r, σ + r] 减去零带——r 取第 k 个与下一个不同 Ritz 提示的距离中点（无下一个时 1.25 × 第 k 个），
-     再按计数扩大到窗口在带外含 k 个特征值（单位移在零带附近会收敛零空间副本）。未设
-     `zero_filter_tol` 时零空间特征值就是普通特征值（smallest / largest 可走部分簇规则）。
+     即带内特征值数（由惯性得出）；边界处 K 奇异时计数点向带内移动，首步至多为带宽的 1/10（带宽小于
+     1e-11·scale 时，原来的首步 1e-11·scale 会使两个边界越过零点，零空间被算进两侧的窗口），仍越过零点的边界
+     改为向带外移动（告警）；带宽为 0 而
+     K(0) 奇异时，零带放宽为计数能分辨的 ±1e-11·scale（告警）；有极大的特征值时这个宽度之内可能有并非零的小特征值，所以在
+     ±max(band, 1e-14·scale, 16ρ) 处再计数两次（1e-14·scale：计数本身的舍入；ρ：该处分解对近零向量的实际分辨率，`zero_resolution`；K 在那里也奇异时向外移）：这个范围内的特征值比零带滤掉的
+     少，就说明滤掉了非零的特征值，证书不通过、`success = false`，告警给出两个数目；两者相等、或分解在那里也奇异时，
+     滤掉的都与零分不开，告警给出数目（事件 `zero_band_widened`）；紧邻零带的片把单边位移放在远离零带的一端；
+     一直延伸到零带的开放窗口改在谱端之外的点封口。
+   - 零带旁的 nearest：σ 在零带内时直接按窗口求解（普通运行必然被转交，不再做）；否则先做普通单位移运行，
+     零带进入选择或证书窗口时转交窗口（单位移在零带附近会收敛零空间副本）。|σ| 不超过 100 个带宽
+     （`kNearBand`）时，普通运行之前先试探：粗求（相对残差 1e-3，至多 1 次重启）离 σ 最近的一个特征值，按残差界
+     它必在零带内就立即转交——位移紧邻零空间时，舍入把零空间副本的 θ 拉开，求齐 k 个可能要几千次回代。
+     窗口是 [σ − r, σ + r] 减去零带，r 由惯性计数搜索（`radius_search.hpp`，只含纯函数，规则可在假想的谱上
+     单独测试）：
+     - **提示**：普通运行未给出 k 个带外对时，零带每个边界计数后，就在该分解上做一次短运行（`edge_run`：k 对，
+       k 超过一片时 32 对；相对残差 5%，至多 3 次重启），取带外一侧的 Ritz 值。第 j 近的 Ritz 值不近于第 j 近的
+       特征值，所以含 k 个 Ritz 值的圆盘含 k 个特征值。首个 r = min(1.1·d_k, d_k 与下一个不同提示的中点)，不小于
+       max(|σ| + 2·band, 4·band)；提示不足 k 个时按幂律外推，没有提示时从最小半径开始。这次运行的 Ritz 向量
+       （加 5% 随机分量）是紧邻零带那一片的初始块，所以它的回代大多不是额外开销。因子不精确（单精度 / BLR）或
+       计数在 InertiaCounter 上做时没有短运行；短运行失败只记入事件，搜索照常进行。
+     - **扩大**：个数不足 k 时 r 依次乘 2、4、16、256、65536（已有非零个数时先按幂律外推）；从 r₀ 到第 k 个
+       特征值的距离 d，log₂(d/r₀) = 1、3、7、15、31 时各需 2、3、4、5、6 个半径（逐次加倍需 1 + log₂(d/r₀) 个）；
+       幂律外推不足或谱端估计错误时各多一个。
+     - **缩小**：个数远超 k 时，先试第 k 个提示之后的间隔（相对宽度超过 1e-6 即试一次：提示准确时窗口在簇前
+       结束），再在「已知不够」与「已知够」的半径之间按 log r 插值与二分交替进行，直到剩余的超额对比再做计数
+       便宜（与 smallest / largest 相同的 slack），或括号窄于 1e-3（簇，整个收下）。
+     - **推得的计数**：ν 不随 s 减小，s 两侧已知计数相等时 ν(s) 即为该值，不再分解（事件 `count_inferred`，证书
+       的 `note` 写明）。半正定的 A 在 −band 处计数为 0 后，每个半径只需一次分解。推断只依据已做的计数，
+       从不假定 A 半正定。
+     提示错误只会多用几次计数：返回的窗口两端总是由计数确定，证书与原来相同。最坏情形：1.1.0 每个半径两次
+     计数、逐次加倍，共 2 + 2(1 + ⌈log₂(d/r₀)⌉) 次；现在半正定时为 2 + 半径个数，不定时为 2 + 2 × 半径个数。
+     未设 `zero_filter_tol` 时零空间特征值就是普通特征值（smallest / largest 可走部分簇规则）。
    - GHIEP（零簇从不被需要；带宽 max(zero_filter_tol, 1e-8)·scale）：(1) σ 处普通运行，其 k 个最近
      对不触及零带则保留；(2) 否则（或 σ 在零带内）在主分析上分解 A 数零主元得零簇维数
      （`zero_cluster_dim`），有簇（或用户设了零带）时改用两侧单边运行 σ₊ > band（LargestAlgebraic，
@@ -1337,11 +1546,13 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
 - `Timer`、`peak_rss_bytes()`、`current_rss_bytes()`、`max_threads()`、`build_info()`。
 
 ### 3.8 blas（`src/blas/`，P5「asmkern」；不属于 libhsolve；实测与用法见 `docs/BLAS.md`）
-- 作用：替换 `dgemm_`、`dtrsm_`、`dgemv_`（另包装 MUMPS 用到的 level-1 例程——只计时、原样转发——与
-  `dmumps_c` / `smumps_c`——只为剖析器标出分析、分解、计数、回代阶段），按形状把选定的调用类改道到别的现有核；
+- 作用：替换 `dgemm_`、`dtrsm_`、`dgemv_`、`zgemm_`（另包装 MUMPS 用到的 level-1 例程——只计时、原样转发——与
+  `dmumps_c` / `smumps_c` / `zmumps_c`——只为剖析器标出分析、分解、计数、回代阶段），按形状把选定的调用类改道到别的现有核；
   其余调用（以及配置为 off 时的全部调用）原样转发给查找顺序中位于 hook 之后的真实 BLAS（`next_definition`：
-  dlsym(RTLD_NEXT)；Python 下 MUMPS 与 BLAS 由 dlopen(RTLD_LOCAL) 打开，则在已加载对象中查找）。标量集：只有
-  double——MUMPS 的实数与复数（实嵌入）分解、回代都是双精度实数运算；单精度（smumps）不改道。
+  dlsym(RTLD_NEXT)；Python 下 MUMPS 与 BLAS 由 dlopen(RTLD_LOCAL) 打开，则在已加载对象中查找）。标量集：double；
+  复数只有 `zgemm`（复厄密 LDLᴴ 的回代，zmumps），且只做 `par` 的切分，每块仍用真实 zgemm：L0 层以上的窄 zgemm 交给
+  OpenBLAS 时每次调用都占用全部线程并多次同步，有别的程序占用一个核时回代慢一个数量级（`results/hermitian_ldlh.md`）；
+  太小、不切分的调用在一个线程上做。`ztrsm` 与单精度（smumps）不改道。
 - 路由（环境变量 `HS_BLAS_ROUTE`，逗号分隔，每进程读一次；未知记号使进程带消息终止，拼错的路由不会悄悄运行）：
   `gemv1`（N = 1 的 dgemm → 真实 dgemv）、`strsm=<m>`（小三角求解核）、`trsv=<n>` / `trsv1`（窄 dtrsm → 逐列
   真实 dtrsv）、`narrow`（2 ≤ N ≤ maxn 的 NN / TN dgemm → 自带窄核：A 只流一遍、不打包，AVX-512F 或 AVX2 + FMA）、
@@ -1434,7 +1645,7 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
      通过、且预测两个 helper 的片同时放得下（预算余量减去输出池与 helper 的问题副本，加上 leader 的主因子）；否则保持
      顺序模型的切片，leader 像 hs::solve 一样解（审查 p10mpi 第 2 条：先切再被内存规则拒绝时 yee-pec-box-1e5 [40, 400]
      在 2.5 GiB 下多一次切点计数与一片，5 次分解对 3 次，0.78 倍）。helper 的片做完（或被拒）后放下问题，leader
-     再解交回的片。helper 的部分簇判定为非数值相等时由 leader 整簇求解（同单进程）。
+     再解交回的片。helper 的部分簇判定为非数值相等时由 leader 找切点或整簇求解（同单进程）。
   3. 其余——分析、主分解、Krylov、randomized / 单精度证书、GHIEP 全部——仍在 leader 上：没有能并发的独立分解。
 - **共享时机**：问题（leader 输入检查后的 A、B 的 CSR、工作配置、范数、主元顺序与因子选项，`share()` 只登记）在 helper
   第一次有任务前才发送（`Helpers::prepare`），helper 随即构造 pencil 并（nearest）分析计数器，leader 等它们就绪。
@@ -1521,7 +1732,8 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
   计数相同）syn-mem27-100 1.069×、yee-pec-box-1e6 1.058×，即分解的节省，回代不变；n ≤ 2.6e5
   的三维测例上 `on` 为 0.72–0.97×（0.27–0.4 s 的初始化、没有值得卸载的调用），5.1e5 上持平。
 - **模式与进程级状态**（`offload`）：`off`（默认：不加载任何 CUDA 库，与今天的 CPU 路径完全相同）、`auto`（某次分解的
-  MUMPS 估计 RINFOG(1) ≥ `auto_min_flops` = 3e12 时才用 GPU：1e5 规模的测例永远不碰 CUDA）、`on`（每次分解都开窗口，
+  MUMPS 估计 RINFOG(1) ≥ `auto_min_flops` = 3e12 时才用 GPU：1e5 规模的测例永远不碰 CUDA；复厄密的 LDLᴴ 只有 zgemm，
+  不卸载）、`on`（每次分解都开窗口，
   逐调用的模型仍把不划算的调用留在 CPU）。设置：环境变量 `HS_GPU`、`hsolve --gpu off|auto|on`（经
   `include/hsolve/gpu.hpp` 的 dlsym 找到 hook 的 C 入口 `hsolve_gpu_set_mode`），调参 `HS_GPU_OPTS`（`device`、`mem_mb`、
   `slot_mb`、`chunk_kb`（≤ `slot_mb`，更大的取 `slot_mb`）、`pack`、`slots`、`min_gflop`、`cpu_gflops`、`host_gbs`、

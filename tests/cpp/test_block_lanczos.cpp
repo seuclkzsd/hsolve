@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Lin Zihan and the hsolve contributors
 // Tests of the building blocks of the block Krylov-Schur mode of hs::lanczos_krylov_schur: the
-// block orthonormalization kernel (src/eigen/block_ortho), the block basis layout, and the
-// rejection of block_size by krylov_schur_general. The solver itself is tested next to the
+// block orthonormalization kernel (src/eigen/block_ortho), the block basis layout, the schedule of
+// the convergence tests (src/eigen/probe_schedule.hpp), and the rejection of block_size by
+// krylov_schur_general. The solver itself is tested next to the
 // single-vector solver in test_lanczos.cpp (suite LanczosBlockTyped).
 #include <gtest/gtest.h>
 
@@ -15,6 +16,7 @@
 
 #include "eigen/block_lanczos.hpp"
 #include "eigen/block_ortho.hpp"
+#include "eigen/probe_schedule.hpp"
 #include "hsolve/eigen.hpp"
 #include "hsolve/error.hpp"
 #include "linalg/dense_ops.hpp"
@@ -555,6 +557,123 @@ TEST(LanczosBlockLayout, TuningExtendsAndClampsTheAutomaticBasis) {
                     << " keep " << t.keep_fraction;
     } catch (const hs::Error& e) {
       EXPECT_EQ(e.code(), hs::Error::Code::Internal) << e.what();
+    }
+  }
+}
+
+// ------------------------------------------------------------------------ the convergence tests
+
+using hs::eigen_detail::ProbeSchedule;
+
+/// Blocks from a test at step 10 with this excess to the next boundary that is due.
+index_t distance(ProbeSchedule s, index_t m, double excess, index_t step = 10) {
+  s.tested(step, m, excess);
+  index_t d = 1;
+  while (!s.due(step + d)) ++d;
+  return d;
+}
+
+TEST(LanczosProbeSchedule, EveryBoundaryIsDueWithoutSkippingOrWhereTestsAreCheap) {
+  const double huge = 1e12;
+  EXPECT_TRUE(ProbeSchedule(1000, 4, false, true).due(1));  // the first one always is
+  EXPECT_EQ(distance(ProbeSchedule(1000, 4, false, false), 100, huge), 1);
+  // A test of order 100 is modelled at 0.75 ms; a step of 1e6 rows takes 0.1 s at least.
+  EXPECT_EQ(distance(ProbeSchedule(1000000, 4, false, true), 100, huge), 1);
+  EXPECT_GT(distance(ProbeSchedule(1000, 4, false, true), 100, huge), 1);
+  // Where skipping starts: a quarter of the least step.
+  const ProbeSchedule s(20000, 4, false, true);
+  index_t m = 8;
+  while (distance(s, m, huge) == 1) ++m;
+  EXPECT_GE(s.test_seconds(m), ProbeSchedule::kMinTestCost * s.least_step_seconds(m));
+  EXPECT_LT(s.test_seconds(m - 1), ProbeSchedule::kMinTestCost * s.least_step_seconds(m - 1));
+  EXPECT_GT(m, 50);  // modelled: 100
+  EXPECT_LT(m, 200);
+}
+
+TEST(LanczosProbeSchedule, TheNextTestIsWhereTheEstimatesCanHavePassed) {
+  const ProbeSchedule s(1000, 4, false, true);
+  const index_t cap = ProbeSchedule::kMaxTestDistance;
+  // Passed, or no usable number: the next boundary.
+  for (const double e : {0.0, 0.5, 1.0, std::numeric_limits<double>::infinity(),
+                         std::numeric_limits<double>::quiet_NaN()})
+    EXPECT_EQ(distance(s, 100, e), 1) << e;
+  // j blocks reduce by at most 30^j: a test is skipped only where 30^j < excess still holds, so
+  // the first boundary at which the assumed reduction can reach the threshold is never passed over.
+  for (double e = 1.01; e < 1e18; e *= 1.7) {
+    const index_t d = distance(s, 100, e);
+    EXPECT_GE(d, 1) << e;
+    EXPECT_LE(d, cap) << e;
+    EXPECT_LE(std::pow(ProbeSchedule::kAssumedReduction, static_cast<double>(d - 1)), e) << e;
+  }
+  EXPECT_EQ(distance(s, 100, 29.0), 1);
+  EXPECT_EQ(distance(s, 100, 31.0 * 30.0), 2);
+  EXPECT_EQ(distance(s, 100, 1e16), cap);
+}
+
+TEST(LanczosProbeSchedule, AFasterRunIsTestedMoreOften) {
+  // The run has just shown a reduction of 1e4 per block: with the margin of 2 the excess 1e8 can
+  // be gone after 1.86 blocks. Slow progress never raises the distance above the assumed one.
+  ProbeSchedule s(1000, 4, false, true);
+  s.tested(10, 100, 1e12);
+  s.tested(11, 104, 1e8);
+  EXPECT_TRUE(s.due(12));
+  // The largest reduction stays in force: 1e8 -> 1e7 in one block, still at most 1.7 blocks.
+  s.tested(12, 108, 1e7);
+  EXPECT_TRUE(s.due(13));
+  ProbeSchedule slow(1000, 4, false, true);
+  slow.tested(10, 100, 1e6);
+  slow.tested(14, 116, 9.9e5);
+  EXPECT_FALSE(slow.due(17));
+  EXPECT_TRUE(slow.due(18));
+  // Over several blocks the reduction counts per block: 1e12 -> 1e4 in 4 blocks is 100 per block.
+  ProbeSchedule far(1000, 4, false, true);
+  far.tested(10, 100, 1e12);
+  far.tested(14, 116, 1e4);  // log(1e4) / log(200) = 1.7
+  EXPECT_TRUE(far.due(15));
+}
+
+/// Tests a run of `estimates` (excess after block step i + 1) makes and the step at which it stops:
+/// at the first tested boundary whose excess is at most 1, or a cycle end (a multiple of `cycle`).
+std::pair<index_t, index_t> replay(ProbeSchedule s, const std::vector<double>& estimates,
+                                   index_t cycle) {
+  index_t tests = 0;
+  for (index_t step = 1; step <= static_cast<index_t>(estimates.size()); ++step) {
+    if (!s.due(step) && step % cycle != 0) continue;
+    const double e = estimates[static_cast<std::size_t>(step - 1)];
+    s.tested(step, 100, e);
+    ++tests;
+    if (e <= 1.0) return {tests, step};
+  }
+  return {tests, -1};
+}
+
+TEST(LanczosProbeSchedule, ALateStopIsBoundedAndNeverPassesACycleEnd) {
+  // Every course of the estimates, also one that jumps from 1e14 to 0 in one block (an invariant
+  // subspace): the run stops at most kMaxTestDistance - 1 blocks after the boundary at which a
+  // test everywhere stops it, never beyond the end of that cycle, with no more tests.
+  const index_t cap = ProbeSchedule::kMaxTestDistance;
+  const ProbeSchedule all(1000, 4, false, false), skip(1000, 4, false, true);
+  for (const index_t cycle : {5, 7, 12}) {
+    for (const double rate : {1.5, 4.0, 30.0, 1e3, 1e14}) {
+      for (index_t jump = 1; jump <= 24; ++jump) {
+        std::vector<double> e;
+        double x = 1e14;
+        for (index_t i = 1; i <= 100; ++i) {
+          e.push_back(i >= jump ? 0.0 : x);
+          x /= rate;
+        }
+        const auto a = replay(all, e, cycle), b = replay(skip, e, cycle);
+        ASSERT_GT(a.second, 0);
+        EXPECT_GE(b.second, a.second);
+        EXPECT_LE(b.second, a.second + cap - 1) << cycle << " " << rate << " " << jump;
+        EXPECT_LE(b.second, (a.second + cycle - 1) / cycle * cycle);
+        EXPECT_LE(b.first, a.first);
+        // A run whose estimates fall by the assumed factor per block or less is not prolonged.
+        const double before = a.second > 1 ? e[static_cast<std::size_t>(a.second - 2)] : 1.0;
+        if (std::max(rate, before) <= ProbeSchedule::kAssumedReduction) {
+          EXPECT_EQ(b.second, a.second) << cycle << " " << rate << " " << jump;
+        }
+      }
     }
   }
 }

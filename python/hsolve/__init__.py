@@ -238,7 +238,7 @@ def _read_config(config: Any) -> dict:
     raise TypeError(f"config must be a dict, a path to config.json or None, got {type(config).__name__}")
 
 
-def _merge_config(config, sigma, k, mode, lower, upper, tol, threads) -> str:
+def _merge_config(config, sigma, k, mode, lower, upper, tol, threads, export_certificate=None) -> str:
     cfg = _read_config(config)
     target = cfg.get("target", {})
     if not isinstance(target, dict):
@@ -272,6 +272,8 @@ def _merge_config(config, sigma, k, mode, lower, upper, tol, threads) -> str:
         cfg["tol"] = _real(tol, "tol")
     if not isinstance(threads, _Default):
         cfg["threads"] = _integer(threads, "threads")
+    if export_certificate is not None:
+        cfg["export_certificate"] = os.fsdecode(export_certificate)
     try:
         return json.dumps(cfg, default=_json_default, allow_nan=False)
     except ValueError as e:
@@ -358,6 +360,7 @@ def solve(
     threads: int = _Default(0),
     verbose: int = 0,
     storage: str = "auto",
+    export_certificate: str | os.PathLike | None = None,
 ) -> SolveResult:
     """Solve A x = lambda B x (B=None: A x = lambda x) for Hermitian A, B; B may be indefinite.
 
@@ -387,10 +390,15 @@ def solve(
              result.report["subspace"]["note"] says why) or "off".
              config["structure_candidates"]: "off" (default) or "auto" (the optional
              structure-recognition path, docs/FORMATS.md section 2).
-    threads  OpenMP threads (0 = OMP_NUM_THREADS / all available).
+    threads  OpenMP threads (0 = OMP_NUM_THREADS; without it all available cores, at most 8
+             for a small problem: n < 30000, complex n < 10000).
     verbose  0 quiet, 1 progress events, 2 debug (written to the process's stderr).
     storage  'auto' (a matrix with one empty strict triangle is mirrored, as the CLI does),
              'full', 'upper' or 'lower' (only that triangle is stored).
+    export_certificate  a new (or empty) directory for the certificate in a form that an independent
+             program can check: the certified window, a factorization of A - s B at each of its ends
+             and all eigenpairs in it (docs/FORMATS.md section 6). Positive definite B only; A and B
+             must be exactly Hermitian. result.report["certificate_export"] says what was written.
 
     The GIL is released during conversion and solve. Raises an HsolveError subclass on failure;
     a run that finishes without meeting tol returns with result.success False and issues an
@@ -398,7 +406,7 @@ def solve(
     """
     if storage not in _STORAGES:
         raise InvalidInputError(f"storage = {storage!r} is not one of {_STORAGES}")
-    config_json = _merge_config(config, sigma, k, mode, lower, upper, tol, threads)
+    config_json = _merge_config(config, sigma, k, mode, lower, upper, tol, threads, export_certificate)
     verbose = _integer(verbose, "verbose")
     a_arg = _matrix_arg(A, "A")
     b_arg = None if B is None else _matrix_arg(B, "B")
@@ -416,6 +424,9 @@ def solve(
             HsolveWarning,
             stacklevel=2,
         )
+    export = result.report.get("certificate_export")
+    if export and not export["written"]:
+        warnings.warn(f"hsolve: export_certificate: {export['note']}", HsolveWarning, stacklevel=2)
     return result
 
 
