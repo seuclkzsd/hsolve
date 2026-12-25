@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -109,6 +110,24 @@ ExactPencil<T> exact_pencil(Random& r, std::vector<double> lam, double unit, int
   std::sort(lam.begin(), lam.end());
   out.lam = std::move(lam);
   out.unit = unit;
+  return out;
+}
+
+/// How far rounding errors of the size of those in the entries can move each eigenvalue lam_of_x.
+template <class T>
+std::vector<double> sensitivity(const ExactPencil<T>& p) {
+  std::vector<double> out;
+  for (index_t j = 0; j < p.x.cols(); ++j) {
+    double sum = 0.0;
+    const double l = std::abs(p.lam_of_x[static_cast<std::size_t>(j)]);
+    for (const auto& [m, f] : {std::pair{&p.a, 1.0}, std::pair{&p.b, l}})
+      for (index_t i = 0; i < m->nrows; ++i)
+        for (auto e = m->rowptr[static_cast<std::size_t>(i)];
+             e < m->rowptr[static_cast<std::size_t>(i) + 1]; ++e)
+          sum += f * std::abs(p.x(i, j)) * std::abs(m->values[static_cast<std::size_t>(e)]) *
+                 std::abs(p.x(m->colind[static_cast<std::size_t>(e)], j));
+    out.push_back(0x1p-53 * sum);
+  }
   return out;
 }
 
@@ -285,6 +304,86 @@ TYPED_TEST(CountsTyped, NoIntervalPassesWithAnotherCount) {
     }
   }
   EXPECT_GT(passed, solved * 3 / 4);
+}
+
+// Smallest / largest that end inside a large group of copies, one or two eigenvalues just outside
+// it. The copies are cut off by counts taken when the group is met, after the ends of the windows
+// were checked: a wrong one of these hid the eigenvalue outside, with success. Where the
+// certificate says that all eigenvalues in a range count as equal, any of these may be returned.
+TYPED_TEST(CountsTyped, CutsInsideAClusterAreChecked) {
+  using T = TypeParam;
+  const auto at = [](index_t i) { return static_cast<std::size_t>(i); };
+  int succeeded = 0;
+  // Random problems, and those of the first 2000 where a cut that was not checked hid one.
+  std::vector<unsigned> seeds(80);
+  std::iota(seeds.begin(), seeds.end(), 1u);
+  for (unsigned seed : {1200, 1233, 1257, 1350, 1973}) seeds.push_back(seed);
+  for (unsigned seed : seeds) {
+    Random r(5000 + seed);
+    const double unit = std::ldexp(1.0, -6 - r.below(7));
+    const int n = 70 + r.below(130);
+    const int huge = std::vector<int>{1, 4, 20}[at(r.below(3))];
+    const int copies = 40 + r.below(n - huge - 45), outside = 1 + r.below(3) / 2;
+    const double side = r.below(2) == 0 ? 1.0 : -1.0;  // smallest : largest
+    const double level = unit * std::floor((2.0 + 58.0 * r.real()) / unit);
+    std::vector<double> lam(at(copies), level);
+    for (int i = 0; i < outside; ++i) {
+      const double d = std::pow(10.0, -2.0 + 2.5 * r.real());
+      lam.push_back(level - side * unit * std::ceil(d / unit));
+    }
+    for (int i = n - huge - copies - outside; i > 0; --i)
+      lam.push_back(level + side * unit * std::ceil((0.5 + 39.5 * r.real()) / unit));
+    const int exponent = 28 + r.below(9);
+    for (int i = 0; i < huge; ++i)
+      lam.push_back(side * std::floor(std::ldexp(0.3 + 0.7 * r.real(), exponent)));
+    // One at a time: the order in which arguments are evaluated is up to the compiler.
+    const int chain = 5 + 3 * r.below(3);
+    const int big = 1 + r.below(3);
+    const int spread = 3 * r.below(2);
+    const auto p = exact_pencil<T>(r, lam, unit, chain, big, spread);
+    auto cfg = config();
+    if (r.below(3) == 0) cfg.tol = 1e-12;
+    cfg.zero_filter_tol = -1.0;
+    cfg.target.mode = side > 0 ? TargetMode::Smallest : TargetMode::Largest;
+    cfg.target.k = std::vector<index_t>{2, 3, 6, 10}[at(r.below(4))];
+    try {
+      const auto s = hs::solve(p.a, &p.b, cfg);
+      if (!s.report.success) continue;
+      ++succeeded;
+      double centre = 0.0, width = -1.0;
+      const auto said = s.report.certificate.note.find("(all in ");
+      if (said != std::string::npos) {
+        ASSERT_EQ(std::sscanf(s.report.certificate.note.c_str() + said, "(all in %lf +- %lf)",
+                              &centre, &width),
+                  2);
+      }
+      const auto moved = sensitivity(p);
+      double group = 0.0;
+      for (std::size_t j = 0; j < moved.size(); ++j)
+        if (p.lam_of_x[j] == level) group = std::max(group, moved[j]);
+      for (index_t j = 0; j < p.x.cols(); ++j) {
+        const double l = p.lam_of_x[at(j)];
+        // Outside the group, and told apart from it by the entries and by the certificate.
+        if (!(side * (level - l) > 100.0 * std::max(group, moved[at(j)]))) continue;
+        if (std::abs(l - centre) <= width) continue;
+        // How much of its eigenvector is in the span of the result.
+        std::vector<T> bx(p.lam.size(), T(0));
+        for (index_t i = 0; i < p.b.nrows; ++i)
+          for (auto e = p.b.rowptr[at(i)]; e < p.b.rowptr[at(i) + 1]; ++e)
+            bx[at(i)] += p.b.values[at(e)] * p.x(p.b.colind[at(e)], j);
+        double part = 0.0;
+        for (index_t q = 0; q < s.eigenvectors.cols(); ++q) {
+          T c(0);
+          for (index_t i = 0; i < p.b.nrows; ++i)
+            c += hs::conj_if(bx[at(i)]) * s.eigenvectors(i, q);
+          part += std::norm(c);
+        }
+        EXPECT_GT(part, 0.5) << "seed " << seed << ": " << l << " is missing beside " << level;
+      }
+    } catch (const hs::Error&) {  // B too close to singular
+    }
+  }
+  EXPECT_GT(succeeded, static_cast<int>(seeds.size()) * 2 / 3);
 }
 
 // The k nearest eigenvalues with a dense spectrum on one side of sigma and a sparse one on the

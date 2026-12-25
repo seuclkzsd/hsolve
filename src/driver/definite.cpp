@@ -1612,8 +1612,9 @@ class WindowSolver {
   CountPoint count_or_infer(double s, double outward, double max_step = kInf, bool in_gap = false);
   void remember(const CountPoint& p);
   /// Checks the counts at the ends of the windows where rounding errors can have changed them
-  /// (count_needs_check), and corrects them (check_count). false: one of them stays open.
-  bool check_ends(std::vector<Window>& windows);
+  /// (count_needs_check), and corrects them (check_count). false: one of them stays open. around:
+  /// the width of the group of eigenvalues that the windows are parts of.
+  bool check_ends(std::vector<Window>& windows, double around = 0.0);
   /// Whether all pairs found in w belong to eigenvalues in w, as far as rounding errors at its ends
   /// make that a question (pairs_outside).
   bool pairs_proven(const Window& w);
@@ -1735,7 +1736,8 @@ class WindowSolver {
   index_t restarts_ = 0, applies_ = 0;
   BandHandOver plain_;                 ///< nearest target: see set_nearest()
   std::vector<EdgeRun<T>> edge_runs_;  ///< nearest target: the runs at the band's edges
-  std::vector<std::pair<double, CheckedCount>> checked_;  ///< the ends that check_ends() looked at
+  std::vector<std::pair<double, CheckedCount>> checked_;  ///< the ends that check_ends() checked
+  std::vector<double> sound_;  ///< the ends that it takes as they were counted
 };
 
 template <class T>
@@ -1797,8 +1799,11 @@ CountPoint WindowSolver<T>::count_or_infer(double s, double outward, double max_
   return p;
 }
 
+/// check_ends(): this part of a negligible error (count_needs_check) is roundoff.
+constexpr double kSpreadCopies = 1e-6;
+
 template <class T>
-bool WindowSolver<T>::check_ends(std::vector<Window>& windows) {
+bool WindowSolver<T>::check_ends(std::vector<Window>& windows, double around) {
   bool certain = true;
   // The count at s if checked counts prove it: none below or all below, or the same on both sides.
   const auto proven = [&](double s) {
@@ -1811,14 +1816,32 @@ bool WindowSolver<T>::check_ends(std::vector<Window>& windows) {
     return CheckedCount{below.nu == above.nu, below.nu, std::max(below.error, above.error)};
   };
   const auto check_end = [&](CountPoint p, double width) {
-    for (const auto& known : checked_)
-      if (known.first == p.s) return;
-    if (!count_needs_check(c_, pencil_, p.s, p.detection_off, width)) return;
-    CheckedCount k = proven(p.s);
-    if (!k.certain) k = check_count(c_, pencil_, fac_, p.s, p.nu);
-    checked_.emplace_back(p.s, k);
+    const auto known = std::find_if(checked_.begin(), checked_.end(),
+                                    [&](const auto& q) { return q.first == p.s; });
+    CheckedCount k;
+    if (known != checked_.end()) {
+      k = known->second;
+    } else {
+      if (std::find(sound_.begin(), sound_.end(), p.s) != sound_.end()) return;
+      bool sound = !count_needs_check(c_, pencil_, p.s, p.detection_off, width);
+      if (!sound) {
+        k = proven(p.s);
+        if (!k.certain) k = check_count(c_, pencil_, fac_, p.s, p.nu);
+        // Among copies that rounding has spread nothing tells which are on which side, and nothing
+        // needs to if the errors are at the level of roundoff, seen from the group.
+        sound = !k.certain && around > 0.0 &&
+                !count_needs_check(c_, pencil_, p.s, false, kSpreadCopies * around);
+      }
+      if (sound) {
+        sound_.push_back(p.s);
+        return;
+      }
+      checked_.emplace_back(p.s, k);
+    }
     if (!k.certain) {
-      warn(c_, unsure_count(p.s));
+      const std::string why = unsure_count(p.s);
+      const auto& said = c_.rep.warnings;
+      if (std::find(said.begin(), said.end(), why) == said.end()) warn(c_, why);
       certain = false;
     }
     if (k.nu == p.nu) return;
@@ -1829,8 +1852,14 @@ bool WindowSolver<T>::check_ends(std::vector<Window>& windows) {
         if (q->s == p.s) q->nu = k.nu;
   };
   std::vector<std::pair<CountPoint, double>> ends;  // with the width of the window
+  const bool smallest = c_.cfg.target.mode == TargetMode::Smallest;
   for (const Window& w : windows) {
-    if (w.want >= 0) continue;
+    if (w.want >= 0) {
+      // Where no window lies beyond the cluster, its end says that nothing is there.
+      const CountPoint& p = smallest ? w.lo : w.hi;
+      if (std::isfinite(p.s) && p.nu == (smallest ? 0 : n_)) ends.emplace_back(p, std::abs(p.s));
+      continue;
+    }
     // An open window: its eigenvalues reach as far as its one end is from zero.
     const double lo = w.lo.s, hi = w.hi.s;
     const double width = std::isfinite(hi - lo) ? hi - lo
@@ -3910,7 +3939,18 @@ Solution<T> WindowSolver<T>::solve() {
     const std::size_t slices_before = slices_.size();
     const std::string not_completed_before = not_completed;
     const std::size_t warned = c_.rep.warnings.size();
-    const std::vector<std::size_t> ids = replace_cluster(i, s, parts);
+    // The slices look for as many as the checked counts at the cuts say.
+    std::vector<Window> counted = parts;
+    double lo = kInf, hi = -kInf;
+    for (const Window& w : counted) lo = std::min(lo, w.lo.s), hi = std::max(hi, w.hi.s);
+    const bool sure = check_ends(counted, hi - lo);
+    index_t holds = 0;
+    for (const Window& w : counted) holds += w.required();
+    if (holds < s.required() || (!sure && need_bytes <= 0.9 * budget_left(c_))) {
+      c_.rep.warnings.resize(warned);
+      return false;
+    }
+    const std::vector<std::size_t> ids = replace_cluster(i, s, counted);
     // Of the parts, and of theirs if one was itself solved in parts.
     const auto of_the_parts = [&](index_t q) {
       const auto id = static_cast<std::size_t>(pool_.slice[q]);
@@ -3937,7 +3977,7 @@ Solution<T> WindowSolver<T>::solve() {
       if (of_the_parts(q)) found_all = found_all && pool_.metrics[q].backward_error <= c_.cfg.tol;
     std::vector<std::size_t> solved{i};
     for (std::size_t j = slices_before; j < slices_.size(); ++j) solved.push_back(j);
-    for (const Window& w : parts) found_all = found_all && pairs_inside(w, solved);
+    for (const Window& w : counted) found_all = found_all && pairs_inside(w, solved);
     if (found_all || not_completed != not_completed_before || need_bytes > 0.9 * budget_left(c_))
       return true;
     std::vector<char> drop(static_cast<std::size_t>(pool_.used), 0);
@@ -3979,6 +4019,10 @@ Solution<T> WindowSolver<T>::solve() {
                    std::to_string(s.count()) + " of its eigenvalues computed");
       Window whole{s.lo, s.hi};
       whole.whole = true;
+      {
+        std::vector<Window> counted{whole};
+        if (check_ends(counted) && counted.front().count() >= s.required()) whole = counted.front();
+      }
       if (s.hi.s - s.lo.s > kFarCentre * check.spread &&
           solve_parts(i, s, {drawn_in(whole, check.centre, kWholeReach)}, need_bytes))
         return;
@@ -4004,6 +4048,24 @@ Solution<T> WindowSolver<T>::solve() {
     }
   };
   solve_slices(solve_here);
+  // The cuts of a partial cluster are ends as well. All have been looked at by now, unless a
+  // cluster was not solved here; an end that stays open makes the certificate fail.
+  certain = check_ends(windows) && certain;
+  tally_windows();
+  if (mode != TargetMode::Interval && required < std::min(planned, k)) certain = false;
+  // Smallest / largest: nothing may lie beyond the outermost window, by the corrected counts too.
+  if (mode == TargetMode::Smallest || mode == TargetMode::Largest) {
+    const bool low = mode == TargetMode::Smallest;
+    const CountPoint& outer = low ? windows.front().lo : windows.back().hi;
+    if (std::isfinite(outer.s) && outer.nu != (low ? 0 : n_) &&
+        !(band_ >= 0 && outer.s == (low ? band_hi_ : band_lo_))) {
+      certain = false;
+      warn(c_, "certificate: " + std::to_string(low ? outer.nu : n_ - outer.nu) +
+                   " eigenvalue(s) lie beyond the outermost window end " + fmt(outer.s) +
+                   " and are not returned");
+    }
+  }
+  describe_windows();
   if (mode != TargetMode::Nearest && cfg.certificate_fault_drop > 0 && pool_.used > 0) {
     // Fault injection (tests): pairs that the slices found and lost; the check must see it.
     const index_t lost = std::min(cfg.certificate_fault_drop, pool_.used);
