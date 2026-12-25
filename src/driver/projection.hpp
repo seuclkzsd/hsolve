@@ -43,4 +43,42 @@ template <class T>
 index_t rayleigh_ritz_definite(DenseMatrix<T>& x, DenseMatrix<T>& ax, DenseMatrix<T>& bx,
                                   std::vector<double>& lambda, double drop_tol);
 
+/// The eigenvectors of a result are orthonormalized where max |X^H B X - I| exceeds the first
+/// value; a result that exceeds the second is no success (docs/FORMATS.md §3). Windows of several
+/// slices reach some 1e-10 in ordinary problems: pairs from two slices are orthogonal only as far
+/// as their residuals make them.
+inline constexpr double kOrthonormal = 1e-9;
+inline constexpr double kOrthonormalLimit = 1e-8;
+/// Pairs found by different runs, or corrected one by one, may be the same eigenvector twice: a
+/// vector counts only if more than this fraction of its squared norm is left outside the span of
+/// the more accurate ones.
+inline constexpr double kDependentPart = 1e-4;
+
+/// What orthonormalize_b() found and did.
+struct Orthonormality {
+  double loss = 0.0;             ///< max |x_i^H B x_j - delta_ij| over the columns as they were
+  double left = 0.0;             ///< the same over the columns kept, as they are now
+  std::vector<index_t> dropped;  ///< columns that lie in the span of those before them; unchanged
+  bool changed = false;          ///< the columns kept were replaced
+};
+
+/// Makes the columns `order` of x B-orthonormal (b == nullptr: B = I) if max |X^H B X - I| over
+/// them exceeds `allowed` - otherwise x stays bit for bit as it is - by Gram-Schmidt in the given
+/// order, the most accurate vector first. Approximate eigenvectors of different eigenvalues are
+/// orthogonal up to their errors, |x_i^H B x_j| <= (rho_i + rho_j) / |lambda_i - lambda_j| with the
+/// residuals rho in the B^-1-norm, so an overlap is mostly the error of the less accurate one, and
+/// projecting that one against the other removes it; a symmetric orthonormalization would give
+/// half of it to each. Columns of which less than drop_tol of the squared norm is left are dropped:
+/// the others number as many as the span has dimensions. x is changed in place, a block of rows at
+/// a time; B X is formed a few columns at a time. Cost O(n m^2), and O(m^3) if x has to be changed.
+template <class T>
+Orthonormality orthonormalize_b(const CsrMatrix<T>* b, DenseMatrix<T>& x,
+                                const std::vector<index_t>& order, double allowed, double drop_tol);
+
+/// Replaces the B-orthonormal columns `cols` of x by the Ritz vectors of a in their span, in place
+/// (a block of rows at a time), ascending from the first of them to the last. Errors of these
+/// columns that are combinations of the others vanish. Cost O(n m^2 + m^3).
+template <class T>
+void ritz_vectors_b(const CsrMatrix<T>& a, DenseMatrix<T>& x, const std::vector<index_t>& cols);
+
 }  // namespace hs::driver

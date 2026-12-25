@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include "hsolve/error.hpp"
@@ -35,6 +36,63 @@ void replace_by_product(DenseMatrix<T>& x, const DenseMatrix<T>& y) {
   DenseMatrix<T> tmp(x.rows(), y.cols());
   linalg::multiply(x.rows(), x.cols(), y.cols(), x.data(), x.ld(), y.data(), y.ld(), tmp.data(), tmp.ld());
   x = std::move(tmp);
+}
+
+// The columns cols[first .. first + p) of x: in place where they are neighbours, else copied to
+// buf.
+template <class T>
+const T* gathered(const DenseMatrix<T>& x, const std::vector<index_t>& cols, std::size_t first,
+                  index_t p, DenseMatrix<T>& buf) {
+  bool neighbours = true;
+  for (index_t j = 1; j < p; ++j)
+    neighbours = neighbours && cols[first + static_cast<std::size_t>(j)] == cols[first] + j;
+  if (neighbours) return x.col(cols[first]);
+  buf.resize(x.rows(), p);
+  for (index_t j = 0; j < p; ++j)
+    std::copy_n(x.col(cols[first + static_cast<std::size_t>(j)]), x.rows(), buf.col(j));
+  return buf.data();
+}
+
+// X^H M X over the columns cols of x (upper triangle and diagonal; m == nullptr: the identity).
+template <class T>
+DenseMatrix<T> projected(const CsrMatrix<T>* matrix, const DenseMatrix<T>& x,
+                         const std::vector<index_t>& cols) {
+  constexpr std::size_t kChunk = 32;
+  const auto n = static_cast<fint>(x.rows());
+  const std::size_t m = cols.size();
+  DenseMatrix<T> g(static_cast<index_t>(m), static_cast<index_t>(m)), left, right, mx;
+  for (std::size_t j0 = 0; j0 < m; j0 += kChunk) {
+    const auto p = static_cast<index_t>(std::min(kChunk, m - j0));
+    const T* w = gathered(x, cols, j0, p, right);
+    if (matrix) {
+      mx.resize(x.rows(), p);
+      spmm(*matrix, w, x.rows(), mx.data(), mx.ld(), p);
+      w = mx.data();
+    }
+    for (std::size_t i0 = 0; i0 <= j0; i0 += kChunk) {
+      const auto q = static_cast<index_t>(std::min(kChunk, m - i0));
+      const T* v = gathered(x, cols, i0, q, left);
+      lapack::gemm('C', 'N', static_cast<fint>(q), static_cast<fint>(p), n, T(1), v, n, w, n, T(0),
+                   g.data() + i0 + j0 * m, static_cast<fint>(m));
+    }
+  }
+  return g;
+}
+
+// The columns cols of x, a block of rows at a time: change(rows, block) works on a copy of it.
+template <class T, class Change>
+void by_rows(DenseMatrix<T>& x, const std::vector<index_t>& cols, Change change) {
+  constexpr index_t kRows = 4096;
+  const auto m = static_cast<index_t>(cols.size());
+  DenseMatrix<T> part(std::min(kRows, x.rows()), m);
+  for (index_t first = 0; first < x.rows(); first += kRows) {
+    const index_t rows = std::min(kRows, x.rows() - first);
+    for (index_t j = 0; j < m; ++j)
+      std::copy_n(x.col(cols[static_cast<std::size_t>(j)]) + first, rows, part.col(j));
+    const DenseMatrix<T>& now = change(rows, part);
+    for (index_t j = 0; j < m; ++j)
+      std::copy_n(now.col(j), rows, x.col(cols[static_cast<std::size_t>(j)]) + first);
+  }
 }
 
 }  // namespace
@@ -126,11 +184,93 @@ index_t rayleigh_ritz_definite(DenseMatrix<T>& x, DenseMatrix<T>& ax, DenseMatri
   return r;
 }
 
-#define HS_INSTANTIATE_PROJECTION(T)                                                                   \
-  template void apply_block<T>(const CsrMatrix<T>*, const DenseMatrix<T>&, DenseMatrix<T>&);           \
-  template index_t orthonormalize_columns<T>(DenseMatrix<T>&, double);                                 \
-  template index_t rayleigh_ritz_definite<T>(DenseMatrix<T>&, DenseMatrix<T>&, DenseMatrix<T>&,     \
-                                                std::vector<double>&, double);
+template <class T>
+Orthonormality orthonormalize_b(const CsrMatrix<T>* b, DenseMatrix<T>& x,
+                                const std::vector<index_t>& order, double allowed,
+                                double drop_tol) {
+  constexpr int kPasses = 2;  // the second one for what the first leaves of large overlaps
+  Orthonormality out;
+  std::vector<index_t> kept = order;
+  for (int pass = 0;; ++pass) {
+    // The Gram matrix of the columns by their place in x: most are neighbours there.
+    const std::size_t m = kept.size();
+    std::vector<index_t> cols = kept;
+    std::sort(cols.begin(), cols.end());
+    const DenseMatrix<T> g = projected(b, x, cols);
+    double loss = 0.0;
+    for (index_t j = 0; j < g.cols(); ++j)
+      for (index_t i = 0; i <= j; ++i) {
+        const double d = std::abs(g(i, j) - T(i == j ? 1.0 : 0.0));
+        loss = std::isfinite(d) ? std::max(loss, d) : std::numeric_limits<double>::infinity();
+      }
+    if (pass == 0) out.loss = loss;
+    out.left = loss;
+    if (loss <= allowed || !std::isfinite(loss) || pass == kPasses) return out;
+    // G = R^H R in the order of `kept`, leaving out what depends on the columns before.
+    std::vector<index_t> at(m);
+    for (std::size_t j = 0; j < m; ++j)
+      at[j] = std::lower_bound(cols.begin(), cols.end(), kept[j]) - cols.begin();
+    const auto entry = [&](index_t i, index_t j) { return i <= j ? g(i, j) : conj_if(g(j, i)); };
+    DenseMatrix<T> r(static_cast<index_t>(m), static_cast<index_t>(m));
+    std::vector<index_t> rows, next;  // of g; the columns of x
+    for (std::size_t c = 0; c < m; ++c) {
+      const auto j = static_cast<index_t>(rows.size());
+      double rest = std::real(g(at[c], at[c]));
+      const double whole = rest;
+      for (index_t i = 0; i < j; ++i) {
+        T sum = entry(rows[static_cast<std::size_t>(i)], at[c]);
+        for (index_t l = 0; l < i; ++l) sum -= conj_if(r(l, i)) * r(l, j);
+        r(i, j) = sum / r(i, i);
+        rest -= std::norm(r(i, j));
+      }
+      if (!(rest > drop_tol * whole)) {
+        out.dropped.push_back(kept[c]);
+        continue;
+      }
+      r(j, j) = T(std::sqrt(rest));
+      rows.push_back(at[c]);
+      next.push_back(kept[c]);
+    }
+    // X <- X R^-1.
+    kept = std::move(next);
+    out.changed = true;
+    by_rows(x, kept, [&](index_t rows_now, DenseMatrix<T>& part) -> const DenseMatrix<T>& {
+      lapack::trsm('R', 'U', 'N', 'N', static_cast<fint>(rows_now), static_cast<fint>(part.cols()),
+                   T(1), r.data(), static_cast<fint>(r.ld()), part.data(),
+                   static_cast<fint>(part.ld()));
+      return part;
+    });
+  }
+}
+
+template <class T>
+void ritz_vectors_b(const CsrMatrix<T>& a, DenseMatrix<T>& x, const std::vector<index_t>& cols) {
+  if (cols.empty()) return;
+  std::vector<index_t> sorted = cols;
+  std::sort(sorted.begin(), sorted.end());
+  const auto m = static_cast<fint>(sorted.size());
+  DenseMatrix<T> q = projected(&a, x, sorted);
+  std::vector<double> theta(sorted.size());
+  lapack::heevd('U', m, q.data(), m, theta.data());
+  DenseMatrix<T> now;
+  by_rows(x, sorted, [&](index_t rows, DenseMatrix<T>& part) -> const DenseMatrix<T>& {
+    now.resize(part.rows(), part.cols());
+    lapack::gemm('N', 'N', static_cast<fint>(rows), m, m, T(1), part.data(),
+                 static_cast<fint>(part.ld()), q.data(), m, T(0), now.data(),
+                 static_cast<fint>(now.ld()));
+    return now;
+  });
+}
+
+#define HS_INSTANTIATE_PROJECTION(T)                                                            \
+  template void apply_block<T>(const CsrMatrix<T>*, const DenseMatrix<T>&, DenseMatrix<T>&);    \
+  template index_t orthonormalize_columns<T>(DenseMatrix<T>&, double);                          \
+  template Orthonormality orthonormalize_b<T>(const CsrMatrix<T>*, DenseMatrix<T>&,             \
+                                              const std::vector<index_t>&, double, double);     \
+  template void ritz_vectors_b<T>(const CsrMatrix<T>&, DenseMatrix<T>&,                         \
+                                  const std::vector<index_t>&);                                 \
+  template index_t rayleigh_ritz_definite<T>(DenseMatrix<T>&, DenseMatrix<T>&, DenseMatrix<T>&, \
+                                             std::vector<double>&, double);
 HS_FOR_EACH_SCALAR(HS_INSTANTIATE_PROJECTION)
 #undef HS_INSTANTIATE_PROJECTION
 
