@@ -117,16 +117,21 @@ bool gpu_offload_forced() {
 }  // namespace
 
 HermitianProbe probe_hermitian(int keep457) {
+  HermitianProbe out;
   try {
     const cplx two_i(0.0, 2.0), pair(1.0, 2.0);
-    std::string why =
-        check_system("1", hermitian(2, {0, 0, 1}, {0, 1, 1}, {1.0, two_i, 1.0}), 1, keep457);
-    if (why.empty()) why = check_system("2", hermitian(2, {0}, {1}, {pair}), 1, keep457);
-    if (why.empty()) why = check_system("3", grid_system(), kGridNegatives, keep457);
-    return {why.empty(), why};
+    const auto passes = [&](const char* name, const CsrMatrix<cplx>& k, index_t negatives) {
+      out.reason = check_system(name, k, negatives, keep457);
+      out.systems += out.reason.empty() ? 1 : 0;
+      return out.reason.empty();
+    };
+    out.ok = passes("1", hermitian(2, {0, 0, 1}, {0, 1, 1}, {1.0, two_i, 1.0}), 1) &&
+             passes("2", hermitian(2, {0}, {1}, {pair}), 1) &&
+             passes("3", grid_system(), kGridNegatives);
   } catch (const std::exception& e) {
-    return {false, std::string("the probe failed: ") + e.what()};
+    out.reason = std::string("the probe failed: ") + e.what();
   }
+  return out;
 }
 
 const HermitianProbe& hermitian_probe() {

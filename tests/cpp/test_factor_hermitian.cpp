@@ -167,6 +167,8 @@ void expect_exact(const CsrMatrix<cplx>& a, const CsrMatrix<cplx>* b, const Fact
 TEST(HermitianProbe, ALibraryWithThePatchPasses) {
   const auto& p = hs::mumps::hermitian_probe();
   EXPECT_EQ(p.ok, p.reason.empty()) << p.reason;
+  // The two of order 2 alone have one front, no delayed pivots and no coupling between fronts.
+  EXPECT_EQ(p.systems == 3, p.ok);
   const std::string root = HSOLVE_MUMPS_ROOT;
   std::ifstream info(root + "/BUILD-INFO.txt");
   std::stringstream text;
@@ -181,6 +183,7 @@ TEST(HermitianProbe, ALibraryWithThePatchPasses) {
 TEST(HermitianProbe, AComplexSymmetricFactorizationFails) {
   const auto p = hs::mumps::probe_hermitian(0);
   EXPECT_FALSE(p.ok);
+  EXPECT_EQ(p.systems, 0);
   EXPECT_NE(p.reason.find("negative pivots"), std::string::npos) << p.reason;
 }
 

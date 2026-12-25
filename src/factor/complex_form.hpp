@@ -15,6 +15,7 @@ namespace hs::mumps {
 struct HermitianProbe {
   bool ok = false;
   std::string reason;  ///< why not (empty if ok)
+  int systems = 0;     ///< how many of the systems passed
 };
 
 /// Factorizes and solves small Hermitian systems with zmumps and compares inertia and solution with

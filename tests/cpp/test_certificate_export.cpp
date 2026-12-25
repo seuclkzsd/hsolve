@@ -23,7 +23,10 @@
 #include <utility>
 #include <vector>
 
+#include "driver/claim_export.hpp"
+#include "driver/internal.hpp"
 #include "hsolve/error.hpp"
+#include "hsolve/factor.hpp"
 #include "hsolve/io.hpp"
 #include "hsolve/solver.hpp"
 #include "hsolve/util.hpp"
@@ -259,18 +262,21 @@ TYPED_TEST(CertificateExport, IntervalEndsOnEigenvalues) {
                                    [&](double v) { return v > c.lower && v < c.upper; }));
 }
 
-// So close to an end that rounding decides on which side a pair is computed, but not so close that
-// the factorization shows null pivots: the claim's window leaves room.
+// So close to an end that rounding decides on which side a pair is computed: the claim's window
+// leaves room, whether the certificate's factorization there shows null pivots or could be used.
 TYPED_TEST(CertificateExport, IntervalEndBesideAnEigenvalue) {
   using T = TypeParam;
   const CsrMatrix<T> a = hs::test::laplacian_2d<T>(20, 20);
   const std::vector<double> w = hs::test::laplacian_2d_eigenvalues(20, 20);
-  const double lo = w[100] - 1e-10, hi = w[200] + 1e-10;
-  const Claim c = export_one<T>(a, nullptr, interval(this->dir.path() / "a", lo, hi));
-  EXPECT_LT(c.lower, lo - 1e-8);
-  EXPECT_GT(c.upper, hi + 1e-8);
-  EXPECT_EQ(c.count, std::count_if(w.begin(), w.end(),
-                                   [&](double v) { return v > c.lower && v < c.upper; }));
+  for (const double beside : {1e-10, 4e-9}) {
+    const double lo = w[100] - beside, hi = w[200] + beside;
+    const Claim c = export_one<T>(
+        a, nullptr, interval(this->dir.path() / std::to_string(1e12 * beside), lo, hi));
+    EXPECT_LT(c.lower, lo - 1e-8);
+    EXPECT_GT(c.upper, hi + 1e-8);
+    EXPECT_EQ(c.count, std::count_if(w.begin(), w.end(),
+                                     [&](double v) { return v > c.lower && v < c.upper; }));
+  }
 }
 
 TYPED_TEST(CertificateExport, EmptyInterval) {
@@ -697,6 +703,44 @@ TEST_F(CertificateExportFailures, NoClaimForAnIncompleteWindow) {
     EXPECT_FALSE(sol.report.certificate.passed);
     EXPECT_FALSE(sol.report.certificate_export.written);
     EXPECT_FALSE(fs::exists(dir.path() / "claim"));
+  }
+}
+
+// The solution handed to the export lost a pair, which the certificate cannot know: no claim.
+TEST_F(CertificateExportFailures, NoClaimForPairsThatAreNotThere) {
+  const CsrMatrix<double> a = hs::test::laplacian_2d<double>(20, 21);
+  const hs::ShiftedPencil<double> pencil(a, nullptr);
+  for (const index_t lost : {0, 1}) {
+    const TempDir dir;
+    hs::SolverConfig cfg = nearest(dir.path() / "claim", 1.0, 5);
+    hs::driver::ClaimExport claim(cfg, /*helpers=*/false);
+    const std::string kept = std::exchange(cfg.export_certificate, "");
+    hs::Solution<double> sol = hs::solve<double>(a, nullptr, cfg);
+    ASSERT_TRUE(sol.report.success);
+    const auto cert = sol.report.certificate;
+    cfg.export_certificate = kept;
+    sol.eigenvalues.resize(5 - static_cast<std::size_t>(lost));
+    hs::DenseMatrix<double> x(a.nrows, 5 - lost);
+    for (index_t j = 0; j < x.cols(); ++j) std::copy_n(sol.eigenvectors.col(j), a.nrows, x.col(j));
+    sol.eigenvectors = std::move(x);
+    hs::SolveReport rep;
+    rep.scale = sol.report.scale;
+    hs::driver::PhaseClock clock;
+    hs::driver::Ctx c{cfg, nullptr, rep, clock};
+    auto fac = hs::make_mumps_factorization<double>(hs::driver::factor_options_from(cfg, 1000.0));
+    fac->analyze(pencil, 1.0, -cert.lower);
+    const auto below = [&](double s) {
+      EXPECT_TRUE(fac->factorize(1.0, -s));
+      return fac->inertia().neg;
+    };
+    const index_t lower = below(cert.lower), upper = below(cert.upper);
+    ASSERT_EQ(upper - lower, 5);
+    claim.set_windows({{{cert.lower, lower}, {cert.upper, upper}}}, 5 - lost);
+    claim.finish(c, pencil, fac, sol);
+    EXPECT_EQ(rep.certificate_export.written, lost == 0) << rep.certificate_export.note;
+    if (lost > 0) {
+      EXPECT_NE(rep.certificate_export.note.find("lie in it"), std::string::npos);
+    }
   }
 }
 
