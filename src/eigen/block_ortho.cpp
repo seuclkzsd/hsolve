@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <tuple>
 #include <vector>
 
 #include "eigen/block_lanczos.hpp"
@@ -359,8 +360,12 @@ void BlockOrthonormalizer<T>::column_fallback(T* basis, T* mbasis, index_t k, do
     // direction (R(i, i) = 0 decouples it from W).
     deficient_[i] = 1;
     r(i, i) = T(0);
-    linalg::fill_random(basis + kk * n_, n_, seed, next_stream++);
-    const auto [rb, ra] = orthogonalize_column(basis, mbasis, kk, h.data());
+    double rb = 0.0, ra = 0.0;
+    for (int tries = 0; tries < kRandomTries; ++tries) {
+      linalg::fill_random(basis + kk * n_, n_, seed, next_stream++);
+      std::tie(rb, ra) = orthogonalize_column(basis, mbasis, kk, h.data());
+      if (ra > kRandomMinRatio * rb || !(ra > 0.0)) break;
+    }
     if (!(ra > kRandomMinRatio * rb))
       HS_THROW(InvalidInput, "lanczos_krylov_schur: a random vector lost its M-norm against [D V] ("
                                  << ra << " of " << rb

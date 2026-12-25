@@ -883,6 +883,35 @@ TYPED_TEST(LanczosTyped, InvalidOptionsThrowInvalidInput) {
   EXPECT_LT(gram_deviation<T>(d, nullptr, r.vectors, false), 1e-13);
 }
 
+// The deflated copies of a multiple eigenvalue are the projections of the first run's random
+// vectors. A rerun with the same seed meets these vectors again, inside the span of what it has:
+// that says nothing about b_inner (here: none).
+TYPED_TEST(LanczosTyped, ARandomVectorInsideTheBasisIsReplaced) {
+  using T = TypeParam;
+  std::vector<double> spectrum(26, 0.75);  // 26 copies and 14 others
+  for (int i = 0; i < 14; ++i) spectrum.push_back(0.5 / (1.0 + i));
+  auto op = diagonal_operator<T>(spectrum);
+  for (const index_t block : {1, 2}) {
+    KrylovSchurOptions<T> opt;
+    opt.nev = 4;
+    opt.block_size = block;
+    const auto first = hs::lanczos_krylov_schur<T>(op, nullptr, Which::LargestMagnitude, opt);
+    ASSERT_TRUE(first.converged);
+    for (const index_t again : {1, 2}) {
+      SCOPED_TRACE(std::to_string(block) + " then " + std::to_string(again));
+      KrylovSchurOptions<T> more = opt;
+      more.nev = 30;
+      more.block_size = again;
+      more.deflation = &first.vectors;
+      const auto r = hs::lanczos_krylov_schur<T>(op, nullptr, Which::LargestMagnitude, more);
+      EXPECT_TRUE(r.converged);
+      EXPECT_EQ(std::count_if(r.theta.begin(), r.theta.end(),
+                              [](double v) { return std::abs(v - 0.75) < 1e-12; }),
+                22);
+    }
+  }
+}
+
 TYPED_TEST(LanczosTyped, NumericallyMalformedInputsThrowInvalidInput) {
   // Input errors that only show up in the arithmetic (non-finite blocks or operator values, a
   // b_inner that is not positive definite) are InvalidInput, never Internal.

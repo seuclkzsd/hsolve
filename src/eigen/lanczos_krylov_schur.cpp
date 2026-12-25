@@ -65,6 +65,7 @@
 #include <cstdint>
 #include <limits>
 #include <numeric>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -90,6 +91,7 @@ using lapack::fint;
 using eigen_detail::kBreakdownTol;
 using eigen_detail::kLockTol;
 using eigen_detail::kRandomMinRatio;
+using eigen_detail::kRandomTries;
 using eigen_detail::kStartMinRatio;
 /// Largest accepted |(D^H M D - I)_ij|: D is used as an orthonormal projector basis, so a
 /// noticeably non-orthonormal block would silently corrupt every orthogonalization.
@@ -269,8 +271,12 @@ void ThickRestartLanczos<T>::set_start_vector() {
 
 template <class T>
 void ThickRestartLanczos<T>::set_random_vector(index_t j) {
-  linalg::fill_random(vcol(j), n_, opt_.seed, next_stream_++);
-  const auto [before, after] = orthogonalize(j);
+  double before = 0.0, after = 0.0;
+  for (int tries = 0; tries < kRandomTries; ++tries) {
+    linalg::fill_random(vcol(j), n_, opt_.seed, next_stream_++);
+    std::tie(before, after) = orthogonalize(j);
+    if (after > kRandomMinRatio * before || !(after > 0.0)) break;
+  }
   if (!(after > kRandomMinRatio * before))
     HS_THROW(InvalidInput, "lanczos_krylov_schur: a random vector lost its M-norm against [D V] ("
                                << after << " of " << before

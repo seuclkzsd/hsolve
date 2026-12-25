@@ -34,8 +34,11 @@ constexpr double kLockTol = 4 * kLanczosEps;
 /// M-norm after projecting out D (and the earlier start columns).
 constexpr double kStartMinRatio = 1e-12;
 /// A random vector keeps most of its M-norm against an M-orthonormal basis that leaves room;
-/// losing more than this fraction means that M (b_inner) is not positive definite.
+/// losing more than this fraction kRandomTries times, or all of it at once, means that M (b_inner)
+/// is not positive definite. One vector can be in the span of [D V] with a valid M: a deflation
+/// block that a run with the same seed computed holds the projections of that run's vectors.
 constexpr double kRandomMinRatio = 1e-8;
+constexpr int kRandomTries = 3;
 
 /// Adds the lifetime of the scope to a counter.
 class ScopedTimer {

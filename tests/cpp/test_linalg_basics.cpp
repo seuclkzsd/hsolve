@@ -166,6 +166,73 @@ void divide_and_conquer_ends_on_non_finite_input() {
   }
 }
 
+// The projected problem of a rerun beside eigenvalues of 2^37, on which dsyevd of LAPACK 3.12
+// (OpenBLAS 0.3.34) ends with info = 110: QL takes over, with what was in the matrix before.
+template <class T>
+void ql_takes_over_where_divide_and_conquer_fails() {
+  const std::vector<double> d = {
+      0x1.06251a6aee893p-2,  0x1.0624e5e4dddadp-2,  0x1.e69ab3ff35ca0p-6, 0x1.4ac206e6a9468p-5,
+      0x1.7420a2b81890cp-4,  0x1.1026704a165a0p-4,  0x1.70c0f1aebba14p-4, 0x1.439c7e04ef6bep-3,
+      0x1.82fcf06bb2590p-3,  0x1.b8d1ef22956d4p-5,  0x1.a5e79f7872354p-5, 0x1.148220c98daf2p-3,
+      0x1.952825918d8b0p-5,  -0x1.584815de0c084p-4, 0x1.0b98c750f36f9p-3, 0x1.39b12b6fb9fe4p-3,
+      0x1.41b28672927f1p-3,  0x1.a4407c5dde084p-4,  0x1.b9a20cd775ea6p-4, 0x1.8bb715ddbd2bdp-3,
+      0x1.905924f72d922p-3,  0x1.bc7cfba3bb24cp-5,  0x1.074edfc0b5a14p-3, 0x1.507989d8e5d68p-4,
+      0x1.05d71cb1b6cf3p-2,  0x1.0fcb256511840p-3,  0x1.bb36c724b73d9p-5, -0x1.c7b0884a1763ep-4,
+      0x1.da01d4682a262p-3,  0x1.96fed89fea6d0p-4,  0x1.1572b2333aba3p-3, 0x1.0f3e5a38cf036p-3,
+      -0x1.c6a3d238588e8p-4, 0x1.0624849ef46f1p-2,  0x1.0fcb90006703fp-3, -0x1.c84ca791a2f17p-4};
+  const std::vector<double> e = {0.0,
+                                 -0x1.6cbd003f7f6afp-41,
+                                 0x1.7c6eb5c5bba8bp-9,
+                                 -0x1.80005bb3dddb0p-6,
+                                 -0x1.938808b80b875p-6,
+                                 -0x1.06363778c0f45p-5,
+                                 -0x1.5448c169b1cabp-5,
+                                 -0x1.393c54afc465ap-4,
+                                 0x1.0cd38cdc5cb17p-15,
+                                 -0x1.41005acaac1ecp-10,
+                                 0x1.e40f3d2eac020p-8,
+                                 -0x1.83782a87760e3p-9,
+                                 0x1.0878fde351c41p-4,
+                                 -0x1.30495a23fb74ep-6,
+                                 0x1.13c290c2dd5c8p-14,
+                                 0x1.9d1bd1f323b5ap-4,
+                                 0x1.ac2cdab04bc12p-18,
+                                 0x1.f377d0f93579bp-6,
+                                 -0x1.2e277266a9eb0p-13,
+                                 -0x1.f8ea59d3d5dfbp-5,
+                                 -0x1.183bd48460cf6p-10,
+                                 0x1.d9e514a550f1cp-17,
+                                 0x1.44344e6788c30p-6,
+                                 0x1.cf6efdc546a9ap-8,
+                                 0x1.6386b7d9d49d4p-11,
+                                 0x1.0b8bc07f50c8dp-11,
+                                 -0x1.45415fd9f57f3p-8,
+                                 -0x1.30cdd8a855022p-13,
+                                 0x1.fbcda36f425f1p-5,
+                                 -0x1.ff76441ba157ap-9,
+                                 -0x1.4eea476b95997p-11,
+                                 -0x1.45b2c304594fap-7,
+                                 -0x1.3366c04190e9fp-19,
+                                 0x1.9c518510a9aa5p-12,
+                                 0x1.919c5808aeee5p-16};
+  const auto n = static_cast<int>(d.size());
+  hs::DenseMatrix<T> a(n + 3, n);  // a leading dimension larger than the order
+  a.set_zero();
+  for (int i = 0; i < n; ++i) a(i, i) = T(d[static_cast<std::size_t>(i)]);
+  for (int i = 1; i < n; ++i) a(i, i - 1) = a(i - 1, i) = T(e[static_cast<std::size_t>(i - 1)]);
+  hs::DenseMatrix<T> s = a, square(n, n), vectors(n, n);
+  std::vector<double> w(d.size());
+  ASSERT_NO_THROW(hs::lapack::heevd('L', n, s.data(), n + 3, w.data()));
+  for (int j = 0; j < n; ++j)
+    for (int i = 0; i < n; ++i) square(i, j) = a(i, j), vectors(i, j) = s(i, j);
+  expect_eigenpairs<T>(square, vectors, w, 1.0);
+}
+
+TEST(LinalgLapack, QlTakesOverWhereDivideAndConquerFails) {
+  ql_takes_over_where_divide_and_conquer_fails<double>();
+  ql_takes_over_where_divide_and_conquer_fails<hs::cplx>();
+}
+
 TEST(LinalgLapack, DivideAndConquerEndsOnNonFiniteInput) {
   divide_and_conquer_ends_on_non_finite_input<double>();
   divide_and_conquer_ends_on_non_finite_input<std::complex<double>>();

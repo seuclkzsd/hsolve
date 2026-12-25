@@ -171,11 +171,27 @@ constexpr fint kHeevdMinOrder = 32;
 /// The same above this order: the workspace length of ?syevd would not fit a Fortran INTEGER.
 constexpr fint kHeevdMaxOrder = 32000;
 
+/// The n x n matrix a without its padding, and back.
+template <class T>
+std::unique_ptr<T[]> copy_of(const T* a, fint n, fint lda) {
+  const auto order = static_cast<std::size_t>(n);
+  std::unique_ptr<T[]> kept(new T[order * order]);
+  for (std::size_t j = 0; j < order; ++j) std::copy_n(a + j * lda, order, kept.get() + j * order);
+  return kept;
+}
+template <class T>
+void put_back(const T* kept, T* a, fint n, fint lda) {
+  const auto order = static_cast<std::size_t>(n);
+  for (std::size_t j = 0; j < order; ++j) std::copy_n(kept + j * order, order, a + j * lda);
+}
+
 /// All eigenvalues (ascending, in w) and eigenvectors (overwriting a) of a Hermitian matrix by
 /// divide and conquer (?syevd): for orders of 100 and more several times faster than the implicit
 /// QL iteration of heev('V', ...), with eigenvalues and orthogonality of the same quality. Orders
-/// up to kHeevdMinOrder take heev. Workspace about 2 n^2 scalars, uninitialized (heev: n * block
+/// up to kHeevdMinOrder take heev. Workspace about 3 n^2 scalars, uninitialized (heev: n * block
 /// size); not used where only eigenvalues are wanted (?syevd then does what ?syev does).
+/// Divide and conquer can fail to converge on a finite, strongly graded matrix (seen with 2^37
+/// between its entries); heev solves it from the copy then.
 inline void heevd(char uplo, fint n, double* a, fint lda, double* w) {
   if (n <= kHeevdMinOrder || n > kHeevdMaxOrder) return heev('V', uplo, n, a, lda, w);
   const char jobz = 'V';
@@ -186,8 +202,13 @@ inline void heevd(char uplo, fint n, double* a, fint lda, double* w) {
   liwork = iwq;
   const std::unique_ptr<double[]> work(new double[static_cast<std::size_t>(lwork)]);
   const std::unique_ptr<fint[]> iwork(new fint[static_cast<std::size_t>(liwork)]);
+  const std::unique_ptr<double[]> kept = copy_of(a, n, lda);
   dsyevd_(&jobz, &uplo, &n, a, &lda, w, work.get(), &lwork, iwork.get(), &liwork, &info, 1, 1);
-  if (info != 0) HS_THROW(Internal, "dsyevd failed, info=" << info);
+  if (info < 0) HS_THROW(Internal, "dsyevd failed, info=" << info);
+  if (info > 0) {
+    put_back(kept.get(), a, n, lda);
+    heev(jobz, uplo, n, a, lda, w);
+  }
 }
 inline void heevd(char uplo, fint n, zcplx* a, fint lda, double* w) {
   if (n <= kHeevdMinOrder || n > kHeevdMaxOrder) return heev('V', uplo, n, a, lda, w);
@@ -202,9 +223,14 @@ inline void heevd(char uplo, fint n, zcplx* a, fint lda, double* w) {
   const std::unique_ptr<zcplx[]> work(new zcplx[static_cast<std::size_t>(lwork)]);
   const std::unique_ptr<double[]> rwork(new double[static_cast<std::size_t>(lrwork)]);
   const std::unique_ptr<fint[]> iwork(new fint[static_cast<std::size_t>(liwork)]);
+  const std::unique_ptr<zcplx[]> kept = copy_of(a, n, lda);
   zheevd_(&jobz, &uplo, &n, a, &lda, w, work.get(), &lwork, rwork.get(), &lrwork, iwork.get(),
           &liwork, &info, 1, 1);
-  if (info != 0) HS_THROW(Internal, "zheevd failed, info=" << info);
+  if (info < 0) HS_THROW(Internal, "zheevd failed, info=" << info);
+  if (info > 0) {
+    put_back(kept.get(), a, n, lda);
+    heev(jobz, uplo, n, a, lda, w);
+  }
 }
 
 /// Generalized Hermitian-definite problem A x = lambda B x (itype 1). Returns info:
