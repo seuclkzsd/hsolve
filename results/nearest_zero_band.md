@@ -16,6 +16,7 @@
 
 ## 条件
 
+- 本页只有汇总的数字，逐次运行的原始记录不在本仓库。
 - 节点 c005（2 × Intel Xeon Silver 4314 CPU @ 2.40GHz），2026-12-24；核 16–31、16 线程，
   `tools/run/guard.py --exclusive`，内存上限 32 GiB；release 预设。对照为 1.1.0（5eda722）。
 - 两个版本交替运行（ABBA…）。时间为 `report.json` 的 `time_total_s`：中位数 [最小, 最大]（次数）。每次运行同时记录

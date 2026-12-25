@@ -1,5 +1,7 @@
 # 复厄密矩阵的 LDLᴴ：给 zmumps 打补丁，代替 2n 阶实嵌入
 
+本页只有汇总的数字，逐次运行的原始记录不在本仓库。
+
 条件：双路 Xeon Silver 4314，一个 socket 的 16 核（核 16–31），16 线程，32 GiB，`tools/run/guard.py --exclusive`；GCC 13.4、
 OpenBLAS 0.3.34、MUMPS 5.8.2（默认构建）。对照为 hsolve 1.1.0（5eda722）。每次计时记录同一 socket 上其它程序占用的 CPU；
 「安静」指平均不超过 0.3 核（系统进程本身约 0.1–0.2 核）。排序与块宽都取自动选择。

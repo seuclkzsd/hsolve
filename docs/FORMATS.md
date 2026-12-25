@@ -483,8 +483,8 @@ MPI 实现负责（同一节点内通常为共享内存），hsolve 自身不建
 
 ```json
 {"format": "hsolve-claim", "version": 1, "n": 6728, "complex": true,
- "lower": {"shift": 1.25, "negatives": 6724, "file": "lower.ldl"},
- "upper": {"shift": 2.5, "negatives": 6744, "file": "upper.ldl"},
+ "lower": {"shift": 1.25, "negatives": 3362, "file": "lower.ldl"},
+ "upper": {"shift": 2.5, "negatives": 3372, "file": "upper.ldl"},
  "count": 10, "eigenvalues": "eigenvalues.npy", "eigenvectors": "eigenvectors.npy"}
 ```
 

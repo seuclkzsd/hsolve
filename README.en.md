@@ -232,22 +232,23 @@ hsolve won the First Prize at the 2026 Shanghai Open Source Software Application
 - The certificate rests on counts in double precision. Where a spectrum has huge eigenvalues (1e8 times the wanted ones
   and more, from penalty terms or coefficients of very different size) and B is ill-conditioned as well, rounding can
   change a count; hsolve detects this and corrects the count, or reports `passed = false` where it cannot be sure
-  ([DESIGN](docs/DESIGN.md) §3.6-8b). It measures the rounding errors it judges by; they are not a rigorous bound. For a
-  proof that does not depend on them, export the claim and give it to an independent checker. With a condition number of
+  ([DESIGN](docs/DESIGN.md) §3.6-8b). It measures the rounding errors it judges by; they are not a rigorous bound. A
+  proof that does not depend on them needs the exported certificate ([FORMATS](docs/FORMATS.md) §6) and a checker written
+  for that format; this repository only has `tools.eval.check_claim`, which tests the files for consistency and proves nothing. With a condition number of
   the diagonally scaled B above about 1e8, a positive definite B can be taken for indefinite; there is no certificate then.
 - Beside huge eigenvalues the wanted ones are only as accurate as about `tol` times the scale of the spectrum, whatever their
   own size. Where a penalty term reaches about 1e14 |σ|, its own rounding is as large as the distances from σ, and `nearest`
-  can exchange the k-th nearest eigenvalue for one a little farther away and still report success (68 of about 4500 such
-  small random problems; 1.1.0: 84). It was not seen with penalties below 1e12 |σ|; eliminating the constrained
-  unknowns avoids it altogether. Where a warning or the certificate's `note` says that the eigenvalues in a range are numerically
+  can exchange the k-th nearest eigenvalue for one a little farther away and still report success (68 of 4500 small random
+  problems, 1.1.0: 84; n = 35–89, penalties of 6e11 to 1e18 |σ|, median 2e14). Eliminating the constrained unknowns
+  avoids it altogether. Where a warning or the certificate's `note` says that the eigenvalues in a range are numerically
   equal, any of them may be returned.
 - Only Hermitian problems are solved; non-Hermitian input (e.g. complex symmetric PML) is rejected.
 - The native LDLᴴ of complex Hermitian matrices covers full-rank factorizations in double precision on the CPU; single
   precision, BLR, `--gpu on` and an unpatched MUMPS (`HS_MUMPS=env`) still go through a real symmetric embedding of order
   2n, with about twice the memory and flops.
 - The certificate needs two extra factorizations per round: in the 5 scenarios where hsolve is slower than tuned SLEPc
-  it takes 17–57% of hsolve's time. The figures of one of them, the Bloch cell (n ≈ 1e5, 0.65× the speed of tuned SLEPc),
-  were measured with 1.1.0 and the 2n real embedding and have not been measured again with the native LDLᴴ
+  it takes 17–57% of hsolve's time. The figures of the two complex Hermitian ones, Bloch cells (n ≈ 1e4 and 1e5, 0.90×
+  and 0.65× the speed of tuned SLEPc), were measured with 0.9.0 and the 2n real embedding, and not again with the native LDLᴴ
   ([hermitian_ldlh.md](results/hermitian_ldlh.md)).
 - Validated on Linux x86-64; the SIMD kernels of the BLAS hook target AVX-512 / AVX2 and other CPUs use the portable
   path (aarch64 validation: roadmap 2027Q1).

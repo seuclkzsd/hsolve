@@ -1,0 +1,2224 @@
+{
+ "tag": "regress-after-1.1",
+ "cores": "16-31",
+ "ncores": 16,
+ "solvers": [
+  "hsolve"
+ ],
+ "slepc_profile": "default",
+ "slepc_ranks": 1,
+ "reps": 1,
+ "target_override": null,
+ "evaluated": true,
+ "rows": [
+  {
+   "case": "cav2d-rect-pert-1e5",
+   "n": 99459,
+   "problem": "GHEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.1418291824280898,
+    "k": 6
+   },
+   "target_desc": "k=6 @ 0.1418",
+   "k": 6,
+   "norms": {
+    "norm2_a": 3556.668286572622,
+    "norm2_b": 1.9972039452314632,
+    "scale": 1780.8237837024835,
+    "time_s": 0.2811720073223114
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.34852868300000006,
+     "solver_s_min": 0.34852868300000006,
+     "solver_s_max": 0.34852868300000006,
+     "solver_s_all": [
+      0.34852868300000006
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.708,
+     "peak_rss_gib": 0.245,
+     "solver_peak_gib": 0.24537277221679688,
+     "max_eta": 5.548473930425393e-12,
+     "completeness": [
+      "consistent"
+     ],
+     "pairs": 6,
+     "phases": {
+      "analysis_s": 0.027953128,
+      "numeric_s": 0.102293421,
+      "factorizations": 3.0,
+      "solves": 30.0,
+      "solve_s": 0.07291394799999998,
+      "ortho_s": null,
+      "iterate_s": 0.12343423599999999,
+      "verify_s": 0.071639073
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "cav2d-square-1e4",
+   "n": 9976,
+   "problem": "GHEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.3445674641656483,
+    "k": 7
+   },
+   "target_desc": "k=7 @ 0.3446",
+   "k": 7,
+   "norms": {
+    "norm2_a": 403.5813280966469,
+    "norm2_b": 1.0000000000000004,
+    "scale": 403.58132809664676,
+    "time_s": 0.15191875398159027
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.08960236400000002,
+     "solver_s_min": 0.08960236400000002,
+     "solver_s_max": 0.08960236400000002,
+     "solver_s_all": [
+      0.08960236400000002
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.166,
+     "peak_rss_gib": 0.111,
+     "solver_peak_gib": 0.11101531982421875,
+     "max_eta": 3.723264090153821e-11,
+     "completeness": [
+      "consistent"
+     ],
+     "pairs": 7,
+     "phases": {
+      "analysis_s": 0.003885888,
+      "numeric_s": 0.038468495000000005,
+      "factorizations": 3.0,
+      "solves": 30.0,
+      "solve_s": 0.013494178999999999,
+      "ortho_s": null,
+      "iterate_s": 0.033540634,
+      "verify_s": 0.006636068999999993
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "ss-2cubes_sphere",
+   "n": 101492,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 283812833.11766344,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 2.838e+08",
+   "k": 10,
+   "norms": {
+    "norm2_a": 28274884672.535225,
+    "norm2_b": 1.0,
+    "scale": 28274884672.535225,
+    "time_s": 0.13722464442253113
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 3.0504156050000004,
+     "solver_s_min": 3.0504156050000004,
+     "solver_s_max": 3.0504156050000004,
+     "solver_s_all": [
+      3.0504156050000004
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 3.277,
+     "peak_rss_gib": 0.761,
+     "solver_peak_gib": 0.7605628967285156,
+     "max_eta": 1.6781728693721949e-12,
+     "completeness": [
+      "unknown"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 0.338932286,
+      "numeric_s": 1.7925543849999999,
+      "factorizations": 3.0,
+      "solves": 88.0,
+      "solve_s": 0.6097387559999999,
+      "ortho_s": null,
+      "iterate_s": 0.7150011759999999,
+      "verify_s": 0.04119304499999987
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "ss-3dspectralwave2",
+   "n": 292008,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.0,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 0",
+   "k": 10,
+   "norms": {
+    "norm2_a": 69.06486650097216,
+    "norm2_b": 1.0,
+    "scale": 69.06486650097216,
+    "time_s": 3.623297393321991
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 77.136261458,
+     "solver_s_min": 77.136261458,
+     "solver_s_max": 77.136261458,
+     "solver_s_all": [
+      77.136261458
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 77.974,
+     "peak_rss_gib": 9.696,
+     "solver_peak_gib": 9.69610595703125,
+     "max_eta": 2.6656997384356666e-12,
+     "completeness": [
+      "unknown"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 2.49418779,
+      "numeric_s": 61.597353984,
+      "factorizations": 3.0,
+      "solves": 120.0,
+      "solve_s": 10.267162543000001,
+      "ortho_s": null,
+      "iterate_s": 11.304812237999997,
+      "verify_s": 0.567384744000003
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "ss-ge87h76",
+   "n": 112985,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.0,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 0",
+   "k": 10,
+   "norms": {
+    "norm2_a": 32.764092616342225,
+    "norm2_b": 1.0,
+    "scale": 32.764092616342225,
+    "time_s": 2.904444083571434
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 50.759034969,
+     "solver_s_min": 50.759034969,
+     "solver_s_max": 50.759034969,
+     "solver_s_all": [
+      50.759034969
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 51.154,
+     "peak_rss_gib": 6.922,
+     "solver_peak_gib": 6.922267913818359,
+     "max_eta": 8.39074198345194e-12,
+     "completeness": [
+      "unknown"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 1.770641523,
+      "numeric_s": 43.227579442,
+      "factorizations": 3.0,
+      "solves": 120.0,
+      "solve_s": 4.639876289999999,
+      "ortho_s": null,
+      "iterate_s": 4.771534319000001,
+      "verify_s": 0.06161063399999911
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "ss-helm3d01",
+   "n": 32226,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.0,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 0",
+   "k": 10,
+   "norms": {
+    "norm2_a": 0.5052177050451374,
+    "norm2_b": 1.0,
+    "scale": 0.5052177050451374,
+    "time_s": 0.049286916851997375
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.951323389,
+     "solver_s_min": 0.951323389,
+     "solver_s_max": 0.951323389,
+     "solver_s_all": [
+      0.951323389
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 1.076,
+     "peak_rss_gib": 0.17,
+     "solver_peak_gib": 0.17020034790039062,
+     "max_eta": 9.594526456238378e-12,
+     "completeness": [
+      "consistent"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 0.100056372,
+      "numeric_s": 0.5306745749999999,
+      "factorizations": 3.0,
+      "solves": 72.0,
+      "solve_s": 0.15369056099999998,
+      "ortho_s": null,
+      "iterate_s": 0.18452693200000003,
+      "verify_s": 0.019190065000000006
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "ss-qa8fk-qa8fm",
+   "n": 66127,
+   "problem": "GHEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 12.823277405538153,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 12.82",
+   "k": 10,
+   "norms": {
+    "norm2_a": 0.39275168912627667,
+    "norm2_b": 0.0009464304222444833,
+    "scale": 414.9821052823474,
+    "time_s": 1.3166470229625702
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 1.413919806,
+     "solver_s_min": 1.413919806,
+     "solver_s_max": 1.413919806,
+     "solver_s_all": [
+      1.413919806
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 1.615,
+     "peak_rss_gib": 0.514,
+     "solver_peak_gib": 0.5138320922851562,
+     "max_eta": 2.7198892029455514e-11,
+     "completeness": [
+      "consistent"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 0.206458482,
+      "numeric_s": 0.541841309,
+      "factorizations": 3.0,
+      "solves": 84.0,
+      "solve_s": 0.34057998199999995,
+      "ortho_s": null,
+      "iterate_s": 0.4370121450000001,
+      "verify_s": 0.05271577799999999
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "ss-si34h36",
+   "n": 97569,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.0,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 0",
+   "k": 10,
+   "norms": {
+    "norm2_a": 42.93955383171024,
+    "norm2_b": 1.0,
+    "scale": 42.93955383171024,
+    "time_s": 1.2844430953264236
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 37.27814069,
+     "solver_s_min": 37.27814069,
+     "solver_s_max": 37.27814069,
+     "solver_s_all": [
+      37.27814069
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 37.559,
+     "peak_rss_gib": 5.322,
+     "solver_peak_gib": 5.322460174560547,
+     "max_eta": 3.4229148568568183e-12,
+     "completeness": [
+      "unknown"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 1.16068715,
+      "numeric_s": 32.415125862,
+      "factorizations": 3.0,
+      "solves": 96.0,
+      "solve_s": 2.9158298200000003,
+      "ortho_s": null,
+      "iterate_s": 2.998358306,
+      "verify_s": 0.049147136999998065
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "ss-tem152078",
+   "n": 152078,
+   "problem": "GHEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 170394601795980.1,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 1.704e+14",
+   "k": 10,
+   "norms": {
+    "norm2_a": 32912180.553050887,
+    "norm2_b": 3.312650708022082,
+    "scale": 9935300.59578847,
+    "time_s": 0.7975209206342697
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 4.056043134,
+     "solver_s_min": 4.056043134,
+     "solver_s_max": 4.056043134,
+     "solver_s_all": [
+      4.056043134
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 4.795,
+     "peak_rss_gib": 1.251,
+     "solver_peak_gib": 1.2507514953613281,
+     "max_eta": 1.4479230027716728e-15,
+     "completeness": [
+      "unknown"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 0.405086231,
+      "numeric_s": 2.0961143069999997,
+      "factorizations": 4.0,
+      "solves": 60.0,
+      "solve_s": 0.605420942,
+      "ortho_s": null,
+      "iterate_s": 0.8654742950000001,
+      "verify_s": 0.26296082000000087
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "ss-tem27623",
+   "n": 27623,
+   "problem": "GHEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 58901586965876.016,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 5.89e+13",
+   "k": 10,
+   "norms": {
+    "norm2_a": 17372369.281070787,
+    "norm2_b": 3.486485078002236,
+    "scale": 4982774.597453661,
+    "time_s": 0.07352684438228607
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.537680187,
+     "solver_s_min": 0.537680187,
+     "solver_s_max": 0.537680187,
+     "solver_s_all": [
+      0.537680187
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.769,
+     "peak_rss_gib": 0.226,
+     "solver_peak_gib": 0.2258148193359375,
+     "max_eta": 4.862467454477395e-15,
+     "completeness": [
+      "consistent"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 0.082618623,
+      "numeric_s": 0.254120381,
+      "factorizations": 4.0,
+      "solves": 64.0,
+      "solve_s": 0.08343471300000001,
+      "ortho_s": null,
+      "iterate_s": 0.10659750000000001,
+      "verify_s": 0.019481311999999973
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "syn-ghep-multiplicity-real-1e4",
+   "n": 10000,
+   "problem": "GHEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.5066965037907644,
+    "k": 22
+   },
+   "target_desc": "k=22 @ 0.5067",
+   "k": 22,
+   "norms": {
+    "norm2_a": 660.588971685881,
+    "norm2_b": 1098.814139731976,
+    "scale": 0.6011835375971888,
+    "time_s": 0.06440335512161255
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.121894037,
+     "solver_s_min": 0.121894037,
+     "solver_s_max": 0.121894037,
+     "solver_s_all": [
+      0.121894037
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.235,
+     "peak_rss_gib": 0.087,
+     "solver_peak_gib": 0.08697128295898438,
+     "max_eta": 1.856959695779989e-11,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 22,
+     "phases": {
+      "analysis_s": 0.016295454,
+      "numeric_s": 0.027698294000000002,
+      "factorizations": 4.0,
+      "solves": 108.0,
+      "solve_s": 0.019088663999999998,
+      "ortho_s": null,
+      "iterate_s": 0.039910961,
+      "verify_s": 0.01711891799999999
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 1.202685009994068e-15
+    }
+   }
+  },
+  {
+   "case": "syn-ghep-near-singular-real-1e5",
+   "n": 100000,
+   "problem": "GHEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.30005403062577984,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 0.3001",
+   "k": 10,
+   "norms": {
+    "norm2_a": 795.674450979828,
+    "norm2_b": 1145.5353924114575,
+    "scale": 0.6945874010098108,
+    "time_s": 0.4362410455942154
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.923091488,
+     "solver_s_min": 0.923091488,
+     "solver_s_max": 0.923091488,
+     "solver_s_all": [
+      0.923091488
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 1.205,
+     "peak_rss_gib": 0.316,
+     "solver_peak_gib": 0.3164215087890625,
+     "max_eta": 9.004148864128412e-12,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 0.157974557,
+      "numeric_s": 0.25630268100000003,
+      "factorizations": 5.0,
+      "solves": 84.0,
+      "solve_s": 0.143135198,
+      "ortho_s": null,
+      "iterate_s": 0.262798798,
+      "verify_s": 0.09565679900000013
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 4.464414914061154e-16
+    }
+   }
+  },
+  {
+   "case": "syn-ghep-zero-cluster-complex-1e4",
+   "n": 10000,
+   "problem": "GHEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.0,
+    "k": 26
+   },
+   "target_desc": "k=26 @ 0",
+   "k": 26,
+   "norms": {
+    "norm2_a": 65.4494903077442,
+    "norm2_b": 116.02279340407853,
+    "scale": 0.5641088995314903,
+    "time_s": 0.05842161178588867
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.22571589999999997,
+     "solver_s_min": 0.22571589999999997,
+     "solver_s_max": 0.22571589999999997,
+     "solver_s_all": [
+      0.22571589999999997
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.403,
+     "peak_rss_gib": 0.133,
+     "solver_peak_gib": 0.13289642333984375,
+     "max_eta": 2.89349137587295e-11,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 26,
+     "phases": {
+      "analysis_s": 0.017693228,
+      "numeric_s": 0.032914824,
+      "factorizations": 3.0,
+      "solves": 92.0,
+      "solve_s": 0.029406735000000007,
+      "ortho_s": null,
+      "iterate_s": 0.070454841,
+      "verify_s": 0.05051399200000002
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 8.91658896351226e-17
+    }
+   }
+  },
+  {
+   "case": "syn-lap2d-100",
+   "n": 10000,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.0,
+    "k": 12
+   },
+   "target_desc": "k=12 @ 0",
+   "k": 12,
+   "norms": {
+    "norm2_a": 7.375621684943231,
+    "norm2_b": 1.0,
+    "scale": 7.375621684943231,
+    "time_s": 0.13302719593048096
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.052621593999999994,
+     "solver_s_min": 0.052621593999999994,
+     "solver_s_max": 0.052621593999999994,
+     "solver_s_all": [
+      0.052621593999999994
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.12,
+     "peak_rss_gib": 0.083,
+     "solver_peak_gib": 0.08333587646484375,
+     "max_eta": 2.4539875930649348e-11,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 12,
+     "phases": {
+      "analysis_s": 0.003711005,
+      "numeric_s": 0.015749877,
+      "factorizations": 3.0,
+      "solves": 80.0,
+      "solve_s": 0.012918787,
+      "ortho_s": null,
+      "iterate_s": 0.025850170999999998,
+      "verify_s": 0.0036558769999999975
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 3.092594024618499e-17
+    }
+   }
+  },
+  {
+   "case": "syn-lap3d-22",
+   "n": 10648,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.0,
+    "k": 12
+   },
+   "target_desc": "k=12 @ 0",
+   "k": 12,
+   "norms": {
+    "norm2_a": 9.98696461627406,
+    "norm2_b": 1.0,
+    "scale": 9.98696461627406,
+    "time_s": 0.057499468326568604
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.22875550099999997,
+     "solver_s_min": 0.22875550099999997,
+     "solver_s_max": 0.22875550099999997,
+     "solver_s_all": [
+      0.22875550099999997
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.317,
+     "peak_rss_gib": 0.106,
+     "solver_peak_gib": 0.10618209838867188,
+     "max_eta": 2.5026061073261643e-12,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 12,
+     "phases": {
+      "analysis_s": 0.029354799,
+      "numeric_s": 0.135632412,
+      "factorizations": 3.0,
+      "solves": 72.0,
+      "solve_s": 0.033594051,
+      "ortho_s": null,
+      "iterate_s": 0.044728988,
+      "verify_s": 0.004960498000000042
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 5.497102435113393e-17
+    }
+   }
+  },
+  {
+   "case": "syn-lap3d-aniso-1e5",
+   "n": 97200,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.0,
+    "k": 12
+   },
+   "target_desc": "k=12 @ 0",
+   "k": 12,
+   "norms": {
+    "norm2_a": 11.227061262686968,
+    "norm2_b": 1.0,
+    "scale": 11.227061262686968,
+    "time_s": 0.538816511631012
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 2.555044622,
+     "solver_s_min": 2.555044622,
+     "solver_s_max": 2.555044622,
+     "solver_s_all": [
+      2.555044622
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 2.724,
+     "peak_rss_gib": 0.521,
+     "solver_peak_gib": 0.5211334228515625,
+     "max_eta": 7.91739205554995e-12,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 12,
+     "phases": {
+      "analysis_s": 0.187532122,
+      "numeric_s": 1.511472125,
+      "factorizations": 3.0,
+      "solves": 88.0,
+      "solve_s": 0.580110513,
+      "ortho_s": null,
+      "iterate_s": 0.6769416369999999,
+      "verify_s": 0.04013248000000064
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 5.124714001198946e-17
+    }
+   }
+  },
+  {
+   "case": "syn-mem125-46",
+   "n": 97336,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.0,
+    "k": 15
+   },
+   "target_desc": "k=15 @ 0",
+   "k": 15,
+   "norms": {
+    "norm2_a": 5.147056223404051,
+    "norm2_b": 1.0,
+    "scale": 5.147056223404051,
+    "time_s": 1.9122930765151978
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 12.591553859,
+     "solver_s_min": 12.591553859,
+     "solver_s_max": 12.591553859,
+     "solver_s_all": [
+      12.591553859
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 12.897,
+     "peak_rss_gib": 2.466,
+     "solver_peak_gib": 2.4655189514160156,
+     "max_eta": 1.1998999995730698e-11,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 15,
+     "phases": {
+      "analysis_s": 1.312324536,
+      "numeric_s": 9.004121969,
+      "factorizations": 3.0,
+      "solves": 136.0,
+      "solve_s": 1.6417754479999997,
+      "ortho_s": null,
+      "iterate_s": 1.7767889720000003,
+      "verify_s": 0.08719323000000068
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 7.408331518465651e-17
+    }
+   }
+  },
+  {
+   "case": "syn-mem27-46",
+   "n": 97336,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.0,
+    "k": 12
+   },
+   "target_desc": "k=12 @ 0",
+   "k": 12,
+   "norms": {
+    "norm2_a": 3.5749267760351433,
+    "norm2_b": 1.0,
+    "scale": 3.5749267760351433,
+    "time_s": 0.8961858302354813
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 1.9642479069999998,
+     "solver_s_min": 1.9642479069999998,
+     "solver_s_max": 1.9642479069999998,
+     "solver_s_all": [
+      1.9642479069999998
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 2.176,
+     "peak_rss_gib": 0.805,
+     "solver_peak_gib": 0.805267333984375,
+     "max_eta": 1.4076277403983314e-12,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 12,
+     "phases": {
+      "analysis_s": 0.282529249,
+      "numeric_s": 1.302076726,
+      "factorizations": 3.0,
+      "solves": 48.0,
+      "solve_s": 0.212751171,
+      "ortho_s": null,
+      "iterate_s": 0.24353739200000002,
+      "verify_s": 0.03893866299999982
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 1.6854973545696273e-17
+    }
+   }
+  },
+  {
+   "case": "syn-multiplicity-complex-1e4",
+   "n": 10000,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.42509868121178074,
+    "k": 14
+   },
+   "target_desc": "k=14 @ 0.4251",
+   "k": 14,
+   "norms": {
+    "norm2_a": 0.9996897572478278,
+    "norm2_b": 1.0,
+    "scale": 0.9996897572478278,
+    "time_s": 0.23028676211833954
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.199704558,
+     "solver_s_min": 0.199704558,
+     "solver_s_max": 0.199704558,
+     "solver_s_all": [
+      0.199704558
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 1.523,
+     "peak_rss_gib": 0.128,
+     "solver_peak_gib": 0.1281890869140625,
+     "max_eta": 1.2020411031654037e-12,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 14,
+     "phases": {
+      "analysis_s": 0.012520789,
+      "numeric_s": 0.04752793600000001,
+      "factorizations": 3.0,
+      "solves": 88.0,
+      "solve_s": 0.045960726,
+      "ortho_s": null,
+      "iterate_s": 0.08791990899999999,
+      "verify_s": 0.027759155000000056
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 7.402856134314608e-16
+    }
+   }
+  },
+  {
+   "case": "syn-multiplicity-real-1e4",
+   "n": 10000,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.42509868121178074,
+    "k": 14
+   },
+   "target_desc": "k=14 @ 0.4251",
+   "k": 14,
+   "norms": {
+    "norm2_a": 0.9996897572464276,
+    "norm2_b": 1.0,
+    "scale": 0.9996897572464276,
+    "time_s": 0.20333756506443024
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.184208435,
+     "solver_s_min": 0.184208435,
+     "solver_s_max": 0.184208435,
+     "solver_s_all": [
+      0.184208435
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.318,
+     "peak_rss_gib": 0.088,
+     "solver_peak_gib": 0.08771514892578125,
+     "max_eta": 4.876509652251685e-12,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 14,
+     "phases": {
+      "analysis_s": 0.019939914,
+      "numeric_s": 0.055493671,
+      "factorizations": 3.0,
+      "solves": 88.0,
+      "solve_s": 0.034053193,
+      "ortho_s": null,
+      "iterate_s": 0.06502637199999999,
+      "verify_s": 0.00940401400000001
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 7.013232127252311e-16
+    }
+   }
+  },
+  {
+   "case": "syn-near-singular-complex-1e4",
+   "n": 10000,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.30005641963952956,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 0.3001",
+   "k": 10,
+   "norms": {
+    "norm2_a": 0.9999213754327434,
+    "norm2_b": 1.0,
+    "scale": 0.9999213754327434,
+    "time_s": 0.31401459872722626
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.22341684900000003,
+     "solver_s_min": 0.22341684900000003,
+     "solver_s_max": 0.22341684900000003,
+     "solver_s_all": [
+      0.22341684900000003
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 4.935,
+     "peak_rss_gib": 0.134,
+     "solver_peak_gib": 0.13350296020507812,
+     "max_eta": 4.7429975038794444e-12,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 0.019783136,
+      "numeric_s": 0.056731061,
+      "factorizations": 4.0,
+      "solves": 76.0,
+      "solve_s": 0.02560305,
+      "ortho_s": null,
+      "iterate_s": 0.053862463,
+      "verify_s": 0.01809237199999998
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 1.2815876934348828e-16
+    }
+   }
+  },
+  {
+   "case": "syn-near-singular-complex-1e5",
+   "n": 100000,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.2999936660991032,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 0.3",
+   "k": 10,
+   "norms": {
+    "norm2_a": 0.999997574443279,
+    "norm2_b": 1.0,
+    "scale": 0.999997574443279,
+    "time_s": 35.21603448688984
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 1.2787784579999997,
+     "solver_s_min": 1.2787784579999997,
+     "solver_s_max": 1.2787784579999997,
+     "solver_s_all": [
+      1.2787784579999997
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 1.67,
+     "peak_rss_gib": 0.417,
+     "solver_peak_gib": 0.41689300537109375,
+     "max_eta": 2.268437269147322e-11,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 0.122226882,
+      "numeric_s": 0.38657385,
+      "factorizations": 4.0,
+      "solves": 76.0,
+      "solve_s": 0.236360921,
+      "ortho_s": null,
+      "iterate_s": 0.43418739100000003,
+      "verify_s": 0.1799632519999999
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 4.270303587581421e-16
+    }
+   }
+  },
+  {
+   "case": "syn-near-singular-real-1e4",
+   "n": 10000,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.30005641963952956,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 0.3001",
+   "k": 10,
+   "norms": {
+    "norm2_a": 0.9999213754336769,
+    "norm2_b": 1.0,
+    "scale": 0.9999213754336769,
+    "time_s": 0.2377576380968094
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.099743882,
+     "solver_s_min": 0.099743882,
+     "solver_s_max": 0.099743882,
+     "solver_s_all": [
+      0.099743882
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.166,
+     "peak_rss_gib": 0.119,
+     "solver_peak_gib": 0.11887741088867188,
+     "max_eta": 7.73779550459521e-12,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 0.015361328,
+      "numeric_s": 0.030984992,
+      "factorizations": 4.0,
+      "solves": 76.0,
+      "solve_s": 0.014341922000000002,
+      "ortho_s": null,
+      "iterate_s": 0.028846301999999997,
+      "verify_s": 0.0038647210000000015
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 1.2806989564269563e-16
+    }
+   }
+  },
+  {
+   "case": "syn-wide-range-complex-1e4",
+   "n": 10000,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 1.0,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 1",
+   "k": 10,
+   "norms": {
+    "norm2_a": 998752.4709125722,
+    "norm2_b": 1.0,
+    "scale": 998752.4709125722,
+    "time_s": 0.06876437366008759
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.19456488999999996,
+     "solver_s_min": 0.19456488999999996,
+     "solver_s_max": 0.19456488999999996,
+     "solver_s_all": [
+      0.19456488999999996
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.317,
+     "peak_rss_gib": 0.134,
+     "solver_peak_gib": 0.13409042358398438,
+     "max_eta": 3.736408233830577e-11,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 0.030270064,
+      "numeric_s": 0.038372216,
+      "factorizations": 3.0,
+      "solves": 60.0,
+      "solve_s": 0.022486890999999995,
+      "ortho_s": null,
+      "iterate_s": 0.04580371500000001,
+      "verify_s": 0.017995828999999977
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 1.5562521341395014e-21
+    }
+   }
+  },
+  {
+   "case": "syn-wide-range-real-1e4",
+   "n": 10000,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 1.0,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 1",
+   "k": 10,
+   "norms": {
+    "norm2_a": 998752.4709121296,
+    "norm2_b": 1.0,
+    "scale": 998752.4709121296,
+    "time_s": 0.05586211383342743
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.093179141,
+     "solver_s_min": 0.093179141,
+     "solver_s_max": 0.093179141,
+     "solver_s_all": [
+      0.093179141
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.316,
+     "peak_rss_gib": 0.09,
+     "solver_peak_gib": 0.08962631225585938,
+     "max_eta": 2.367370349923507e-11,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 0.011951246,
+      "numeric_s": 0.031688238,
+      "factorizations": 3.0,
+      "solves": 60.0,
+      "solve_s": 0.013207552999999999,
+      "ortho_s": null,
+      "iterate_s": 0.026541509999999997,
+      "verify_s": 0.005529477000000008
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 1.333930399676846e-21
+    }
+   }
+  },
+  {
+   "case": "syn-zero-cluster-complex-1e4",
+   "n": 10000,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.0,
+    "k": 20
+   },
+   "target_desc": "k=20 @ 0",
+   "k": 20,
+   "norms": {
+    "norm2_a": 0.9999156929374191,
+    "norm2_b": 1.0,
+    "scale": 0.9999156929374191,
+    "time_s": 0.23223580420017242
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.24980560599999999,
+     "solver_s_min": 0.24980560599999999,
+     "solver_s_max": 0.24980560599999999,
+     "solver_s_all": [
+      0.24980560599999999
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.435,
+     "peak_rss_gib": 0.155,
+     "solver_peak_gib": 0.15446090698242188,
+     "max_eta": 1.5284378470265363e-11,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 20,
+     "phases": {
+      "analysis_s": 0.01235192,
+      "numeric_s": 0.08212623899999999,
+      "factorizations": 7.0,
+      "solves": 132.0,
+      "solve_s": 0.040452006,
+      "ortho_s": null,
+      "iterate_s": 0.074273161,
+      "verify_s": 0.022240412999999938
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 4.044328156501377e-17
+    }
+   }
+  },
+  {
+   "case": "syn-zero-cluster-real-1e4",
+   "n": 10000,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.0,
+    "k": 20
+   },
+   "target_desc": "k=20 @ 0",
+   "k": 20,
+   "norms": {
+    "norm2_a": 0.9999156929282741,
+    "norm2_b": 1.0,
+    "scale": 0.9999156929282741,
+    "time_s": 0.26541729271411896
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.154435022,
+     "solver_s_min": 0.154435022,
+     "solver_s_max": 0.154435022,
+     "solver_s_all": [
+      0.154435022
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.234,
+     "peak_rss_gib": 0.098,
+     "solver_peak_gib": 0.09762954711914062,
+     "max_eta": 1.497829845367591e-11,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 20,
+     "phases": {
+      "analysis_s": 0.014749074,
+      "numeric_s": 0.043627101,
+      "factorizations": 6.0,
+      "solves": 132.0,
+      "solve_s": 0.030414779,
+      "ortho_s": null,
+      "iterate_s": 0.04964430699999999,
+      "verify_s": 0.010783315000000009
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 5.900041278217387e-17
+    }
+   }
+  },
+  {
+   "case": "syn-zero-cluster-real-1e5",
+   "n": 100000,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 0.0,
+    "k": 21
+   },
+   "target_desc": "k=21 @ 0",
+   "k": 21,
+   "norms": {
+    "norm2_a": 0.9999954571232647,
+    "norm2_b": 1.0,
+    "scale": 0.9999954571232647,
+    "time_s": 5.152082085609436
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 1.188494183,
+     "solver_s_min": 1.188494183,
+     "solver_s_max": 1.188494183,
+     "solver_s_all": [
+      1.188494183
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 1.47,
+     "peak_rss_gib": 0.327,
+     "solver_peak_gib": 0.3268852233886719,
+     "max_eta": 4.798390130567338e-13,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 21,
+     "phases": {
+      "analysis_s": 0.114094121,
+      "numeric_s": 0.34950680600000006,
+      "factorizations": 8.0,
+      "solves": 152.0,
+      "solve_s": 0.22399560800000004,
+      "ortho_s": null,
+      "iterate_s": 0.328488232,
+      "verify_s": 0.09969383800000015
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 7.59164540891151e-17
+    }
+   }
+  },
+  {
+   "case": "wg-halfslab-1e4",
+   "n": 9801,
+   "problem": "GHIEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": -1.2767627248516211,
+    "k": 23
+   },
+   "target_desc": "k=23 @ -1.277",
+   "k": 23,
+   "norms": {
+    "norm2_a": 299.45207920237664,
+    "norm2_b": 8.973837343665561,
+    "scale": 33.36945698194022,
+    "time_s": 0.1833924949169159
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.142889282,
+     "solver_s_min": 0.142889282,
+     "solver_s_max": 0.142889282,
+     "solver_s_all": [
+      0.142889282
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.211,
+     "peak_rss_gib": 0.083,
+     "solver_peak_gib": 0.082794189453125,
+     "max_eta": 1.17412460070351e-13,
+     "completeness": [
+      "consistent"
+     ],
+     "pairs": 23,
+     "phases": {
+      "analysis_s": 0.013058231,
+      "numeric_s": 0.018392555,
+      "factorizations": 1.0,
+      "solves": 59.0,
+      "solve_s": 0.06490472300000001,
+      "ortho_s": null,
+      "iterate_s": 0.083964377,
+      "verify_s": 0.010557268999999984
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "wg-halfslab-1e5",
+   "n": 99225,
+   "problem": "GHIEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": -1.144438215129414,
+    "k": 28
+   },
+   "target_desc": "k=28 @ -1.144",
+   "k": 28,
+   "norms": {
+    "norm2_a": 2995.1321197486404,
+    "norm2_b": 8.997376215050135,
+    "scale": 332.88950558037226,
+    "time_s": 2.513226568698883
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 1.083412512,
+     "solver_s_min": 1.083412512,
+     "solver_s_max": 1.083412512,
+     "solver_s_all": [
+      1.083412512
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 1.205,
+     "peak_rss_gib": 0.361,
+     "solver_peak_gib": 0.3612709045410156,
+     "max_eta": 3.9181617382504154e-13,
+     "completeness": [
+      "consistent"
+     ],
+     "pairs": 28,
+     "phases": {
+      "analysis_s": 0.049870645,
+      "numeric_s": 0.234821491,
+      "factorizations": 1.0,
+      "solves": 96.0,
+      "solve_s": 0.389804961,
+      "ortho_s": null,
+      "iterate_s": 0.645624015,
+      "verify_s": 0.09927347999999989
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "wg-square-1e3",
+   "n": 961,
+   "problem": "GHIEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": -0.5194246660288323,
+    "k": 18
+   },
+   "target_desc": "k=18 @ -0.5194",
+   "k": 18,
+   "norms": {
+    "norm2_a": 30.25500656433522,
+    "norm2_b": 8.794345105764984,
+    "scale": 3.440279657038028,
+    "time_s": 0.11548767983913422
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.18632782600000003,
+     "solver_s_min": 0.18632782600000003,
+     "solver_s_max": 0.18632782600000003,
+     "solver_s_all": [
+      0.18632782600000003
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.266,
+     "peak_rss_gib": 0.038,
+     "solver_peak_gib": 0.03794097900390625,
+     "max_eta": 2.575391253353811e-15,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 18,
+     "phases": {
+      "analysis_s": 0.002606962,
+      "numeric_s": 0.08507507,
+      "factorizations": 1.0,
+      "solves": 57.0,
+      "solve_s": 0.041516219,
+      "ortho_s": null,
+      "iterate_s": 0.06400839700000001,
+      "verify_s": 0.004819920999999998
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 1.6469371441209858e-14
+    }
+   }
+  },
+  {
+   "case": "wg-square-1e5",
+   "n": 99225,
+   "problem": "GHIEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": -0.5272312640112852,
+    "k": 18
+   },
+   "target_desc": "k=18 @ -0.5272",
+   "k": 18,
+   "norms": {
+    "norm2_a": 2995.215253819429,
+    "norm2_b": 8.997864840582642,
+    "scale": 332.8806674568229,
+    "time_s": 2.994889423251152
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.638765411,
+     "solver_s_min": 0.638765411,
+     "solver_s_max": 0.638765411,
+     "solver_s_all": [
+      0.638765411
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.836,
+     "peak_rss_gib": 0.309,
+     "solver_peak_gib": 0.3093757629394531,
+     "max_eta": 3.713719758317215e-13,
+     "completeness": [
+      "consistent"
+     ],
+     "pairs": 18,
+     "phases": {
+      "analysis_s": 0.048688872,
+      "numeric_s": 0.173172398,
+      "factorizations": 1.0,
+      "solves": 62.0,
+      "solve_s": 0.232828135,
+      "ortho_s": null,
+      "iterate_s": 0.342749117,
+      "verify_s": 0.04704669500000003
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "wg-square-1e6",
+   "n": 998001,
+   "problem": "GHIEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": -0.5274894214519886,
+    "k": 18
+   },
+   "target_desc": "k=18 @ -0.5275",
+   "k": 18,
+   "norms": {
+    "norm2_a": 29999.535247517822,
+    "norm2_b": 8.999786764802765,
+    "scale": 3333.3606708153243,
+    "time_s": 259.5487275123596
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 6.305255058,
+     "solver_s_min": 6.305255058,
+     "solver_s_max": 6.305255058,
+     "solver_s_all": [
+      6.305255058
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 7.041,
+     "peak_rss_gib": 1.948,
+     "solver_peak_gib": 1.9483833312988281,
+     "max_eta": 2.1643195687814077e-13,
+     "completeness": [
+      "unknown"
+     ],
+     "pairs": 18,
+     "phases": {
+      "analysis_s": 0.56735766,
+      "numeric_s": 1.043615245,
+      "factorizations": 1.0,
+      "solves": 64.0,
+      "solve_s": 2.318571711,
+      "ortho_s": null,
+      "iterate_s": 3.6499157810000002,
+      "verify_s": 0.7158170040000001
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "wg-square-n289",
+   "n": 289,
+   "problem": "GHIEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": -0.5013049800407187,
+    "k": 18
+   },
+   "target_desc": "k=18 @ -0.5013",
+   "k": 18,
+   "norms": {
+    "norm2_a": 9.254604135782042,
+    "norm2_b": 8.365092852187335,
+    "scale": 1.1063360920568999,
+    "time_s": 0.006771475076675415
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.18083427700000002,
+     "solver_s_min": 0.18083427700000002,
+     "solver_s_max": 0.18083427700000002,
+     "solver_s_all": [
+      0.18083427700000002
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.234,
+     "peak_rss_gib": 0.038,
+     "solver_peak_gib": 0.037689208984375,
+     "max_eta": 5.689038424693158e-14,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 18,
+     "phases": {
+      "analysis_s": 0.007418341,
+      "numeric_s": 0.037053975,
+      "factorizations": 1.0,
+      "solves": 57.0,
+      "solve_s": 0.070411779,
+      "ortho_s": null,
+      "iterate_s": 0.10949067500000001,
+      "verify_s": 0.0018903580000000017
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 5.5698584624321334e-14
+    }
+   }
+  },
+  {
+   "case": "wg-square-pert-1e4",
+   "n": 9801,
+   "problem": "GHIEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": -0.5222172804666458,
+    "k": 18
+   },
+   "target_desc": "k=18 @ -0.5222",
+   "k": 18,
+   "norms": {
+    "norm2_a": 463.084199804965,
+    "norm2_b": 10.70435708257376,
+    "scale": 43.261281012275504,
+    "time_s": 0.041203975677490234
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.059384851,
+     "solver_s_min": 0.059384851,
+     "solver_s_max": 0.059384851,
+     "solver_s_all": [
+      0.059384851
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.116,
+     "peak_rss_gib": 0.084,
+     "solver_peak_gib": 0.08356094360351562,
+     "max_eta": 5.672759380332464e-13,
+     "completeness": [
+      "consistent"
+     ],
+     "pairs": 18,
+     "phases": {
+      "analysis_s": 0.004136789,
+      "numeric_s": 0.007473446,
+      "factorizations": 1.0,
+      "solves": 47.0,
+      "solve_s": 0.028967975000000003,
+      "ortho_s": null,
+      "iterate_s": 0.03814224200000001,
+      "verify_s": 0.005444091999999998
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "yee-bloch-1e4",
+   "n": 10080,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 44.821326757022696,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 44.82",
+   "k": 10,
+   "norms": {
+    "norm2_a": 3351.288918022695,
+    "norm2_b": 1.0,
+    "scale": 3351.288918022695,
+    "time_s": 0.05181911587715149
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.535623661,
+     "solver_s_min": 0.535623661,
+     "solver_s_max": 0.535623661,
+     "solver_s_all": [
+      0.535623661
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.804,
+     "peak_rss_gib": 0.257,
+     "solver_peak_gib": 0.25710296630859375,
+     "max_eta": 1.289179970294023e-11,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 0.080605204,
+      "numeric_s": 0.24247588799999997,
+      "factorizations": 3.0,
+      "solves": 64.0,
+      "solve_s": 0.122335479,
+      "ortho_s": null,
+      "iterate_s": 0.14388340700000002,
+      "verify_s": 0.008963021999999876
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 7.923888408511102e-17
+    }
+   }
+  },
+  {
+   "case": "yee-pec-box-1e4",
+   "n": 10064,
+   "problem": "GHEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 62.95471229349625,
+    "k": 11
+   },
+   "target_desc": "k=11 @ 62.95",
+   "k": 11,
+   "norms": {
+    "norm2_a": 326.3033632236998,
+    "norm2_b": 0.05833333333333335,
+    "scale": 5593.77194097771,
+    "time_s": 0.06890767812728882
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.247607294,
+     "solver_s_min": 0.247607294,
+     "solver_s_max": 0.247607294,
+     "solver_s_all": [
+      0.247607294
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.376,
+     "peak_rss_gib": 0.106,
+     "solver_peak_gib": 0.10601425170898438,
+     "max_eta": 1.2196800162707485e-11,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 11,
+     "phases": {
+      "analysis_s": 0.043341047,
+      "numeric_s": 0.105290418,
+      "factorizations": 3.0,
+      "solves": 76.0,
+      "solve_s": 0.036772661000000005,
+      "ortho_s": null,
+      "iterate_s": 0.04941105699999998,
+      "verify_s": 0.004762298000000012
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 4.486816422765366e-17
+    }
+   }
+  },
+  {
+   "case": "yee-pec-box-1e5",
+   "n": 109744,
+   "problem": "GHEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 52.85030306802992,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 52.85",
+   "k": 10,
+   "norms": {
+    "norm2_a": 568.3983920770473,
+    "norm2_b": 0.023699562469615958,
+    "scale": 23983.49728210227,
+    "time_s": 0.6044252514839172
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 2.394332001,
+     "solver_s_min": 2.394332001,
+     "solver_s_max": 2.394332001,
+     "solver_s_all": [
+      2.394332001
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 2.578,
+     "peak_rss_gib": 0.753,
+     "solver_peak_gib": 0.7525711059570312,
+     "max_eta": 1.113343851206105e-12,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 0.267201984,
+      "numeric_s": 1.2117245170000002,
+      "factorizations": 3.0,
+      "solves": 84.0,
+      "solve_s": 0.631920565,
+      "ortho_s": null,
+      "iterate_s": 0.7321104169999999,
+      "verify_s": 0.03879250600000045
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 2.658388204484856e-17
+    }
+   }
+  },
+  {
+   "case": "yee-pec-cube-16",
+   "n": 10800,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 52.746790361185596,
+    "k": 12
+   },
+   "target_desc": "k=12 @ 52.75",
+   "k": 12,
+   "norms": {
+    "norm2_a": 3042.4861906987526,
+    "norm2_b": 1.0,
+    "scale": 3042.4861906987526,
+    "time_s": 0.032245129346847534
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 0.272154366,
+     "solver_s_min": 0.272154366,
+     "solver_s_max": 0.272154366,
+     "solver_s_all": [
+      0.272154366
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 0.367,
+     "peak_rss_gib": 0.088,
+     "solver_peak_gib": 0.08798599243164062,
+     "max_eta": 2.2984957266506315e-12,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 12,
+     "phases": {
+      "analysis_s": 0.075142919,
+      "numeric_s": 0.083307253,
+      "factorizations": 3.0,
+      "solves": 88.0,
+      "solve_s": 0.04163391599999999,
+      "ortho_s": null,
+      "iterate_s": 0.054650594999999996,
+      "verify_s": 0.005346752000000038
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 2.2912339048114188e-17
+    }
+   }
+  },
+  {
+   "case": "yee-pec-cube-32",
+   "n": 92256,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 53.15809741966113,
+    "k": 12
+   },
+   "target_desc": "k=12 @ 53.16",
+   "k": 12,
+   "norms": {
+    "norm2_a": 12258.414960670789,
+    "norm2_b": 1.0,
+    "scale": 12258.414960670789,
+    "time_s": 0.31200532615184784
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 1.85846819,
+     "solver_s_min": 1.85846819,
+     "solver_s_max": 1.85846819,
+     "solver_s_all": [
+      1.85846819
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 2.076,
+     "peak_rss_gib": 0.698,
+     "solver_peak_gib": 0.6976089477539062,
+     "max_eta": 5.1403370411891445e-12,
+     "completeness": [
+      "complete"
+     ],
+     "pairs": 12,
+     "phases": {
+      "analysis_s": 0.22874701,
+      "numeric_s": 1.09009116,
+      "factorizations": 3.0,
+      "solves": 88.0,
+      "solve_s": 0.344163206,
+      "ortho_s": null,
+      "iterate_s": 0.413487285,
+      "verify_s": 0.036344740999999736
+     },
+     "errors": [],
+     "invalid_reasons": [],
+     "set_err_vs_ref": 8.082465596549143e-18
+    }
+   }
+  },
+  {
+   "case": "yee-photonic-rods-1e4",
+   "n": 10125,
+   "problem": "HEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 26.392204160125875,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 26.39",
+   "k": 10,
+   "norms": {
+    "norm2_a": 2673.2512246118863,
+    "norm2_b": 1.0,
+    "scale": 2673.2512246118863,
+    "time_s": 0.09523630142211914
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 1.071448473,
+     "solver_s_min": 1.071448473,
+     "solver_s_max": 1.071448473,
+     "solver_s_all": [
+      1.071448473
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 1.205,
+     "peak_rss_gib": 0.246,
+     "solver_peak_gib": 0.2459869384765625,
+     "max_eta": 1.0911337699275413e-11,
+     "completeness": [
+      "consistent"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 0.089234996,
+      "numeric_s": 0.676219441,
+      "factorizations": 3.0,
+      "solves": 72.0,
+      "solve_s": 0.20844764799999996,
+      "ortho_s": null,
+      "iterate_s": 0.23815929299999994,
+      "verify_s": 0.010053708000000189
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  },
+  {
+   "case": "yee-photonic-spheres-1e4",
+   "n": 10125,
+   "problem": "GHEP",
+   "target": {
+    "mode": "nearest",
+    "sigma": 29.228328559908935,
+    "k": 10
+   },
+   "target_desc": "k=10 @ 29.23",
+   "k": 10,
+   "norms": {
+    "norm2_a": 178.86270877914035,
+    "norm2_b": 0.8666666666666668,
+    "scale": 206.38004859131576,
+    "time_s": 0.08748146891593933
+   },
+   "solvers": {
+    "hsolve": {
+     "reps": 1,
+     "valid_runs": 1,
+     "ok": true,
+     "solver_s": 1.20862947,
+     "solver_s_min": 1.20862947,
+     "solver_s_max": 1.20862947,
+     "solver_s_all": [
+      1.20862947
+     ],
+     "solver_s_scope": "report time_total_s",
+     "wall_s": 1.32,
+     "peak_rss_gib": 0.226,
+     "solver_peak_gib": 0.225799560546875,
+     "max_eta": 4.948937623507126e-11,
+     "completeness": [
+      "consistent"
+     ],
+     "pairs": 10,
+     "phases": {
+      "analysis_s": 0.050411628,
+      "numeric_s": 0.776261027,
+      "factorizations": 3.0,
+      "solves": 84.0,
+      "solve_s": 0.23526069999999996,
+      "ortho_s": null,
+      "iterate_s": 0.28280018999999995,
+      "verify_s": 0.01648427900000002
+     },
+     "errors": [],
+     "invalid_reasons": []
+    }
+   }
+  }
+ ]
+}
