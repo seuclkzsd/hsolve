@@ -2,13 +2,14 @@
 # SPDX-FileCopyrightText: 2026 Lin Zihan and the hsolve contributors
 """Read a claim directory of hsolve --export-certificate and compare it with the matrices.
 
-    python -m tools.eval.check_claim DIR A.npz [B.npz] [--json]
+    python -m tools.eval.check_claim DIR A.npz [B.npz] [--tol TOL] [--json]
 
 A reader of its own (NumPy and SciPy, nothing of hsolve) for the format of docs/FORMATS.md section 6. It
 checks every rule of the format, that D has the claimed number of negative eigenvalues, that the counts
 at the two ends differ by the claimed number of eigenvalues, that as many of the given ones lie in the
-window, and with random vectors that L D L^H is P S (A - s B) S P^H. The last check is a floating-point
-test, not a proof: it finds a broken export, it does not certify a result.
+window, that the given pairs are eigenpairs to the tolerance of the solve (--tol) with B-orthonormal
+vectors, and with random vectors that L D L^H is P S (A - s B) S P^H. The checks on matrices are
+floating-point tests, not proofs: they find a broken export, they do not certify a result.
 
 Exit status: 0 = consistent, 1 = not, 2 = no complete claim directory.
 """
@@ -193,8 +194,39 @@ def factor_error(f: Factor, a: sp.spmatrix, b: sp.spmatrix | None, seed: int = 0
     return float(np.max(np.abs(y - f.multiply(x))) / np.max(np.abs(f.multiply(np.abs(x), absolute=True))))
 
 
-def check_claim(directory: str | Path, a: sp.spmatrix, b: sp.spmatrix | None = None, tol: float = 1e-10) -> dict:
-    """Checks one claim directory; returns what it says. Raises ClaimError, or FileNotFoundError without a claim."""
+def check_pairs(a: sp.spmatrix, b: sp.spmatrix | None, values: np.ndarray, vectors: np.ndarray, tol: float) -> dict:
+    """That the pairs meet hsolve's own conditions: a backward error of at most tol, relative to
+    (||A|| + |lambda| ||B||) ||x||, and max |X^H B X - I| <= 1e-8 (section 3 of the format)."""
+    if not values.size:
+        return {"max_residual": 0.0, "max_backward_error": 0.0, "orthonormality": 0.0}
+    eps = np.finfo(float).eps
+    tiny = np.finfo(float).tiny
+    bx = np.asarray(vectors) if b is None else b @ vectors
+    ax = a @ vectors
+    residual = np.linalg.norm(ax - bx * values, axis=0)
+    size = np.linalg.norm(ax, axis=0) + np.abs(values) * np.linalg.norm(bx, axis=0)
+    # The norms by rows are not below the 2-norms that hsolve estimates.
+    rows_a, rows_b = (1.0 if m is None else float(np.max(abs(m).sum(axis=1))) for m in (a, b))
+    scale = (rows_a + np.abs(values) * rows_b) * np.linalg.norm(vectors, axis=0)
+    error = residual / np.maximum(scale, tiny)
+    worst = int(np.argmax(error))
+    require(bool(np.all(error <= tol + 8 * eps)),
+            f"pair {worst} is not an eigenpair to {tol:.1e}: its backward error is {error[worst]:.1e}")
+    gram = np.conj(np.asarray(vectors)).T @ bx - np.eye(values.size)
+    absolute = np.abs(vectors)
+    rounding = float(np.max(absolute.T @ (absolute if b is None else abs(b) @ absolute)))
+    loss = float(np.max(np.abs(gram)))
+    require(loss <= 1e-8 + 8 * eps * rounding, f"the eigenvectors are not B-orthonormal: max |X^H B X - I| = {loss:.1e}")
+    return {"max_residual": float(np.max(residual / np.maximum(size, tiny))), "max_backward_error": float(error[worst]),
+            "orthonormality": loss}
+
+
+def check_claim(directory: str | Path, a: sp.spmatrix, b: sp.spmatrix | None = None, tol: float = 1e-10,
+                factor_tol: float = 1e-10) -> dict:
+    """Checks one claim directory; returns what it says. Raises ClaimError, or FileNotFoundError without a claim.
+
+    tol: the tolerance of the solve (SolverConfig.tol), which the claim does not state.
+    """
     directory = Path(directory)
     claim = json.loads((directory / "claim.json").read_text())
     require(set(claim) == {"format", "version", "n", "complex", "lower", "upper", "count", "eigenvalues", "eigenvectors"},
@@ -204,6 +236,8 @@ def check_claim(directory: str | Path, a: sp.spmatrix, b: sp.spmatrix | None = N
     is_complex = any(m is not None and np.any(np.imag(m.data)) for m in (a, b))  # whatever type stores them
     require(claim["n"] == n and a.shape == (n, n) and (b is None or b.shape == (n, n)), "claim.json: another order")
     require(claim["complex"] is bool(is_complex), "claim.json: another type of matrix")
+    if not is_complex:  # real matrices in a complex type, which hsolve solves as real ones
+        a, b = (m if m is None or not np.iscomplexobj(m.data) else sp.csr_matrix(m.real) for m in (a, b))
 
     below, shifts, ends = [], [], {}
     for name, nothing in (("lower", 0), ("upper", n)):
@@ -221,7 +255,7 @@ def check_claim(directory: str | Path, a: sp.spmatrix, b: sp.spmatrix | None = N
         copies = 2 if f.real_form else 1
         require(found % copies == 0, f"{name}: an odd count in the real form")
         error = factor_error(f, a, b)
-        require(error <= tol, f"{name}: L D L^H is not A - s B (relative error {error:.1e})")
+        require(error <= factor_tol, f"{name}: L D L^H is not A - s B (relative error {error:.1e})")
         below.append(found // copies)
         shifts.append(f.shift)
         ends[name] = {"shift": f.shift, "below": found // copies, "error": error, "blocks": int(f.first.size - 1),
@@ -238,14 +272,9 @@ def check_claim(directory: str | Path, a: sp.spmatrix, b: sp.spmatrix | None = N
     require(bool(np.all(np.isfinite(values)) and np.all(np.isfinite(vectors))), "a pair is not finite")
     inside = int(np.count_nonzero((values > shifts[0]) & (values < shifts[1])))
     require(inside == claim["count"], f"{inside} of the given eigenvalues lie in the window, {claim['count']} are claimed")
-    residual = 0.0
-    if values.size:
-        bx = vectors if b is None else b @ vectors
-        ax = a @ vectors
-        size = np.linalg.norm(ax, axis=0) + np.abs(values) * np.linalg.norm(bx, axis=0)
-        residual = float(np.max(np.linalg.norm(ax - bx * values, axis=0) / np.maximum(size, np.finfo(float).tiny)))
+    pairs = check_pairs(a, b, values, vectors, tol)
     return {"n": n, "complex": bool(is_complex), "window": shifts, "count": claim["count"], "pairs": int(values.size),
-            "ends": ends, "max_residual": residual}
+            "ends": ends, **pairs}
 
 
 def claim_directories(directory: str | Path) -> list[Path]:
@@ -261,6 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("directory")
     p.add_argument("a", metavar="A.npz")
     p.add_argument("b", metavar="B.npz", nargs="?")
+    p.add_argument("--tol", type=float, default=1e-10, help="the tolerance of the solve (default: hsolve's, 1e-10)")
     p.add_argument("--json", action="store_true", help="print the results as JSON")
     args = p.parse_args(argv)
     claims = claim_directories(args.directory)
@@ -272,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
     results = {}
     for claim in claims:
         try:
-            results[str(claim)] = check_claim(claim, a, b)
+            results[str(claim)] = check_claim(claim, a, b, args.tol)
         except (ClaimError, KeyError, TypeError, ValueError, OSError) as e:
             print(f"{claim}: {e}", file=sys.stderr)
             return 1
@@ -281,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     for name, r in results.items():
         print(f"{name}: consistent: {r['count']} eigenvalues in ({r['window'][0]!r}, {r['window'][1]!r}), {r['pairs']} pairs, "
-              f"residual {r['max_residual']:.1e}, factorization error "
+              f"backward error {r['max_backward_error']:.1e}, orthonormal to {r['orthonormality']:.1e}, factorization error "
               + ", ".join(f"{e['error']:.1e}" for e in r["ends"].values()))
     return 0
 

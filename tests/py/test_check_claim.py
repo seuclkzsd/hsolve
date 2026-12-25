@@ -209,6 +209,69 @@ def test_the_reader_refuses_wrong_claims(tmp_path, claim):
         cc.check_claim(directory, other)
 
 
+@pytest.fixture(scope="module", params=[False, True], ids=["real", "complex"])
+def general_claim(tmp_path_factory, request):
+    """A claim with several pairs and a mass matrix."""
+    d = tmp_path_factory.mktemp("general")
+    a, b = lap2d(17), mass(17 * 17)
+    if request.param:
+        a = with_phases(a)
+    sp.save_npz(d / "A.npz", a)
+    sp.save_npz(d / "B.npz", b)
+    run("--A", d / "A.npz", "--B", d / "B.npz", "--interval", 0.2, 0.9, "--out", d / "out", "--export-certificate", d / "claim")
+    assert cc.check_claim(d / "claim", a, b)["pairs"] >= 4
+    return d / "claim", a, b
+
+
+@pytest.mark.parametrize("what, says", [("random", "not an eigenpair"), ("exchanged", "not an eigenpair"),
+                                        ("moved", "not an eigenpair"), ("repeated", "not B-orthonormal"),
+                                        ("scaled", "not B-orthonormal"), ("zero", "not B-orthonormal")])
+def test_the_reader_refuses_wrong_pairs(tmp_path, general_claim, what, says):
+    """The factors and the counts are right, the pairs are not."""
+    directory, a, b = general_claim
+    copy = damaged(tmp_path, directory, "", None)
+    values, x = np.load(copy / "eigenvalues.npy"), np.load(copy / "eigenvectors.npy")
+    if what == "random":
+        x[:] = np.random.default_rng(1).standard_normal(x.shape)
+        x /= np.sqrt(np.sum(np.conj(x) * (b @ x), axis=0).real)
+    elif what == "exchanged":
+        x[:, [0, 3]] = x[:, [3, 0]]
+    elif what == "moved":
+        values[2] *= 1.001
+    elif what == "repeated":  # an eigenvector twice, with a residual that the tolerance allows
+        x[:, 1], values[1] = x[:, 0], values[0]
+    elif what == "scaled":
+        x[:, 0] *= 1 + 1e-6
+    else:
+        x[:] = 0
+    np.save(copy / "eigenvalues.npy", values)
+    np.save(copy / "eigenvectors.npy", x)
+    with pytest.raises(cc.ClaimError, match=says):
+        cc.check_claim(copy, a, b)
+
+
+def test_the_reader_takes_the_tolerance_of_the_solve(tmp_path, general_claim):
+    directory, a, b = general_claim
+    copy = damaged(tmp_path, directory, "", None)
+    values = np.load(copy / "eigenvalues.npy")
+    values[2] *= 1 + 1e-7
+    np.save(copy / "eigenvalues.npy", values)
+    with pytest.raises(cc.ClaimError, match="not an eigenpair"):
+        cc.check_claim(copy, a, b)
+    assert cc.check_claim(copy, a, b, tol=1e-6)["max_backward_error"] > 1e-10
+
+
+def test_real_matrices_in_a_complex_type(tmp_path):
+    """hsolve solves them as real ones; the claim about them is a real one, and right."""
+    a, b = lap2d(15), mass(225)
+    sp.save_npz(tmp_path / "A.npz", a.astype(complex))
+    sp.save_npz(tmp_path / "B.npz", b)
+    run("--A", tmp_path / "A.npz", "--B", tmp_path / "B.npz", "--sigma", 0.5, "--k", 3, "--out", tmp_path / "out",
+        "--export-certificate", tmp_path / "claim")
+    result = cc.check_claim(tmp_path / "claim", a.astype(complex), b.astype(complex))
+    assert not result["complex"] and result["count"] >= 3
+
+
 def test_refusals_of_the_command_line(tmp_path):
     a = lap2d(15)
     sp.save_npz(tmp_path / "A.npz", a)
