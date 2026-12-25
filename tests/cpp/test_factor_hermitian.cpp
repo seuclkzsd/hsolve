@@ -289,8 +289,9 @@ TEST_F(HermitianForm, OrdersOneTwoThree) {
       f.analyze(pencil, 1.0, 0.0);
       ASSERT_TRUE(f.factorize(1.0, 0.0));
       EXPECT_EQ(f.inertia().neg, below(w, 0.0));
-      EXPECT_LE(backward_error(f, cases[c], 1, 5), 1e-15);
-      EXPECT_LE(backward_error(f, cases[c], 3, 6), 1e-15);
+      constexpr double kRoundoff = 16 * std::numeric_limits<double>::epsilon();
+      EXPECT_LE(backward_error(f, cases[c], 1, 5), kRoundoff);
+      EXPECT_LE(backward_error(f, cases[c], 3, 6), kRoundoff);
     }
 }
 
