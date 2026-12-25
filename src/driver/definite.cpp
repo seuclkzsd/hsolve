@@ -1543,8 +1543,8 @@ class WindowSolver {
   CountPoint count(double s, double outward, double max_step = kInf, bool in_gap = false);
   /// The count at s itself, without null-pivot detection: exact unless an eigenvalue lies within a
   /// few resolutions of the factorization (cluster_split.hpp) of s. For points among eigenvalues
-  /// closer than the detection threshold. Exactly singular K: at another point within room of s,
-  /// and where all of them are, as count(s, +1, room).
+  /// closer than the detection threshold. Exactly singular K: at another point within |room| of s,
+  /// and where all of them are, as count(), outward in the direction of room.
   CountPoint count_inside(double s, double room);
   /// count(), but without a factorization where known counts on both sides of s agree.
   CountPoint count_or_infer(double s, double outward, double max_step = kInf, bool in_gap = false);
@@ -1598,6 +1598,8 @@ class WindowSolver {
   std::pair<CountPoint, CountPoint> nearest_ends();
   void edge_run(const CountPoint& edge, double dir, index_t beyond);
   Anchor anchor_of(const Slice& s) const;
+  /// How far from zero the factorization at `edge`, next to it, moves eigenvalues that are zero.
+  double zero_resolution(const CountPoint& edge);
   /// The shift of a slice solved from its centre.
   double centre_of(const Slice& s) const;
   // ---- runs
@@ -1704,7 +1706,7 @@ CountPoint WindowSolver<T>::count_inside(double s, double room) {
           {{"s", x}, {"nu", static_cast<std::int64_t>(p.nu)}, {"near_eigenvalue", false}});
     return p;
   }
-  return count(s, +1.0, room);
+  return count(s, room < 0 ? -1.0 : +1.0, std::abs(room));
 }
 
 // nu does not decrease with s, so two known counts that agree fix it between them (0 and n beyond
@@ -2247,6 +2249,31 @@ std::vector<Window> WindowSolver<T>::split_cluster(const Window& given, const Cl
     q.cut = true;
   }
   return out;
+}
+
+// Measured on random combinations of the eigenvectors with eigenvalues near zero
+// (factor_resolution).
+template <class T>
+double WindowSolver<T>::zero_resolution(const CountPoint& edge) {
+  constexpr index_t kVectors = 4;
+  constexpr std::uint64_t kSeed = 20261224;
+  if (c_.held.shift != edge.s && !try_refactorize_at(c_, fac_, edge.s, edge.detection_off) &&
+      !try_refactorize_at(c_, fac_, edge.s, true))
+    return 0.0;
+  const index_t m = std::min(n_, kVectors);
+  DenseMatrix<T> x(n_, m);
+  for (index_t j = 0; j < m; ++j)
+    linalg::fill_random(x.col(j), n_, kSeed, static_cast<std::uint64_t>(j));
+  DenseMatrix<T> y = x;
+  fac_.solve(y.data(), m, n_);
+  for (index_t j = 0; j < m; ++j) {
+    const double f = 1.0 / std::sqrt(std::real(linalg::dot(n_, y.col(j), y.col(j))));
+    if (!std::isfinite(f)) return 0.0;
+    for (index_t i = 0; i < n_; ++i) y(i, j) *= T(f);
+  }
+  std::vector<index_t> all(static_cast<std::size_t>(m));
+  std::iota(all.begin(), all.end(), index_t{0});
+  return factor_resolution<T>(pencil_, &fac_, edge.s, y, all);
 }
 
 // The middle of the slice - but for a nearest target that is solved again (BandHandOver::in_doubt)
@@ -3360,6 +3387,8 @@ Solution<T> WindowSolver<T>::solve() {
   const index_t k = t.k;
   bool short_warned = false;  // "fewer eigenvalues than k" already explained
   std::string inferred_note;  // nearest: window ends without a factorization of their own
+  bool widened = false;       // the zero band is wider than asked for: K is singular across that
+  std::string band_doubt;     // ... and leaves out eigenvalues that are not zero
   // A one-ended target has no window beyond an edge with nothing there; the others claim that too.
   const bool two_sided = mode == TargetMode::Interval || mode == TargetMode::Nearest;
   // at_edge(p, dir): called right after each edge is counted; the eigenvalues in direction dir of p
@@ -3367,21 +3396,57 @@ Solution<T> WindowSolver<T>::solve() {
   auto band_edges = [&](const std::function<void(const CountPoint&, double)>& at_edge = nullptr) {
     // Where K is singular an edge moves into the band, by a tenth of its half-width at most: a band
     // thinner than the usual step (few huge eigenvalues raise the scale) must not turn inside out.
+    // One that crosses zero moves out of the band instead, which must hold the zeros.
     const double max_step = band_ > 0 ? band_ : kInf;
-    CountPoint pos = count(band_, -1.0, max_step);
+    const auto edge = [&](double side) {
+      const CountPoint p = count(side * band_, -side, max_step);
+      return band_ > 0 && side * p.s <= 0 ? count(side * band_, side, max_step) : p;
+    };
+    CountPoint pos = edge(+1.0);
     if (two_sided || pos.nu < n_) keep_factors(pos);
     if (at_edge && pos.s >= 0) at_edge(pos, +1.0);
-    CountPoint neg = count(-band_, +1.0, max_step);
+    CountPoint neg = edge(-1.0);
     if (two_sided || neg.nu > 0) keep_factors(neg);
     if (neg.s > pos.s) {
-      // The band is {0}, or K stays singular across it: the two points now enclose what no count
-      // can tell from zero.
+      // The band is {0} and K(0) singular: the two points enclose what no count can tell from zero.
       std::swap(neg, pos);
-      warn(c_, "A - sigma B is singular across the zero band |lambda| <= " + fmt(band_) +
-                   ": the band is widened to (" + fmt(neg.s) + ", " + fmt(pos.s) + ")");
       if (at_edge) at_edge(pos, +1.0);
     } else if (at_edge) {
       at_edge(neg, -1.0);
+    }
+    if (neg.s < -band_ || pos.s > band_) {
+      widened = true;
+      warn(c_, "A - sigma B is singular across the zero band |lambda| <= " + fmt(band_) +
+                   ": the band is widened to (" + fmt(neg.s) + ", " + fmt(pos.s) + ")");
+      // Its width follows the scale of the spectrum. Where a few huge eigenvalues give the scale,
+      // others lie in it that are not zero: counts next to what the factorization resolves tell.
+      // The resolution is an average over the zeros; one of them may lie at the rounding of the
+      // counts.
+      const index_t dropped = pos.nu - neg.nu;
+      const double zero =
+          std::max({band_, kCountRounding * scale_, kEqualResolutions * zero_resolution(pos)});
+      CountPoint below = neg, above = pos;
+      try {
+        if (-zero > neg.s) below = count_inside(-zero, -0.5 * zero);
+        if (zero < pos.s) above = count_inside(zero, 0.5 * zero);
+      } catch (const Error& e) {  // singular there, too: nothing tells them from zero
+        if (e.code() != Error::Code::Singular) throw;
+        below = neg, above = pos;
+      }
+      const index_t zeros = above.nu - below.nu;
+      event(c_, "zero_band_widened",
+            {{"lower", neg.s},
+             {"upper", pos.s},
+             {"excluded", static_cast<std::int64_t>(dropped)},
+             {"zero_lower", below.s},
+             {"zero_upper", above.s},
+             {"zeros", static_cast<std::int64_t>(zeros)}});
+      if (zeros < dropped)
+        band_doubt = "the zero band, widened to (" + fmt(neg.s) + ", " + fmt(pos.s) +
+                     "), leaves out " + std::to_string(dropped) + " eigenvalues, of which only " +
+                     std::to_string(zeros) + " lie in (" + fmt(below.s) + ", " + fmt(above.s) +
+                     "): the others are not zero (set zero_filter_tol to a width that separates " +
+                     "them, or a negative one to keep them all)";
     }
     band_lo_ = neg.s;
     band_hi_ = pos.s;
@@ -3561,7 +3626,12 @@ Solution<T> WindowSolver<T>::solve() {
     clusters_noted = !clusters.empty();
   };
   describe_windows();
-  if (rep.zero_modes_filtered > 0)
+  if (!band_doubt.empty())
+    warn(c_, band_doubt);
+  else if (rep.zero_modes_filtered > 0 && widened)
+    warn(c_, std::to_string(rep.zero_modes_filtered) + " eigenvalues in (" + fmt(band_lo_) + ", " +
+                 fmt(band_hi_) + ") filtered: the factorizations do not tell them from zero");
+  else if (rep.zero_modes_filtered > 0)
     warn(c_, std::to_string(rep.zero_modes_filtered) + " zero modes filtered (|lambda| <= zero_filter_tol*scale)");
   if (mode != TargetMode::Interval && required < k && !short_warned)
     warn(c_, "the target window holds only " + std::to_string(required) + " eigenvalue(s), fewer than k = " +
@@ -3571,10 +3641,10 @@ Solution<T> WindowSolver<T>::solve() {
   if (total == 0) {
     sol.eigenvectors.resize(n_, 0);
     cert.count_found = 0;
-    cert.passed = true;
+    cert.passed = band_doubt.empty();
     if (cert.note.empty()) cert.note = "window is empty";
-    claim_windows(windows, {});
-    rep.success = mode == TargetMode::Interval;
+    if (cert.passed) claim_windows(windows, {});
+    rep.success = cert.passed && mode == TargetMode::Interval;
     return sol;
   }
 
@@ -3851,7 +3921,7 @@ Solution<T> WindowSolver<T>::solve() {
   if (!placed) warn(c_, kNotPlaced);
   const bool orthonormal = loss <= kOrthonormalLimit;
   if (!orthonormal) warn(c_, not_orthonormal(loss));
-  cert.passed = cert.passed && placed && orthonormal && loose == 0;
+  cert.passed = cert.passed && placed && orthonormal && loose == 0 && band_doubt.empty();
   event(c_, "certificate", {{"lower", cert.lower}, {"upper", cert.upper},
                             {"count_inertia", static_cast<std::int64_t>(cert.count_inertia)},
                             {"count_found", static_cast<std::int64_t>(cert.count_found)}, {"passed", cert.passed}});

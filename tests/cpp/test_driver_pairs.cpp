@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Lin Zihan and the hsolve contributors
 // What a certificate says about the pairs themselves (DESIGN §3.6-8): as many as the count says,
 // all within the residual tolerance, none a combination of others, and B-orthonormal
-// (driver/projection.hpp: orthonormalize_b, ritz_vectors_b).
+// (driver/projection.hpp: orthonormalize_b, ritz_vectors_b); and what a zero band may leave out.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -260,6 +260,112 @@ TEST(DriverPairsSlices, CopiesFoundByTwoSlicesCountOnce) {
       EXPECT_GT(removed[0].at("removed").get<int>(), 0);
       EXPECT_TRUE(events(path, "orthonormalize").empty());
     }
+  }
+}
+
+// zero_filter_tol = 0 with a singular A: the band is widened to what null-pivot detection resolves,
+// 1e-11 of the scale. Beside huge eigenvalues that is wide enough for others, which are not zero.
+TYPED_TEST(DriverPairs, AWidenedZeroBandHoldsOnlyZeros) {
+  using T = TypeParam;
+  std::vector<double> lam(5, 0.0);
+  for (int i = 0; i < 100; ++i) lam.push_back(0.1 * (i + 1));
+  for (const double huge : {0.0, 1e12}) {
+    auto all = lam;
+    if (huge > 0.0) all.insert(all.end(), {huge, 1.7 * huge, 3.0 * huge});
+    const auto a = hs::test::prescribed_spectrum<T>(all, 4, 3);
+    for (const auto mode : {TargetMode::Smallest, TargetMode::Interval}) {
+      auto cfg = config(mode, 5);
+      cfg.target.lower = -1.0;
+      cfg.target.upper = 0.55;
+      cfg.zero_filter_tol = 0.0;
+      const auto s = hs::solve(a, nullptr, cfg);
+      const auto& r = s.report;
+      EXPECT_TRUE(warned(s, "the band is widened"));
+      if (huge == 0.0) {
+        EXPECT_TRUE(r.success);
+        EXPECT_TRUE(r.certificate.passed);
+        EXPECT_EQ(r.zero_modes_filtered, 5);
+        EXPECT_TRUE(warned(s, "do not tell them from zero"));
+        ASSERT_EQ(s.eigenvalues.size(), 5u);
+        for (int i = 0; i < 5; ++i) EXPECT_NEAR(s.eigenvalues[i], 0.1 * (i + 1), 1e-10);
+      } else {
+        EXPECT_GT(r.zero_modes_filtered, 5);
+        EXPECT_FALSE(r.success);
+        EXPECT_FALSE(r.certificate.passed);
+        EXPECT_TRUE(warned(s, "of which only 5 lie in"));
+      }
+    }
+  }
+}
+
+// Five zeros, one of them an eigenvalue of a 2 x 2 block whose second pivot cancels next to zero:
+// the counts that tell the zeros from the others find all five.
+TYPED_TEST(DriverPairs, ZerosAreCountedOnBothSidesOfASingularPoint) {
+  using T = TypeParam;
+  const std::vector<index_t> r = {0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8};
+  const std::vector<index_t> c = {0, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8};
+  const double l = 9478.125;
+  std::vector<T> va, vb;
+  for (const double x :
+       {l, 2 * l, 2 * l, 4 * l, 0.0, -668733694560.0, 0.010700225830078125, 0.0, 0.0, 2805.0, 0.0})
+    va.push_back(T(x));
+  for (const double x :
+       {256.0, 512.0, 512.0, 2048.0, 0.0009765625, 16.0, 0.0009765625, 0.25, 256.0, 256.0, 4.0})
+    vb.push_back(T(x));
+  const auto a = hs::csr_from_coo<T>(9, 9, r, c, va), b = hs::csr_from_coo<T>(9, 9, r, c, vb);
+  auto cfg = config(TargetMode::Largest, 3);
+  cfg.zero_filter_tol = 0.0;
+  const auto s = hs::solve(a, &b, cfg);
+  EXPECT_TRUE(warned(s, "the band is widened"));
+  EXPECT_FALSE(warned(s, "the others are not zero"));
+  EXPECT_TRUE(s.report.success);
+  EXPECT_TRUE(s.report.certificate.passed);
+  EXPECT_EQ(s.report.zero_modes_filtered, 5);
+  ASSERT_EQ(s.eigenvalues.size(), 3u);
+  EXPECT_NEAR(s.eigenvalues[0], 37.02392578125, 1e-9);
+  EXPECT_NEAR(s.eigenvalues[1], 10.95703125, 1e-9);
+  EXPECT_NEAR(s.eigenvalues[2], 10.95703125, 1e-9);
+}
+
+// K exactly singular at an edge of the band and wherever that edge moves to inside: beyond zero no
+// point is an edge of a band that holds the zeros, so the edge moves outward.
+TYPED_TEST(DriverPairs, ABandWithASingularEdgeHoldsTheZeros) {
+  using T = TypeParam;
+  const double tol = std::ldexp(1.0, -40);
+  // The band that the diagonal A is made for; side: that of the edge that stays regular.
+  const auto solve = [&](double band, double side) {
+    // As count_below() moves from -side * band: a tenth of the step, then the step.
+    double p = -side * band;
+    std::vector<double> lam = {0.0, 0.0, 0.0, p};
+    lam.push_back(p += side * 0.1 * band);
+    lam.push_back(p += side * band);
+    for (const double l : {2.0, -2.0, 3.0, -3.0}) lam.push_back(l * band);
+    for (int i = 0; i < 40; ++i) lam.push_back(1.0 + i);
+    lam.push_back(1024.0);
+    std::vector<index_t> at;
+    std::vector<T> v;
+    for (const double l : lam) at.push_back(static_cast<index_t>(at.size())), v.push_back(T(l));
+    const auto n = static_cast<index_t>(lam.size());
+    auto cfg = config(TargetMode::Interval, 1);
+    cfg.target.lower = -5.0 * band;
+    cfg.target.upper = 5.0 * band;
+    cfg.zero_filter_tol = tol;
+    cfg.threads = 1;  // the scale does not change from run to run
+    return hs::solve(hs::csr_from_coo<T>(n, n, at, at, v), nullptr, cfg);
+  };
+  for (const double side : {1.0, -1.0}) {
+    const double scale = solve(tol * 1024.0, side).report.scale, band = tol * scale;
+    const auto s = solve(band, side);
+    ASSERT_EQ(s.report.scale, scale);  // else the entries are not where the edges are
+    EXPECT_TRUE(s.report.success);
+    EXPECT_TRUE(s.report.certificate.passed);
+    EXPECT_TRUE(warned(s, "the band is widened"));
+    EXPECT_EQ(s.report.zero_modes_filtered, 6);
+    ASSERT_EQ(s.eigenvalues.size(), 4u);
+    auto got = s.eigenvalues;
+    std::sort(got.begin(), got.end());
+    for (int i = 0; i < 4; ++i)
+      EXPECT_NEAR(got[i], (std::vector<double>{-3, -2, 2, 3})[i] * band, 0.1 * band);
   }
 }
 

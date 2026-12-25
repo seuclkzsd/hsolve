@@ -83,7 +83,7 @@ EOF
 | `null_space_probe`、`edge_run`、`radius_search`、`count_inferred` | 零带旁的 nearest：σ 近旁有无零空间的试探、零带边界处的短运行、窗口半径的搜索（首个半径、计数的半径个数、窗口内的个数）、由两侧相等的计数推得的计数 |
 | `cluster_check`、`cluster_split`、`cluster_part_failed` | smallest / largest 的第 k 个特征值落在一簇内：求得的特征值的散布与分解的分辨率（`width` 以内算相等）、簇内切点的搜索（计数次数、切点）、切出的片失败而改为整簇求解 |
 | `purify`、`pairs_inside`、`interval_by_scale` | 端点附近的对：以一次算子作用消去沿极大特征值方向的分量（前后与所需精度之比）、残差是否证实各对在窗口内、窄区间按谱的尺度重解 |
-| `orthonormalize`、`nearest_by_windows` | 找到的向量重新正交化（之前与之后的损失、去掉的重复向量数）、nearest 的对什么也不能证明时按窗口再解一次 |
+| `orthonormalize`、`nearest_by_windows`、`zero_band_widened` | 找到的向量重新正交化（之前与之后的损失、去掉的重复向量数）、nearest 的对什么也不能证明时按窗口再解一次、放宽的零带滤掉的特征值中有几个与零分不开 |
 | `rescue`、`singular_shift`、`zero_cluster` | 残差修正（每轮一条：修正的对数、接受与拒绝的步数、本轮前后的最大后向误差）、奇异位移与零簇处理 |
 
 ## 独立复核
