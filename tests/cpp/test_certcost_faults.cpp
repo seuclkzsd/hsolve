@@ -519,7 +519,8 @@ TYPED_TEST(DriverCountFailureTyped, MainObjectStandingInForTheCounterMustFitTheB
 
 // From its first slice on, a window target loses only the slice whose count fails (kFaultLate: the
 // window end and the cut are counted, the counts of the partial cluster's verification fail): the
-// completed slice's pairs are returned, the certificate is not completed.
+// completed slice's pairs are returned, the search's certificate is not completed. What its counts
+// prove is stated: up to the cut below the cluster, nothing but these three pairs.
 TYPED_TEST(DriverCountFailureTyped, WindowSliceCountFailureReturnsTheCompletedSlices) {
   using T = TypeParam;
   namespace d = hs::driver;
@@ -544,11 +545,15 @@ TYPED_TEST(DriverCountFailureTyped, WindowSliceCountFailureReturnsTheCompletedSl
     const auto& c = r.certificate;
     EXPECT_FALSE(r.success) << faults;
     EXPECT_TRUE(c.performed);
-    EXPECT_FALSE(c.passed);
-    EXPECT_FALSE(c.rigorous);
+    EXPECT_EQ(r.verdict.status, "narrower");
+    EXPECT_TRUE(c.passed);
+    EXPECT_TRUE(c.rigorous);
     EXPECT_EQ(c.method, "exact");
-    EXPECT_EQ(c.failure_probability, 1.0);
-    EXPECT_EQ(c.count_inertia, 5);
+    EXPECT_EQ(c.failure_probability, 0.0);
+    EXPECT_EQ(c.lower, -std::numeric_limits<double>::infinity());
+    EXPECT_GT(c.upper, 0.3);
+    EXPECT_LT(c.upper, 1.0);
+    EXPECT_EQ(c.count_inertia, 3);
     EXPECT_EQ(c.count_found, 3);
     EXPECT_EQ(c.note.rfind("not completed", 0), 0u) << c.note;
     EXPECT_NE(c.statement.find("NOT completed"), std::string::npos) << c.statement;
@@ -614,13 +619,13 @@ TYPED_TEST(DriverCountFailureTyped, CertifierCounterFailureLeavesTheVerdictToThe
   rep.certificate.performed = true;
   rep.certificate.count_inertia = nu_b - nu_a;
   rep.certificate.count_found = kK;
-  rep.certificate.passed = nu_b - nu_a == kK;
+  EXPECT_EQ(rep.certificate.count_inertia, kK);
   certifier.record_exact("main factorization");
-  EXPECT_TRUE(rep.certificate.passed);
   EXPECT_NE(rep.certificate.statement.find("single counts failed"), std::string::npos) << rep.certificate.statement;
   // With no count possible the report says the certificate was not completed.
   certifier.record_not_completed(w.lower, w.upper, kK, "test");
-  EXPECT_FALSE(rep.certificate.passed);
+  EXPECT_FALSE(rep.certificate.passed);  // written by the verdict alone
+  EXPECT_NE(rep.certificate.statement.find("NOT completed"), std::string::npos);
   EXPECT_EQ(rep.certificate.count_inertia, -1);
   EXPECT_EQ(rep.certificate.count_found, kK);
 }

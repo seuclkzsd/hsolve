@@ -10,9 +10,11 @@
 // window hides one missing eigenvalue: as many pairs are found as counted.
 #pragma once
 
+#include <optional>
 #include <vector>
 
 #include "driver/internal.hpp"
+#include "driver/verdict.hpp"
 #include "hsolve/dense.hpp"
 #include "hsolve/factor.hpp"
 #include "hsolve/sparse.hpp"
@@ -35,6 +37,10 @@ template <class T>
 bool count_needs_check(const Ctx& c, const ShiftedPencil<T>& pencil, double s, bool detection_off,
                        double width);
 
+/// Factors d with max_j |d_i K_ij d_j| close to 1 in every row of K = A - s B.
+template <class T>
+std::vector<double> equilibration(const ShiftedPencil<T>& pencil, double s);
+
 /// Checks the count nu of a factorization at s, and corrects it.
 ///
 /// With K scaled symmetrically (D K D) until the largest entry of every row is 1, E has about the
@@ -46,20 +52,24 @@ bool count_needs_check(const Ctx& c, const ShiftedPencil<T>& pencil, double s, b
 /// G is far from singular, so that its factorization has the right inertia, and T follows from
 /// solves refined with residuals in double-double arithmetic, to some 1e-26. Costs a factorization
 /// if fac does not hold one at s, and for such vectors an analysis on the known pivot order and one
-/// more. fac: an object analysed on the problem; Ctx::held says what it holds afterwards. Not certain: an
-/// eigenvalue lies within that accuracy at s, or the memory budget leaves no room.
+/// more. fac: an object analysed on the problem; Ctx::held says what it holds afterwards. Not
+/// certain: an eigenvalue lies within that accuracy at s, or the memory budget leaves no room.
 template <class T>
 CheckedCount check_count(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac,
                          double s, index_t nu);
 
-/// How many of the eigenvectors x (B-normalized, with the eigenvalues lambda) are not proven to
-/// belong to eigenvalues on the side `inside` (+1 above, -1 below) of s, where check_count found
-/// the error e: a computed eigenvalue can be wrong by e ||D^-1 x||^2. For the pairs that this can
-/// move across s, the signs of the eigenvalues of (B x)^H K^-1 (B x) decide, from the same
-/// bordered system. All of them if that is not possible.
+/// N(s) without error under the same assumption about factorizations as bracketed_count()
+/// (evidence.hpp), also next to eigenvalues, where that finds two different counts: K bordered with
+/// the vectors on which it is small,
+///   G = [K V; V^H 0],  N(s) = the negative eigenvalues of G less those of (V^H K^-1 V)^-1 (-1).
+/// Those of G are counted twice, for G - 2 T and G + 2 T, T from count_moves(). Two counts that
+/// agree also bound G^-1, by T^-1 in the sense of quadratic forms, and with it the error of the
+/// small matrix, which follows from solves refined in double-double arithmetic: its signs are
+/// certain, or there is no count.
+/// One factorization at s, and an analysis and two factorizations for G; where 8 vectors are not
+/// enough, G once more with 32 and with 128. fac as for check_count().
 template <class T>
-index_t pairs_outside(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac, double s,
-                      double inside, double error, const std::vector<double>& lambda,
-                      const DenseMatrix<T>& x);
+std::optional<CountRecord> bordered_count(Ctx& c, const ShiftedPencil<T>& pencil,
+                                          SparseFactorization<T>& fac, double s);
 
 }  // namespace hs::driver

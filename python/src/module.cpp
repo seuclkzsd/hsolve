@@ -38,7 +38,9 @@
 #include "hsolve/error.hpp"
 #include "hsolve/io.hpp"
 #include "hsolve/log.hpp"
+#include "hsolve/factor.hpp"
 #include "hsolve/solver.hpp"
+#include "hsolve/sweep.hpp"
 #include "hsolve/util.hpp"
 
 namespace py = pybind11;
@@ -242,6 +244,39 @@ CsrMatrix<T> obtain(MatrixArg& m, Storage storage, std::vector<std::string>& not
   return a;
 }
 
+/// hsolve.Sweep: one sequence of problems (hs::Sweep), real or complex as each point is.
+class AnySweep {
+ public:
+  template <class T>
+  Solution<T> solve(const CsrMatrix<T>& a, const CsrMatrix<T>* b, const SolverConfig& cfg, Logger* log) {
+    const index_t point = points_++;
+    if (points_ > 1 && complex_ != is_complex_v<T>) {
+      real_ = Sweep<double>{};
+      cplx_ = Sweep<cplx>{};
+      of<T>().reset(is_complex_v<T> ? "the matrices became complex" : "the matrices became real");
+    }
+    complex_ = is_complex_v<T>;
+    Solution<T> sol = of<T>().solve(a, b, cfg, log);
+    sol.report.sweep.point = point;
+    return sol;
+  }
+  void reset() { *this = AnySweep{}; }
+
+ private:
+  template <class T>
+  Sweep<T>& of() {
+    if constexpr (is_complex_v<T>)
+      return cplx_;
+    else
+      return real_;
+  }
+
+  Sweep<double> real_;
+  Sweep<cplx> cplx_;
+  bool complex_ = false;
+  index_t points_ = 0;
+};
+
 using AnySolution = std::variant<Solution<double>, Solution<cplx>>;
 
 struct SolveOutcome {
@@ -250,7 +285,8 @@ struct SolveOutcome {
 };
 
 template <class T>
-Solution<T> solve_as(MatrixArg& a, MatrixArg* b, const SolverConfig& cfg, int verbose, Storage storage) {
+Solution<T> solve_as(MatrixArg& a, MatrixArg* b, const SolverConfig& cfg, int verbose, Storage storage,
+                     AnySweep* sweep) {
   std::vector<std::string> notes;
   Solution<T> sol;
   {
@@ -263,29 +299,35 @@ Solution<T> solve_as(MatrixArg& a, MatrixArg* b, const SolverConfig& cfg, int ve
     }
     std::unique_ptr<Logger> log;
     if (verbose > 0) log = std::make_unique<Logger>(verbose);
-    sol = solve(am, b ? &bm : nullptr, cfg, log.get());
+    sol = sweep ? sweep->solve(am, b ? &bm : nullptr, cfg, log.get())
+                : solve(am, b ? &bm : nullptr, cfg, log.get());
   }  // the converted matrices are freed before the results go back to Python
   for (const auto& note : notes) sol.report.warnings.push_back("input: " + note);
   return sol;
 }
 
-/// GIL-free part of _solve: load/convert, dispatch real/complex, solve.
-SolveOutcome run_solve(MatrixArg& a, MatrixArg* b, const SolverConfig& cfg, int verbose, Storage storage) {
+void load_files(MatrixArg& a, MatrixArg* b, const SolverConfig& cfg, Storage storage) {
   LoadOptions lo;
   lo.storage = storage;
   // As the command line: an exported certificate is about the matrices as given.
   lo.hermitian_tol = cfg.export_certificate.empty() ? cfg.hermitian_tol : 0.0;
   if (!a.path.empty()) a.loaded = load_matrix(a.path, lo);
   if (b && !b->path.empty()) b->loaded = load_matrix(b->path, lo);
+}
+
+/// GIL-free part of _solve: load/convert, dispatch real/complex, solve.
+SolveOutcome run_solve(MatrixArg& a, MatrixArg* b, const SolverConfig& cfg, int verbose, Storage storage,
+                       AnySweep* sweep) {
+  load_files(a, b, cfg, storage);
   SolveOutcome out;
   out.complex_dtype = complex_dtype(a) || (b && complex_dtype(*b));
   // Complex A with real B promotes B (and vice versa); complex dtypes whose imaginary parts are
   // all zero are solved as real, exactly like hs::load_matrix does for files.
   const bool complex_problem = complex_input(a) || (b && complex_input(*b));
   if (complex_problem) {
-    out.solution = solve_as<cplx>(a, b, cfg, verbose, storage);
+    out.solution = solve_as<cplx>(a, b, cfg, verbose, storage, sweep);
   } else {
-    out.solution = solve_as<double>(a, b, cfg, verbose, storage);
+    out.solution = solve_as<double>(a, b, cfg, verbose, storage, sweep);
   }
   return out;
 }
@@ -324,8 +366,8 @@ py::tuple to_python(Solution<T>&& sol, const SolverConfig& cfg, bool complex_dty
   return py::make_tuple(w, v, cw, cv, report, config_to_json(cfg, -1), complex_dtype);
 }
 
-py::tuple py_solve(const py::tuple& a_arg, const py::object& b_arg, const std::string& config_json, int verbose,
-                   const std::string& storage_text) {
+py::tuple solve_arguments(const py::tuple& a_arg, const py::object& b_arg, const std::string& config_json,
+                          int verbose, const std::string& storage_text, AnySweep* sweep) {
   const SolverConfig cfg = parse_config(config_json);
   const Storage storage = parse_storage(storage_text);
   MatrixArg a = matrix_arg(a_arg, "A");
@@ -339,10 +381,95 @@ py::tuple py_solve(const py::tuple& a_arg, const py::object& b_arg, const std::s
     py::gil_scoped_release nogil;
     std::lock_guard<std::mutex> lock(solve_mutex());
     OmpThreadsScope threads(cfg.threads);
-    out = run_solve(a, b ? &*b : nullptr, cfg, verbose, storage);
+    out = run_solve(a, b ? &*b : nullptr, cfg, verbose, storage, sweep);
   }
   const bool complex_dtype = out->complex_dtype;
   return std::visit([&](auto& s) { return to_python(std::move(s), cfg, complex_dtype); }, out->solution);
+}
+
+py::tuple py_solve(const py::tuple& a_arg, const py::object& b_arg, const std::string& config_json, int verbose,
+                   const std::string& storage_text) {
+  return solve_arguments(a_arg, b_arg, config_json, verbose, storage_text, nullptr);
+}
+
+/// What one factorization of the problem costs, from its analysis alone (hsolve.sweep: how many
+/// processes fit side by side).
+py::dict py_estimate(const py::tuple& a_arg, const py::object& b_arg, const std::string& config_json,
+                     const std::string& storage_text) {
+  const SolverConfig cfg = parse_config(config_json);
+  const Storage storage = parse_storage(storage_text);
+  MatrixArg a = matrix_arg(a_arg, "A");
+  std::optional<MatrixArg> b;
+  if (!b_arg.is_none()) b = matrix_arg(b_arg.cast<py::tuple>(), "B");
+  index_t n = 0, nnz = 0;
+  bool complex_problem = false;
+  FactorEstimate est;
+  {
+    py::gil_scoped_release nogil;
+    std::lock_guard<std::mutex> lock(solve_mutex());
+    OmpThreadsScope threads(cfg.threads);
+    load_files(a, b ? &*b : nullptr, cfg, storage);
+    complex_problem = complex_input(a) || (b && complex_input(*b));
+    const auto analyse = [&](auto scalar) {
+      using T = decltype(scalar);
+      std::vector<std::string> notes;
+      const CsrMatrix<T> am = obtain<T>(a, storage, notes);
+      const CsrMatrix<T> bm = b ? obtain<T>(*b, storage, notes) : CsrMatrix<T>{};
+      if (b && bm.nrows != am.nrows)
+        HS_THROW(InvalidInput, "B has order " << bm.nrows << ", A has " << am.nrows);
+      n = am.nrows;
+      nnz = am.nnz() + bm.nnz();
+      const ShiftedPencil<T> pencil(am, b ? &bm : nullptr);
+      FactorOptions fo;
+      if (cfg.ordering >= 0) fo.ordering = cfg.ordering;
+      auto fac = make_mumps_factorization<T>(fo);
+      fac->analyze(pencil, 1.0, -1.0);
+      est = fac->estimate();
+    };
+    if (complex_problem)
+      analyse(cplx{});
+    else
+      analyse(double{});
+  }
+  py::dict d;
+  d["n"] = n;
+  d["nnz"] = nnz;
+  d["complex"] = complex_problem;
+  d["factor_entries"] = est.factor_entries;
+  d["flops"] = est.flops;
+  d["factor_mb"] = est.incore_mb;
+  return d;
+}
+
+/// B X for the matrix argument b and dense X (n x m, column-major): complex if either is.
+template <class T>
+py::array multiply_as(MatrixArg& b, const py::array& x, Storage storage) {
+  const auto in = py::array_t<T, py::array::f_style | py::array::forcecast>::ensure(x);
+  if (!in) HS_THROW(InvalidInput, "X must be numeric");
+  const index_t n = in.shape(0), m = in.shape(1);
+  py::array_t<T, py::array::f_style> out(std::vector<py::ssize_t>{in.shape(0), in.shape(1)});
+  const T* from = in.data();
+  T* to = out.mutable_data();
+  {
+    py::gil_scoped_release nogil;
+    std::vector<std::string> notes;
+    const CsrMatrix<T> bm = obtain<T>(b, storage, notes);
+    if (bm.nrows != n) HS_THROW(InvalidInput, b.name << " has order " << bm.nrows << ", X has " << n << " rows");
+    spmm(bm, from, n, to, n, m);
+  }
+  return out;
+}
+
+py::array py_multiply(const py::tuple& b_arg, const py::array& x, const std::string& storage_text) {
+  const Storage storage = parse_storage(storage_text);
+  if (x.ndim() != 2) HS_THROW(InvalidInput, "X must be 2-D, got " << x.ndim() << "-D");
+  MatrixArg b = matrix_arg(b_arg, "B");
+  {
+    py::gil_scoped_release nogil;
+    load_files(b, nullptr, SolverConfig{}, storage);
+  }
+  if (complex_input(b) || x.dtype().kind() == 'c') return multiply_as<cplx>(b, x, storage);
+  return multiply_as<double>(b, x, storage);
 }
 
 /// A loaded CSR matrix as the arrays of a scipy csr_array (indptr, indices, data), with the
@@ -460,6 +587,27 @@ PYBIND11_MODULE(_hsolve, m) {
         py::arg("storage"),
         "solve(a, b, config_json, verbose, storage) -> (w, v, complex_w, complex_v, report_json, config_json, "
         "complex_dtype)");
+  py::class_<hs::AnySweep>(m, "Sweep", "State of hsolve.Sweep")
+      .def(py::init<>())
+      .def("solve",
+           [](hs::AnySweep& self, const py::tuple& a, const py::object& b, const std::string& config_json,
+              int verbose, const std::string& storage) {
+             return hs::solve_arguments(a, b, config_json, verbose, storage, &self);
+           },
+           py::arg("a"), py::arg("b"), py::arg("config_json"), py::arg("verbose"), py::arg("storage"),
+           "As the function solve, for the next point of the sequence.")
+      .def("reset", [](hs::AnySweep& self) {
+        py::gil_scoped_release nogil;
+        std::lock_guard<std::mutex> lock(hs::solve_mutex());
+        self.reset();
+      });
+  m.def("estimate", &hs::py_estimate, py::arg("a"), py::arg("b"), py::arg("config_json"), py::arg("storage"),
+        "estimate(a, b, config_json, storage) -> {n, nnz, complex, factor_entries, flops, factor_mb} of one "
+        "factorization");
+  m.def("multiply", &hs::py_multiply, py::arg("b"), py::arg("x"), py::arg("storage"), "B X for a dense X");
+  m.def("memory_budget", [](double gb) { return hs::resolve_memory_budget(gb).gb; }, py::arg("configured_gb"),
+        "The memory budget in GiB that a solve with this memory_budget_gb would get.");
+  m.def("rss_bytes", [] { return hs::current_rss_bytes(); });
   m.def("load_matrix", &hs::py_load_matrix, py::arg("path"), py::arg("storage"), py::arg("hermitian_tol"),
         py::arg("wide_indices") = false,
         "load_matrix(path, storage, hermitian_tol, wide_indices=False) -> (n, indptr, indices, data, info); "

@@ -28,6 +28,7 @@
 #include "hsolve/solver.hpp"
 #include "hsolve/sparse.hpp"
 #include "support/fixtures.hpp"
+#include "support/temp_path.hpp"
 
 namespace {
 
@@ -334,7 +335,8 @@ void ghiep_without_factorizing_b() {
   cfg.deterministic = true;
   // One file per scalar type: ctest runs the typed variants in parallel.
   const std::string path =
-      ::testing::TempDir() + "/anaint_ghiep_lanczos_" + (hs::is_complex_v<T> ? "complex" : "real") + ".jsonl";
+      hs::test::temp_dir() + "/anaint_ghiep_lanczos_" +
+      (hs::is_complex_v<T> ? "complex" : "real") + ".jsonl";
   hs::Solution<T> sol;
   {
     hs::Logger log(0, path);
@@ -371,7 +373,7 @@ TEST(DriverGhiepReport, BlockSizeIsTheRunsWidth) {
   for (double l : hs::test::laplacian_2d_eigenvalues(nx, ny)) w.push_back(l / (l - 2.0));
   auto cfg = nearest_cfg(3.3, 6);
   ASSERT_EQ(hs::driver::ghiep_block_size(cfg, a.nrows, 6), 2);
-  const std::string path = ::testing::TempDir() + "/anaint_ghiep_block_size.jsonl";
+  const std::string path = hs::test::temp_dir() + "/anaint_ghiep_block_size.jsonl";
   hs::Solution<double> sol;
   {
     hs::Logger log(0, path);

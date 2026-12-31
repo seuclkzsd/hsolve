@@ -102,7 +102,11 @@ TEST(DriverDefiniteness, NonDominantHpdBIsFactorized) {
   EXPECT_TRUE(sol.report.success);
   expect_same_set(sol.eigenvalues, nearest(w, sigma, 5), 1e-9);
   expect_times_add_up(sol.report);
-  EXPECT_EQ(sol.report.factor_stats.factorizations, 4);  // B, K(sigma), K(a), K(b)
+  // K(sigma), K(a), K(b). B is not factorized any more: B - mu diag(B) is counted instead, by an
+  // object of its own, which also proves a lower bound of B (the verdict's).
+  EXPECT_EQ(sol.report.factor_stats.factorizations, 3);
+  EXPECT_EQ(sol.report.verdict.b_bound_source, "inertia_count");
+  EXPECT_GT(sol.report.verdict.b_bound, 0.0);
 }
 
 // ------------------------------------------------------------------------------ block Krylov

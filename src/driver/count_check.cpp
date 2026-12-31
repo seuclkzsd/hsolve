@@ -10,8 +10,10 @@
 #include <memory>
 #include <new>
 #include <numeric>
+#include <sstream>
 #include <string>
 
+#include "driver/evidence.hpp"
 #include "driver/projection.hpp"
 #include "linalg/blas_lapack.hpp"
 #include "linalg/dense_ops.hpp"
@@ -39,8 +41,9 @@ constexpr double kNegligibleMove = 1e-4;
 /// For the smallest eigenvalue of the Jacobi-scaled B where the driver has no estimate.
 constexpr double kUnknownThetaMin = 1e-3;
 
-/// Factors d with max_j |d_i K_ij d_j| close to 1 in every row of K = A - s B. A sweep takes the
-/// root of what is left; eight leave 11 % of a spread of 1e12.
+}  // namespace
+
+// A sweep takes the root of what is left; eight leave 11 % of a spread of 1e12.
 template <class T>
 std::vector<double> equilibration(const ShiftedPencil<T>& pencil, double s) {
   constexpr int kSweeps = 8;
@@ -63,20 +66,22 @@ std::vector<double> equilibration(const ShiftedPencil<T>& pencil, double s) {
   return d;
 }
 
-/// The errors of the factorization of K(s) in the scaling d, from three steps of inverse iteration.
+namespace {
+
+/// The errors of the factorization of K(s) in the scaling d, from a few steps of inverse iteration.
 template <class T>
 struct Rounding {
   bool known = false;      ///< false: a solve failed
   double error = 0.0;      ///< e = ||D E D||, with kErrorFactor
   double margin = 0.0;     ///< how many times larger E would have to be to change the inertia
   index_t near = 0;        ///< on how many of the vectors ||D K D|| is below e
+  double least = 0.0;      ///< about the least eigenvalue of D K D, in absolute value
   DenseMatrix<T> vectors;  ///< orthonormal; they span where ||D K D|| is least
 };
 
 template <class T>
 Rounding<T> measure(const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac, double s,
-                    const std::vector<double>& d, index_t m) {
-  constexpr int kSteps = 3;
+                    const std::vector<double>& d, index_t m, int steps = 3) {
   constexpr std::uint64_t kSeed = 20261225;
   const index_t n = pencil.order();
   // The residual of a solve is not known better than to the rounding of its last sum.
@@ -85,13 +90,24 @@ Rounding<T> measure(const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac,
   std::vector<double> growth(static_cast<std::size_t>(m));
   for (index_t j = 0; j < m; ++j)
     linalg::fill_random(x.col(j), n, kSeed, static_cast<std::uint64_t>(j));
-  // Where one direction grows far more than the others, little but rounding is left of the later
-  // columns: new random vectors, to be made orthogonal once more.
+  // Where some directions grow far more than the others, little but rounding is left of the later
+  // columns, or nothing: new random vectors, to be made orthogonal once more.
+  std::uint64_t stream = static_cast<std::uint64_t>(m);
   const auto orthonormal = [&] {
-    return orthonormalize_columns(x, 0.0) == m && orthonormalize_columns(x) == m;
+    constexpr int kPasses = 4;
+    orthonormalize_columns(x, 0.0);
+    for (int pass = 0; pass < kPasses; ++pass) {
+      const index_t kept = orthonormalize_columns(x);
+      if (kept == m) return true;
+      DenseMatrix<T> full(n, m);
+      std::copy_n(x.data(), n * kept, full.data());
+      for (index_t j = kept; j < m; ++j) linalg::fill_random(full.col(j), n, kSeed, stream++);
+      x = std::move(full);
+    }
+    return false;
   };
   Rounding<T> r;
-  for (int step = 0; step < kSteps; ++step) {
+  for (int step = 0; step < steps; ++step) {
     // (D K D) z = x with z = D^-1 y, K y = D^-1 x; then x = z.
     if (!orthonormal()) return r;
     for (index_t j = 0; j < m; ++j)
@@ -119,8 +135,48 @@ Rounding<T> measure(const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac,
   r.margin = 1.0 / (*std::max_element(growth.begin(), growth.end()) * error);
   r.near =
       std::count_if(growth.begin(), growth.end(), [&](double g) { return g * r.error >= 1.0; });
+  r.least = 1.0 / *std::max_element(growth.begin(), growth.end());
   r.vectors = std::move(x);
   return r;
+}
+
+/// Of the space that the orthonormal columns v span: the vectors on which D K D is diagonal, in the
+/// order of these values. least: the values, absolutely.
+template <class T>
+void sort_by_size(const ShiftedPencil<T>& pencil, double s, const std::vector<double>& d,
+                  DenseMatrix<T>& v, std::vector<double>& least) {
+  using lapack::fint;
+  const index_t n = v.rows(), m = v.cols();
+  DenseMatrix<T> y(n, m), ay, by, h(m, m);
+  for (index_t j = 0; j < m; ++j)
+    for (index_t i = 0; i < n; ++i) y(i, j) = v(i, j) * T(d[static_cast<std::size_t>(i)]);
+  apply_block(&pencil.a(), y, ay);
+  apply_block(pencil.b(), y, by);
+  for (index_t j = 0; j < m; ++j)
+    for (index_t i = 0; i < n; ++i)
+      y(i, j) = (ay(i, j) - T(s) * by(i, j)) * T(d[static_cast<std::size_t>(i)]);
+  linalg::gram(n, m, v.data(), v.ld(), y.data(), y.ld(), h.data(), h.ld());
+  for (index_t j = 0; j < m; ++j)
+    for (index_t i = 0; i <= j; ++i) {
+      h(i, j) = T(0.5) * (h(i, j) + conj_if(h(j, i)));
+      h(j, i) = conj_if(h(i, j));
+    }
+  std::vector<double> w(static_cast<std::size_t>(m));
+  lapack::heev('V', 'U', static_cast<fint>(m), h.data(), static_cast<fint>(m), w.data());
+  std::vector<index_t> order(static_cast<std::size_t>(m));
+  std::iota(order.begin(), order.end(), index_t{0});
+  std::sort(order.begin(), order.end(), [&](index_t p, index_t q) {
+    return std::abs(w[static_cast<std::size_t>(p)]) < std::abs(w[static_cast<std::size_t>(q)]);
+  });
+  DenseMatrix<T> turn(m, m), out(n, m);
+  least.clear();
+  for (index_t q = 0; q < m; ++q) {
+    const index_t j = order[static_cast<std::size_t>(q)];
+    std::copy_n(h.col(j), m, turn.col(q));
+    least.push_back(std::abs(w[static_cast<std::size_t>(j)]));
+  }
+  linalg::multiply(n, m, m, v.data(), v.ld(), turn.data(), turn.ld(), out.data(), out.ld());
+  v = std::move(out);
 }
 
 /// The matrix [m v; v^H 0] (v == nullptr: zeros), with m == nullptr for the identity.
@@ -247,6 +303,13 @@ bool diagonalize(const std::vector<Wide<T>>& t, index_t k, double least, std::ve
   return true;
 }
 
+std::string number(double x) {
+  std::ostringstream os;
+  os.precision(3);
+  os << x;
+  return os.str();
+}
+
 /// K(s) bordered with vectors on which it is small, factorized; see check_count().
 template <class T>
 class Bordered {
@@ -257,7 +320,6 @@ class Bordered {
       : n_(pencil.order()),
         k_(v.cols()),
         s_(s),
-        b_(pencil.b()),
         ga_(bordered(&pencil.a(), n_, k_, &v)),
         gb_(bordered<T>(pencil.b(), n_, k_, nullptr)),
         g_(ga_, &gb_),
@@ -270,60 +332,60 @@ class Bordered {
     const Rounding<T> r = measure(g_, *fac_, s, equilibration(g_, s), std::min(n_, kFirstVectors));
     margin_ = r.margin;
     if (!r.known || !(margin_ >= kErrorFactor)) return;
-    std::vector<Wide<T>> rhs(static_cast<std::size_t>((n_ + k_) * k_), Wide<T>(0.0)), z;
+    std::vector<Wide<T>> rhs(static_cast<std::size_t>((n_ + k_) * k_), Wide<T>(0.0));
     for (index_t j = 0; j < k_; ++j) rhs[at(n_ + j, j)] = Wide<T>(1.0);
     double error = 0.0;
-    if (!solve(rhs, k_, z, error)) return;
-    std::vector<Wide<T>> t(static_cast<std::size_t>(k_ * k_));
+    if (!solve(rhs, k_, z_, error)) return;
+    t_.resize(static_cast<std::size_t>(k_ * k_));
     for (index_t j = 0; j < k_; ++j)
       for (index_t i = 0; i < k_; ++i)
-        t[static_cast<std::size_t>(i + j * k_)] =
-            Wide<T>(0.5) * (z[at(n_ + i, j)] + conjugate(z[at(n_ + j, i)]));
-    if (!diagonalize<T>(t, k_, 4.0 * static_cast<double>(k_) * error, basis_, theta_)) return;
+        t_[static_cast<std::size_t>(i + j * k_)] =
+            Wide<T>(0.5) * (z_[at(n_ + i, j)] + conjugate(z_[at(n_ + j, i)]));
+    solved_ = true;
+    std::vector<double> theta;
+    if (!diagonalize<T>(t_, k_, 4.0 * static_cast<double>(k_) * error, basis_, theta)) return;
     below_ = fac_->inertia().neg -
-             std::count_if(theta_.begin(), theta_.end(), [](double value) { return value < 0.0; });
+             std::count_if(theta.begin(), theta.end(), [](double value) { return value < 0.0; });
     certain_ = true;
+  }
+
+  /// The count by proven bounds (bordered_count). The factors are released.
+  std::optional<index_t> proven(const std::vector<int>& order, const FactorOptions& options,
+                                std::string& why) {
+    why = "near singular with the border (margin " + number(margin_) + ")";
+    if (!solved_) return std::nullopt;
+    fac_.reset();
+    if (!certain_) {
+      std::vector<double> theta;
+      diagonalize<T>(t_, k_, 0.0, basis_, theta);
+    }
+    // Moved by twice what covers the rounding errors: the second part bounds G^-1.
+    const std::vector<double> move = count_moves(g_, s_);
+    const double error = error_of_solution(move);
+    const auto negative = negative_of(error);
+    why = "signs of the small matrix (error " + number(error) + ")";
+    if (!negative) return std::nullopt;
+    const index_t m = n_ + k_;
+    const CsrMatrix<T> g = g_.assemble_full(1.0, -s_);
+    CsrMatrix<T> twice;
+    twice.nrows = twice.ncols = m;
+    for (index_t i = 0; i < m; ++i) {
+      twice.colind.push_back(static_cast<std::int32_t>(i));
+      twice.values.push_back(T(2.0 * move[static_cast<std::size_t>(i)]));
+      twice.rowptr.push_back(i + 1);
+    }
+    const ShiftedPencil<T> moved(g, &twice);
+    InertiaCounter<T> counter(moved, with_border(order, n_, k_), options);
+    const auto [below, above] = counter.count_pair(1.0, 1.0, 1.0, -1.0, false);
+    why = "two counts";
+    if (!below.valid || !above.valid || below.neg != above.neg) return std::nullopt;
+    why = "";
+    return below.neg - *negative;
   }
 
   bool certain() const { return certain_; }
   index_t below() const { return below_; }
   double margin() const { return margin_; }
-
-  /// q_ij = (B x_i)^H K^-1 (B x_j); false if the solves do not converge.
-  bool side_form(const DenseMatrix<T>& x, DenseMatrix<T>& q) {
-    const index_t m = x.cols();
-    std::vector<Wide<T>> rhs(static_cast<std::size_t>((n_ + k_) * m), Wide<T>(0.0)), u;
-    for (index_t j = 0; j < m; ++j)
-      for (index_t i = 0; i < n_; ++i) {
-        Wide<T> sum(b_ ? T(0) : x(i, j));
-        for (index_t p = b_ ? b_->rowptr[i] : 0; b_ && p < b_->rowptr[i + 1]; ++p)
-          sum = sum + Wide<T>(b_->values[p]) * Wide<T>(x(b_->colind[p], j));
-        rhs[at(i, j)] = sum;
-      }
-    double error = 0.0;
-    if (!solve(rhs, m, u, error)) return false;
-    // With G [u; t] = [b; 0]: b^H K^-1 b = b^H u - t^H T^-1 t, and T^-1 = C diag(1/theta) C^H.
-    std::vector<Wide<T>> t(static_cast<std::size_t>(k_ * m));
-    for (index_t j = 0; j < m; ++j)
-      for (index_t r = 0; r < k_; ++r) {
-        Wide<T> sum(0.0);
-        for (index_t i = 0; i < k_; ++i)
-          sum = sum + conjugate(basis_[static_cast<std::size_t>(i + r * k_)]) * u[at(n_ + i, j)];
-        t[static_cast<std::size_t>(r + j * k_)] = sum;
-      }
-    q.resize(m, m);
-    for (index_t j = 0; j < m; ++j)
-      for (index_t i = 0; i < m; ++i) {
-        Wide<T> sum(0.0);
-        for (index_t r = 0; r < n_; ++r) sum = sum + conjugate(rhs[at(r, i)]) * u[at(r, j)];
-        for (index_t r = 0; r < k_; ++r)
-          sum = sum - conjugate(t[static_cast<std::size_t>(r + i * k_)]) *
-                          t[static_cast<std::size_t>(r + j * k_)] *
-                          Wide<T>(1.0 / theta_[static_cast<std::size_t>(r)]);
-        q(i, j) = to_scalar(sum);
-      }
-    return true;
-  }
 
  private:
   std::size_t at(index_t i, index_t j) const { return static_cast<std::size_t>(i + j * (n_ + k_)); }
@@ -331,7 +393,7 @@ class Bordered {
   // G z = rhs, refined with residuals in double-double arithmetic. error: of the last k_ rows.
   bool solve(const std::vector<Wide<T>>& rhs, index_t m, std::vector<Wide<T>>& z, double& error) {
     constexpr int kMostSteps = 60;
-    constexpr double kConverged = 1e-26;  // far below e
+    constexpr double kConverged = 1e-30;  // the entries of G may differ by 1e12 and more
     const index_t order = n_ + k_;
     z.assign(rhs.size(), Wide<T>(0.0));
     std::vector<Wide<T>> r = rhs;
@@ -374,90 +436,186 @@ class Bordered {
     return false;
   }
 
+  // Largest error of the entries of z_ in the last k_ rows. With the residuals r_j = e_j - G z_j,
+  //   e_i^H G^-1 e_j = e_i^H z_j + z_i^H r_j + r_i^H G^-1 r_j,
+  // and |x^H G^-1 x| <= sum_l |x_l|^2 / F_ll if G - F and G + F have the same inertia, F =
+  // diag(move).
+  double error_of_solution(const std::vector<double>& move) const {
+    constexpr double kWideUnit = 0x1p-100;  // of a product and a sum, complex ones included
+    const index_t order = n_ + k_;
+    DenseMatrix<double> r(order, k_), z(order, k_);  // absolute values, those of r bounded
+    std::vector<double> q(static_cast<std::size_t>(k_), 0.0);
+#pragma omp parallel for schedule(dynamic)
+    for (index_t j = 0; j < k_; ++j)
+      for (index_t i = 0; i < order; ++i) {
+        Wide<T> sum(i == n_ + j ? 1.0 : 0.0);
+        double size = i == n_ + j ? 1.0 : 0.0;
+        index_t entries = 8;
+        for (const CsrMatrix<T>* m : {&ga_, &gb_}) {
+          const double factor = m == &ga_ ? 1.0 : s_;
+          entries += m->rowptr[i + 1] - m->rowptr[i];
+          for (index_t p = m->rowptr[i]; p < m->rowptr[i + 1]; ++p) {
+            const Wide<T>& x = z_[at(m->colind[p], j)];
+            const Wide<T> product = Wide<T>(m->values[p]) * Wide<T>(factor) * x;
+            sum = m == &ga_ ? sum - product : sum + product;
+            size += std::abs(m->values[p]) * std::abs(factor) * std::abs(to_scalar(x));
+          }
+        }
+        const double bound =
+            std::abs(to_scalar(sum)) + static_cast<double>(entries) * kWideUnit * size;
+        r(i, j) = bound;
+        z(i, j) = std::abs(to_scalar(z_[at(i, j)]));
+        q[static_cast<std::size_t>(j)] += bound * bound / move[static_cast<std::size_t>(i)];
+      }
+    double most = 0.0;
+#pragma omp parallel for reduction(max : most) schedule(static)
+    for (index_t j = 0; j < k_; ++j)
+      for (index_t i = 0; i < k_; ++i) {
+        double sum = std::sqrt(q[static_cast<std::size_t>(i)] * q[static_cast<std::size_t>(j)]);
+        for (index_t l = 0; l < order; ++l) sum += z(l, i) * r(l, j);
+        most = std::max(most, sum);
+      }
+    return 1.01 * most;
+  }
+
+  // The negative eigenvalues of t_, whose entries are wrong by up to `error`. C^H t_ C is close to
+  // diagonal for C = basis_, and scaled to a diagonal of +-1 it keeps its inertia as long as the
+  // rest has a norm below 1. nullopt: not certain.
+  std::optional<index_t> negative_of(double error) const {
+    std::vector<index_t> all(static_cast<std::size_t>(k_));
+    std::iota(all.begin(), all.end(), index_t{0});
+    const DenseMatrix<T> m = congruent<T>(t_, basis_, k_, all);
+    double size = 0.0;
+    for (const Wide<T>& v : t_) size = std::max(size, std::abs(to_scalar(v)));
+    const double each = error + static_cast<double>(4 * k_ + 16) * 0x1p-100 * size;
+    std::vector<double> sum(static_cast<std::size_t>(k_), 0.0), root(sum);
+    index_t negative = 0;
+    for (index_t j = 0; j < k_; ++j) {
+      for (index_t i = 0; i < k_; ++i)
+        sum[static_cast<std::size_t>(j)] +=
+            std::abs(to_scalar(basis_[static_cast<std::size_t>(i + j * k_)])) * (1.0 + 1e-15);
+      const double d = std::real(m(j, j));
+      if (!(std::abs(d) > 0.0) || !std::isfinite(d)) return std::nullopt;
+      root[static_cast<std::size_t>(j)] = std::sqrt(std::abs(d));
+      negative += d < 0.0;
+    }
+    for (index_t j = 0; j < k_; ++j) {
+      double row = 0.0;
+      for (index_t i = 0; i < k_; ++i) {
+        const auto ui = static_cast<std::size_t>(i), uj = static_cast<std::size_t>(j);
+        const double off = i == j ? 0.0 : std::abs(m(i, j));
+        row += (off + 1e-15 * std::abs(m(i, j)) + each * sum[ui] * sum[uj]) / (root[ui] * root[uj]);
+      }
+      if (!(row < 0.99)) return std::nullopt;
+    }
+    return negative;
+  }
+
   static constexpr double kInf = std::numeric_limits<double>::infinity();
   index_t n_, k_;
   double s_;
-  const CsrMatrix<T>* b_;
   CsrMatrix<T> ga_, gb_;
   ShiftedPencil<T> g_;
   std::unique_ptr<SparseFactorization<T>> fac_;
-  std::vector<Wide<T>> basis_;  ///< C^H T C = diag(theta)
-  std::vector<double> theta_;
   double margin_ = 0.0;
-  bool certain_ = false;
+  bool solved_ = false, certain_ = false;
   index_t below_ = 0;
+  std::vector<Wide<T>> z_;      ///< G^-1 [0; I]
+  std::vector<Wide<T>> t_;      ///< its last rows, made Hermitian
+  std::vector<Wide<T>> basis_;  ///< C with C^H T C = diag(theta)
 };
 
-/// What check_count() finds at s, with the bordered factorization if one was needed.
+/// The options of a factorization of K with a border, and the room for one.
 template <class T>
-struct Checked {
-  CheckedCount count;
-  std::unique_ptr<Bordered<T>> border;
-};
-
-template <class T>
-Checked<T> check(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac, double s,
-                 index_t nu) {
-  const index_t n = pencil.order();
-  Checked<T> out;
-  out.count.nu = nu;
+class BorderOptions {
+ public:
   // Double-precision factors in core, beside those of the main object.
-  FactorOptions options = fac.options();
-  options.precision = FactorPrecision::Double;
-  options.blr = options.blr_estimates = false;
-  options.out_of_core = options.ooc_on_memory_error = false;
-  // For each entry of the border: eight double-double numbers, the bordered matrix twice, blocks.
-  constexpr double kBorderBytes = 25.0 * sizeof(T);
-  const auto room = [&](index_t m) {
+  BorderOptions(const Ctx& c, const SparseFactorization<T>& fac, index_t n)
+      : options(fac.options()), c_(c), n_(n) {
+    options.precision = FactorPrecision::Double;
+    options.blr = options.blr_estimates = false;
+    options.out_of_core = options.ooc_on_memory_error = false;
+  }
+  /// Beside a border of m vectors; false: there is none.
+  bool room(index_t m) {
+    // For each entry of the border: eight double-double numbers, the bordered matrix twice, blocks.
+    constexpr double kBorderBytes = 25.0 * sizeof(T);
     const double left =
-        budget_left(c) - kBorderBytes * static_cast<double>(n) * static_cast<double>(m);
+        budget_left(c_) - kBorderBytes * static_cast<double>(n_) * static_cast<double>(m);
     options.max_memory_mb = 0.95 * std::max(left, 0.0) / 1e6;
     return left > 0.0;
-  };
-  std::unique_ptr<SparseFactorization<T>> twin;
-  if (inexact_factor(fac.options())) {
-    PhaseScope phase(c.clock, Phase::Certificate);
-    if (!room(kFirstVectors)) return out;
-    twin = make_mumps_factorization<T>(options);
-    twin->set_pivot_order(fac.pivot_order());
-    twin->analyze(pencil, 1.0, -s);
-    if (twin->estimate().incore_mb > options.max_memory_mb) return out;
-    twin->set_null_pivot_detection(false);
-    if (!twin->factorize(1.0, -s)) return out;
-  } else if (!(c.held.shift == s && fac.inertia().valid) &&
-             !try_refactorize_at(c, fac, s, /*detection_off=*/true)) {
-    return out;
+  }
+  FactorOptions options;
+
+ private:
+  const Ctx& c_;
+  index_t n_;
+};
+
+/// The exact factors at s: those of fac, or of a twin beside inexact ones. nullptr: none.
+template <class T>
+SparseFactorization<T>* exact_factors(Ctx& c, const ShiftedPencil<T>& pencil,
+                                      SparseFactorization<T>& fac, double s, BorderOptions<T>& with,
+                                      std::unique_ptr<SparseFactorization<T>>& twin) {
+  if (!inexact_factor(fac.options())) {
+    const bool held = c.held.shift == s && fac.inertia().valid;
+    return held || try_refactorize_at(c, fac, s, /*detection_off=*/true) ? &fac : nullptr;
   }
   PhaseScope phase(c.clock, Phase::Certificate);
-  SparseFactorization<T>& exact = twin ? *twin : fac;
+  if (!with.room(kFirstVectors)) return nullptr;
+  twin = make_mumps_factorization<T>(with.options);
+  twin->set_pivot_order(fac.pivot_order());
+  twin->analyze(pencil, 1.0, -s);
+  if (twin->estimate().incore_mb > with.options.max_memory_mb) return nullptr;
+  twin->set_null_pivot_detection(false);
+  return twin->factorize(1.0, -s) ? twin.get() : nullptr;
+}
+
+/// The vectors of a border, for K itself.
+template <class T>
+void unscale(DenseMatrix<T>& v, const std::vector<double>& d) {
+  for (index_t j = 0; j < v.cols(); ++j)
+    for (index_t i = 0; i < v.rows(); ++i) v(i, j) *= T(1.0 / d[static_cast<std::size_t>(i)]);
+}
+
+template <class T>
+CheckedCount check(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac, double s,
+                   index_t nu) {
+  const index_t n = pencil.order();
+  CheckedCount out;
+  out.nu = nu;
+  BorderOptions<T> with(c, fac, n);
+  std::unique_ptr<SparseFactorization<T>> twin;
+  SparseFactorization<T>* const factors = exact_factors(c, pencil, fac, s, with, twin);
+  if (!factors) return out;
+  PhaseScope phase(c.clock, Phase::Certificate);
+  SparseFactorization<T>& exact = *factors;
   const index_t again = exact.inertia().neg;
   const std::vector<double> d = equilibration(pencil, s);
   double margin = 0.0, border_margin = 0.0;
   index_t near = 0, vectors = 0;
   for (index_t m = std::min(n, kFirstVectors);; m = std::min({n, 4 * m, kMostVectors})) {
-    if (!room(m)) break;
+    if (!with.room(m)) break;
     Rounding<T> r = measure(pencil, exact, s, d, m);
     if (!r.known) break;
     margin = r.margin;
     near = r.near;
     vectors = m;
     if (margin >= kErrorFactor) {
-      out.count = {true, again, 0.0};
+      out = {true, again, 0.0};
       break;
     }
-    out.count.error = r.error;
+    out.error = r.error;
     const bool last = m == n || m == kMostVectors;
     if (near < m || last) {
-      for (index_t j = 0; j < m; ++j)
-        for (index_t i = 0; i < n; ++i) r.vectors(i, j) *= T(1.0 / d[static_cast<std::size_t>(i)]);
-      out.border = std::make_unique<Bordered<T>>(pencil, s, r.vectors, options, fac.pivot_order());
-      border_margin = out.border->margin();
-      if (out.border->certain()) {
-        out.count.certain = true;
-        out.count.nu = out.border->below();
+      unscale(r.vectors, d);
+      const Bordered<T> border(pencil, s, r.vectors, with.options, fac.pivot_order());
+      border_margin = border.margin();
+      if (border.certain()) {
+        out.certain = true;
+        out.nu = border.below();
         break;
       }
-      out.border.reset();
       // Next to an eigenvalue with many copies there are more such vectors than these.
       if (border_margin >= kErrorFactor) break;
     }
@@ -467,8 +625,8 @@ Checked<T> check(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>&
         {{"s", s},
          {"nu", static_cast<std::int64_t>(nu)},
          {"nu_again", static_cast<std::int64_t>(again)},
-         {"nu_checked", static_cast<std::int64_t>(out.count.nu)},
-         {"certain", out.count.certain},
+         {"nu_checked", static_cast<std::int64_t>(out.nu)},
+         {"certain", out.certain},
          {"margin", margin},
          {"near", static_cast<std::int64_t>(near)},
          {"vectors", static_cast<std::int64_t>(vectors)},
@@ -476,14 +634,13 @@ Checked<T> check(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>&
   return out;
 }
 
-// check(), with a factorization that fails (memory, a MUMPS error) as one more count that is not
-// certain.
-template <class T>
-Checked<T> try_check(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac, double s,
-                     index_t nu) {
+// work(), with a factorization that fails (memory, a MUMPS error) as one more count that is not
+// certain (`none`).
+template <class Result, class Work>
+Result unless_it_fails(Ctx& c, double s, Result none, Work work) {
   std::string why;
   try {
-    return check(c, pencil, fac, s, nu);
+    return work();
   } catch (const Error& e) {
     if (e.code() == Error::Code::Internal) throw;
     why = e.what();
@@ -491,9 +648,7 @@ Checked<T> try_check(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization
     why = "allocation failure (std::bad_alloc)";
   }
   event(c, "count_check_failed", {{"s", s}, {"reason", why}});
-  Checked<T> out;
-  out.count.nu = nu;
-  return out;
+  return none;
 }
 
 }  // namespace
@@ -504,32 +659,27 @@ template <class T>
 bool count_needs_check(const Ctx& c, const ShiftedPencil<T>& pencil, double s, bool detection_off,
                        double width) {
   if (detection_off) return true;
-  const auto n = static_cast<std::size_t>(pencil.order());
-  std::vector<double> k(n, 0.0), b(n, 1.0);
-  bool diagonal = true;
-  const auto add = [&](const CsrMatrix<T>& m, double factor) {
-    for (std::size_t i = 0; i < n; ++i) {
-      double most = 0.0;
-      for (index_t p = m.rowptr[i]; p < m.rowptr[i + 1]; ++p)
-        most = std::max(most, std::abs(m.values[static_cast<std::size_t>(p)]));
-      k[i] += factor * most;
-    }
+  const CsrMatrix<T>& a = pencil.a();
+  const CsrMatrix<T>* b = pencil.b();
+  const auto row_most = [](const CsrMatrix<T>& m, index_t i) {
+    double most = 0.0;
+    for (index_t p = m.rowptr[i]; p < m.rowptr[i + 1]; ++p)
+      most = std::max(most, std::abs(m.values[static_cast<std::size_t>(p)]));
+    return most;
   };
-  add(pencil.a(), 1.0);
-  if (const CsrMatrix<T>* m = pencil.b()) {
-    add(*m, std::abs(s));
-    for (std::size_t i = 0; i < n; ++i)
-      for (index_t p = m->rowptr[i]; p < m->rowptr[i + 1]; ++p) {
-        if (m->colind[static_cast<std::size_t>(p)] == static_cast<std::int32_t>(i))
-          b[i] = std::real(m->values[static_cast<std::size_t>(p)]);
-        else
-          diagonal = false;
-      }
-  } else {
-    for (double& v : k) v += std::abs(s);
-  }
   double most = 0.0;
-  for (std::size_t i = 0; i < n; ++i) most = std::max(most, k[i] / b[i]);
+  bool diagonal = true;
+#pragma omp parallel for reduction(max : most) reduction(&& : diagonal) schedule(static)
+  for (index_t i = 0; i < pencil.order(); ++i) {
+    double k = row_most(a, i) + std::abs(s) * (b ? row_most(*b, i) : 1.0), b_ii = 1.0;
+    for (index_t p = b ? b->rowptr[i] : 0; b && p < b->rowptr[i + 1]; ++p) {
+      if (b->colind[static_cast<std::size_t>(p)] == static_cast<std::int32_t>(i))
+        b_ii = std::real(b->values[static_cast<std::size_t>(p)]);
+      else
+        diagonal = false;
+    }
+    most = std::max(most, k / b_ii);
+  }
   const double theta = diagonal ? 1.0 : c.b_theta_min > 0.0 ? c.b_theta_min : kUnknownThetaMin;
   return !(kRoundingUnit * most / theta <= kNegligibleMove * width);
 }
@@ -537,56 +687,77 @@ bool count_needs_check(const Ctx& c, const ShiftedPencil<T>& pencil, double s, b
 template <class T>
 CheckedCount check_count(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac,
                          double s, index_t nu) {
-  return try_check(c, pencil, fac, s, nu).count;
+  return unless_it_fails(c, s, CheckedCount{false, nu, 0.0},
+                         [&] { return check(c, pencil, fac, s, nu); });
 }
 
 template <class T>
-index_t pairs_outside(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac, double s,
-                      double inside, double error, const std::vector<double>& lambda,
-                      const DenseMatrix<T>& x) {
+std::optional<CountRecord> bordered_count(Ctx& c, const ShiftedPencil<T>& pencil,
+                                          SparseFactorization<T>& fac, double s) {
+  // The border holds the vectors on which D K D is not far above what the counts of G are moved by.
+  constexpr double kFar = 100.0, kGap = 0.1;
+  constexpr int kSteps = 6;  // the border should be close to an invariant space
   const index_t n = pencil.order();
-  const std::vector<double> d = equilibration(pencil, s);
-  std::vector<index_t> near;
-  for (index_t j = 0; j < x.cols(); ++j) {
-    double size = 0.0;
-    for (index_t i = 0; i < n; ++i) size += abs2(x(i, j) * T(1.0 / d[static_cast<std::size_t>(i)]));
-    if (!(inside * (lambda[static_cast<std::size_t>(j)] - s) > error * size)) near.push_back(j);
-  }
-  const auto m = static_cast<index_t>(near.size());
-  if (m == 0) return 0;
-  const Checked<T> at = try_check(c, pencil, fac, s, 0);
-  DenseMatrix<T> v(n, m), q;
-  for (index_t j = 0; j < m; ++j)
-    std::copy_n(x.col(near[static_cast<std::size_t>(j)]), n, v.col(j));
-  if (!at.border || !at.border->side_form(v, q)) return m;
-  // Rows and columns scaled to a diagonal of +-1: the entries differ by orders of magnitude.
-  std::vector<double> scale(static_cast<std::size_t>(m)), w(static_cast<std::size_t>(m));
-  for (index_t j = 0; j < m; ++j)
-    scale[static_cast<std::size_t>(j)] = 1.0 / std::sqrt(std::abs(q(j, j)));
-  for (index_t j = 0; j < m; ++j)
-    for (index_t i = 0; i < m; ++i) {
-      q(i, j) *=
-          T(inside * scale[static_cast<std::size_t>(i)] * scale[static_cast<std::size_t>(j)]);
-      if (!std::isfinite(std::abs(q(i, j)))) return m;
+  const auto work = [&]() -> std::optional<CountRecord> {
+    BorderOptions<T> with(c, fac, n);
+    std::unique_ptr<SparseFactorization<T>> twin;
+    // Where a pivot is exactly zero, factors beside s do as well for the inverse iteration.
+    SparseFactorization<T>* factors = nullptr;
+    for (const double beside : {0.0, 1e-14, -1e-13, 1e-12}) {
+      if (beside != 0.0 && s == 0.0) break;
+      ++c.retry_work;
+      if ((factors = exact_factors(c, pencil, fac, s * (1.0 + beside), with, twin))) break;
     }
-  using lapack::fint;
-  lapack::heev('N', 'L', static_cast<fint>(m), q.data(), static_cast<fint>(m), w.data());
-  const index_t outside =
-      std::count_if(w.begin(), w.end(), [](double value) { return !(value > 0.0); });
-  event(c, "count_check_pairs",
-        {{"s", s},
-         {"near", static_cast<std::int64_t>(m)},
-         {"outside", static_cast<std::int64_t>(outside)}});
-  return outside;
+    if (!factors) return std::nullopt;
+    PhaseScope phase(c.clock, Phase::Certificate);
+    const std::vector<double> d = equilibration(pencil, s);
+    const double near = kFar * pivot_error(n);
+    std::vector<double> size;
+    // Where a border is not enough, one of more vectors: those close to it had not converged.
+    for (index_t m = std::min(n, kFirstVectors); with.room(m);
+         m = std::min({n, 4 * m, kMostVectors})) {
+      const bool last = m == std::min(n, kMostVectors);
+      Rounding<T> r = measure(pencil, *factors, s, d, m, kSteps);
+      if (!r.known) return std::nullopt;
+      sort_by_size(pencil, s, d, r.vectors, size);
+      auto k =
+          static_cast<index_t>(std::upper_bound(size.begin(), size.end(), near) - size.begin());
+      if (k == m && !last) continue;
+      c.retry_work += 3;
+      if (k == 0)
+        return bracketed_count(pencil.a(), pencil.b(), s, fac.pivot_order(), with.options);
+      // Up to the last gap: what is left is then farther from zero.
+      for (index_t q = k + 1; q < m; ++q)
+        if (size[static_cast<std::size_t>(q - 1)] <= kGap * size[static_cast<std::size_t>(q)])
+          k = q;
+      r.vectors.resize_cols(k);
+      unscale(r.vectors, d);
+      Bordered<T> border(pencil, s, r.vectors, with.options, fac.pivot_order());
+      std::string why;
+      const std::optional<index_t> nu = border.proven(fac.pivot_order(), with.options, why);
+      event(c, "bordered_count",
+            {{"s", s},
+             {"vectors", static_cast<std::int64_t>(k)},
+             {"of", static_cast<std::int64_t>(m)},
+             {"least", r.least},
+             {"margin", border.margin()},
+             {"nu", static_cast<std::int64_t>(nu.value_or(-1))},
+             {"failure", why}});
+      if (nu) return CountRecord{s, *nu, CountMaker::Counter, true, 0.0};
+      if (last || c.retry_work >= kRetryWork) break;
+    }
+    return std::nullopt;
+  };
+  return unless_it_fails(c, s, std::optional<CountRecord>{}, work);
 }
 
 #define HS_INSTANTIATE_COUNT_CHECK(T)                                                            \
+  template std::vector<double> equilibration<T>(const ShiftedPencil<T>&, double);                \
   template bool count_needs_check<T>(const Ctx&, const ShiftedPencil<T>&, double, bool, double); \
   template CheckedCount check_count<T>(Ctx&, const ShiftedPencil<T>&, SparseFactorization<T>&,   \
                                        double, index_t);                                         \
-  template index_t pairs_outside<T>(Ctx&, const ShiftedPencil<T>&, SparseFactorization<T>&,      \
-                                    double, double, double, const std::vector<double>&,          \
-                                    const DenseMatrix<T>&);
+  template std::optional<CountRecord> bordered_count<T>(Ctx&, const ShiftedPencil<T>&,           \
+                                                        SparseFactorization<T>&, double);
 HS_FOR_EACH_SCALAR(HS_INSTANTIATE_COUNT_CHECK)
 #undef HS_INSTANTIATE_COUNT_CHECK
 

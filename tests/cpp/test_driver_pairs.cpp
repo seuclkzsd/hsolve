@@ -13,10 +13,12 @@
 #include <string>
 #include <vector>
 
+#include "driver/internal.hpp"
 #include "driver/projection.hpp"
 #include "hsolve/solver.hpp"
 #include "hsolve/util.hpp"
 #include "support/fixtures.hpp"
+#include "support/temp_path.hpp"
 
 namespace {
 
@@ -217,9 +219,11 @@ std::vector<nlohmann::json> events(const std::string& path, const std::string& n
   return out;
 }
 
-// The slices lost one pair: the counts say so.
+// The slices lost one pair: the counts say so. The verdict then has it searched for once more; with
+// no further factorization possible the solve ends without success.
 TYPED_TEST(DriverPairs, OnePairShortFailsTheCertificateOfWindows) {
   const auto a = hs::test::laplacian_2d<TypeParam>(20, 21);
+  int refused = 0;
   for (const auto mode : {TargetMode::Interval, TargetMode::Smallest, TargetMode::Largest}) {
     SCOPED_TRACE(static_cast<int>(mode));
     auto cfg = config(mode, 12);
@@ -227,15 +231,33 @@ TYPED_TEST(DriverPairs, OnePairShortFailsTheCertificateOfWindows) {
     EXPECT_TRUE(whole.report.success);
     EXPECT_TRUE(whole.report.certificate.passed);
     cfg.certificate_fault_drop = 1;
+    const auto again = hs::solve(a, nullptr, cfg);
+    EXPECT_TRUE(again.report.success);
+    ASSERT_EQ(again.eigenvalues.size(), whole.eigenvalues.size());
+    for (std::size_t i = 0; i < whole.eigenvalues.size(); ++i)
+      EXPECT_NEAR(again.eigenvalues[i], whole.eigenvalues[i], 1e-9);
+    cfg.certificate_fault_count = hs::driver::kFaultRefactorization;
     const auto s = hs::solve(a, nullptr, cfg);
     const auto& c = s.report.certificate;
-    EXPECT_EQ(c.count_found, c.count_inertia - 1);
-    EXPECT_FALSE(c.passed);
-    EXPECT_FALSE(c.rigorous);
-    EXPECT_EQ(c.failure_probability, 1.0);
-    EXPECT_FALSE(s.report.success);
+    if (s.report.success) {  // the lost one was found beyond k, and a count shows that
+      ASSERT_EQ(s.eigenvalues.size(), whole.eigenvalues.size());
+      for (std::size_t i = 0; i < whole.eigenvalues.size(); ++i)
+        EXPECT_NEAR(s.eigenvalues[i], whole.eigenvalues[i], 1e-9);
+      continue;
+    }
+    ++refused;
     EXPECT_TRUE(warned(s, "certificate failed")) << c.statement;
+    EXPECT_EQ(s.report.verdict.status == "refused", !c.passed);
+    if (c.passed) {  // of the part without the lost pair
+      EXPECT_EQ(c.count_found, c.count_inertia);
+      EXPECT_LT(c.count_inertia, whole.report.certificate.count_inertia);
+    } else {
+      EXPECT_EQ(c.count_found, c.count_inertia - 1);
+      EXPECT_FALSE(c.rigorous);
+      EXPECT_EQ(c.failure_probability, 1.0);
+    }
   }
+  EXPECT_GE(refused, 1);
 }
 
 // Pairs above the tolerance (here: one that nothing meets) prove nothing, however many they are.
@@ -276,7 +298,7 @@ TEST(DriverPairsSlices, CopiesFoundByTwoSlicesCountOnce) {
       const auto a = hs::test::prescribed_spectrum<double>(lam, 4, seed);
       auto cfg = config(TargetMode::Smallest, 5 * copies);
       cfg.slice_size = 9;
-      const std::string path = ::testing::TempDir() + "/driver_pairs_copies.jsonl";
+      const std::string path = hs::test::temp_dir() + "/driver_pairs_copies.jsonl";
       hs::Solution<double> s;
       {
         hs::Logger log(0, path);

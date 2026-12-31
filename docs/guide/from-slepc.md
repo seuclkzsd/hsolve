@@ -44,7 +44,7 @@ hsolve 只解一类问题：显式给出的稀疏厄密矩阵（实对称或复�
 | SLEPc / PETSc | hsolve | 说明 |
 |---|---|---|
 | `-eps_tol T` | `--tol T`（默认 1e-10） | 含义不同，见 §5 |
-| `-eps_hermitian`、`-eps_gen_hermitian`、`-eps_gen_indefinite` | 不需要；配置键 `problem` 可显式指定 | 默认 `auto`：由 B 的惯性判定 HEP / GHEP / GHIEP。显式指定时不再检验 B，建议保持 `auto` |
+| `-eps_hermitian`、`-eps_gen_hermitian`、`-eps_gen_indefinite` | 不需要；配置键 `problem` 可显式指定 | 默认 `auto`：由 B 的惯性判定 HEP / GHEP / GHIEP。显式指定时不再自动判定，但 B 正定的下界仍须证明，否则 `success = false`；建议保持 `auto` |
 | `-eps_ncv N` | 配置键 `ncv`（0 = 自动） | Krylov 基的大小；hsolve 的 Krylov-Schur 可按块运行，块宽由 `block_size` 控制（0 = 自动，1 = 单向量） |
 | `-eps_max_it N` | 配置键 `max_restarts`（默认 1000） | 每次 Krylov 运行的重启次数上限；`-eps_max_it` 限制的是一次完整的求解，而 hsolve 一次求解可能有多次运行（谱切片的各片、证书的收缩重跑） |
 | `-st_ksp_type preonly -st_pc_type cholesky -st_pc_factor_mat_solver_type mumps` | 不需要 | hsolve 总是用 MUMPS 的对称不定 LDLᵀ（默认构建为 MUMPS 5.8.2 加项目的补丁） |
@@ -111,7 +111,7 @@ hsolve 的最近 k 个在 B 正定或 B = I 时也用 Sylvester 惯性计数核�
 
 **问题类型。** SLEPc 由调用方声明问题类型，声明为 `GHEP` 而 B 实际不定时，可能报错或结果不可信。hsolve 默认
 （`problem = auto`）按 B 的惯性判定：B 的正定性先用廉价的充分条件证明，证明不了时由一次分解的惯性判定；显式
-指定问题类型时不再检验 B。
+指定问题类型时不再自动判定，但 `success` 仍要求 B 的下界有证明。
 
 **零空间。** 棱元离散的 curl-curl 问题有维数巨大的梯度零空间。在 σ = 0 附近求最近的 k 个时，SLEPc 返回的正是这些
 零特征对。要得到物理谐振，可以用 `EPSSetDeflationSpace` 给出零空间的一组基向量（例如离散梯度矩阵的各列），但
@@ -157,7 +157,7 @@ import hsolve
 res = hsolve.solve(A, B, sigma=sigma, k=10, tol=1e-10)
 res.eigenvalues                          # 按离 σ 由近到远
 res.eigenvectors                         # (n, 10)，B-正交归一
-res.report["success"]                    # 全部达标且证书通过
+res.report["success"]                    # 每对合格，且证明了所求的都已返回
 res.report["certificate"]["statement"]   # 证书证明了什么
 ```
 

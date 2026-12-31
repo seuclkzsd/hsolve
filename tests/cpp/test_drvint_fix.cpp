@@ -21,6 +21,7 @@
 #include "hsolve/sparse.hpp"
 #include "hsolve/util.hpp"
 #include "support/fixtures.hpp"
+#include "support/temp_path.hpp"
 
 namespace {
 
@@ -233,7 +234,7 @@ TEST(DriverCounter, NearestCertificateReleasesTheMainFactors) {
   cfg.block_size = 1;        // the first run misses copies of the multiplet: one rerun
   cfg.deterministic = true;  // bitwise reproducible: the same misses in every run
   cfg.inertia_counter = hs::Toggle::On;
-  const std::string path = ::testing::TempDir() + "/drvint_fix_nearest_release.jsonl";
+  const std::string path = hs::test::temp_dir() + "/drvint_fix_nearest_release.jsonl";
   hs::Solution<double> on;
   {
     hs::Logger log(0, path);
@@ -245,14 +246,15 @@ TEST(DriverCounter, NearestCertificateReleasesTheMainFactors) {
   const auto certs = events(path, "certificate");
   const auto released = events(path, "main_factors_released");
   ASSERT_EQ(certs.size(), 2u);     // round 0 fails (copies missing), round 1 passes
-  EXPECT_EQ(released.size(), 2u);  // before the counts of each round
+  EXPECT_TRUE(certs[1]["counted_before"].get<bool>());  // the rerun completed the counted window
+  EXPECT_EQ(released.size(), 1u);  // before the counts of round 0
   // K(sigma), refactorized once for the rerun; no count on the main object.
   EXPECT_EQ(on.report.factor_stats.factorizations, 2);
   cfg.inertia_counter = hs::Toggle::Off;
   const auto off = hs::solve(a, nullptr, cfg);
   EXPECT_TRUE(off.report.success);
   EXPECT_EQ(off.report.certificate.count_inertia, on.report.certificate.count_inertia);
-  EXPECT_EQ(off.report.factor_stats.factorizations, 2 + 4);  // + two counts per round
+  EXPECT_EQ(off.report.factor_stats.factorizations, 2 + 2);  // + the two counts of round 0
 }
 
 // counter_pays (nearest certificate, two counts): the analysis estimates of three data cases at 4

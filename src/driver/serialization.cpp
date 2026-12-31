@@ -181,6 +181,7 @@ SolverConfig parse_config(const std::string& json_text, const SolverConfig& base
     } else if (key == "problem") c.problem = enum_parse<ProblemType>(v, k);
     else if (key == "method") c.method = enum_parse<Method>(v, k);
     else if (key == "tol") c.tol = get_number(v, k);
+    else if (key == "value_tol") c.value_tol = get_number(v, k);
     else if (key == "inner_tol_factor") c.inner_tol_factor = get_number(v, k);
     else if (key == "hermitian_tol") c.hermitian_tol = get_number(v, k);
     else if (key == "ncv") c.ncv = get_integer<index_t>(v, k);
@@ -212,6 +213,10 @@ SolverConfig parse_config(const std::string& json_text, const SolverConfig& base
       if (!v.is_boolean()) HS_THROW(InvalidInput, "config: 'inexact_fault_reject' must be true/false");
       c.inexact_fault_reject = v.get<bool>();
     }
+    else if (key == "sweep_fault_reject") {
+      if (!v.is_boolean()) HS_THROW(InvalidInput, "config: 'sweep_fault_reject' must be true/false");
+      c.sweep_fault_reject = v.get<bool>();
+    }
     else if (key == "certificate_fault_count") c.certificate_fault_count = get_integer<index_t>(v, k);
     else if (key == "structure_candidates") c.structure_candidates = auto_or_off(v, k);
     else if (key == "subspace_bound") c.subspace_bound = enum_parse<Toggle>(v, k);
@@ -234,6 +239,7 @@ SolverConfig parse_config(const std::string& json_text, const SolverConfig& base
   if (c.target.mode == TargetMode::Interval && !(c.target.lower < c.target.upper))
     HS_THROW(InvalidInput, "config: interval needs target.lower < target.upper");
   if (!(c.tol > 0.0) || !(c.tol < 1.0)) HS_THROW(InvalidInput, "config: tol must be in (0, 1)");
+  if (!(c.value_tol > 0.0)) HS_THROW(InvalidInput, "config: value_tol must be > 0");
   if (!(c.inner_tol_factor > 0.0) || c.inner_tol_factor > 1.0)
     HS_THROW(InvalidInput, "config: inner_tol_factor must be in (0, 1]");
   if (c.ncv < 0 || c.block_size < 0 || c.slice_size < 0 || c.max_restarts < 1 || c.threads < 0 ||
@@ -256,6 +262,19 @@ SolverConfig parse_config(const std::string& json_text, const SolverConfig& base
   return c;
 }
 
+// A target with the keys that its mode reads.
+static json target_json(const Target& t) {
+  json j = {{"mode", enum_name(t.mode)}};
+  if (t.mode == TargetMode::Interval) {
+    j["lower"] = t.lower;
+    j["upper"] = t.upper;
+  } else {
+    j["k"] = t.k;
+    if (t.mode == TargetMode::Nearest) j["sigma"] = t.sigma;
+  }
+  return j;
+}
+
 std::string config_to_json(const SolverConfig& c, int indent) {
   json j = {{"target",
              {{"mode", enum_name(c.target.mode)},
@@ -266,6 +285,7 @@ std::string config_to_json(const SolverConfig& c, int indent) {
             {"problem", enum_name(c.problem)},
             {"method", enum_name(c.method)},
             {"tol", c.tol},
+            {"value_tol", c.value_tol},
             {"inner_tol_factor", c.inner_tol_factor},
             {"hermitian_tol", c.hermitian_tol},
             {"ncv", c.ncv},
@@ -286,6 +306,7 @@ std::string config_to_json(const SolverConfig& c, int indent) {
             {"certificate_delta", c.certificate_delta},
             {"certificate_fault_drop", c.certificate_fault_drop},
             {"inexact_fault_reject", c.inexact_fault_reject},
+            {"sweep_fault_reject", c.sweep_fault_reject},
             {"certificate_fault_count", c.certificate_fault_count},
             // config.json takes off | auto; On, which the C++ API accepts as Auto, is written as
             // "auto" so that the document parses again (the helpers of a multi-process solve).
@@ -308,7 +329,8 @@ std::string SolveReport::to_json(int indent) const {
                        {"rel_residual", p.rel_residual},
                        {"backward_error", p.backward_error},
                        {"accepted", p.accepted},
-                       {"subspace_sin_bound", finite_or_null(p.subspace_sin_bound)}});
+                       {"subspace_sin_bound", finite_or_null(p.subspace_sin_bound)},
+                       {"value_error", finite_or_null(p.value_error)}});
   }
   json groups_j = json::array();
   for (const auto& g : subspace.groups)
@@ -346,6 +368,7 @@ std::string SolveReport::to_json(int indent) const {
             {"nnz_a", nnz_a},
             {"nnz_b", nnz_b},
             {"complex_scalars", complex_scalars},
+            {"target", target_json(target)},
             {"problem", enum_name(problem)},
             {"norm2_a", norm2_a},
             {"norm2_b", norm2_b},
@@ -412,6 +435,31 @@ std::string SolveReport::to_json(int indent) const {
               {"solves", certificate.solves},
               {"seconds", certificate.seconds},
               {"statement", certificate.statement}}},
+            {"verdict",
+             {{"performed", verdict.performed},
+              {"status", verdict.status},
+              {"success", verdict.success},
+              {"passed", verdict.passed},
+              {"rigorous", verdict.rigorous},
+              {"reasons", verdict.reasons},
+              {"statement", verdict.statement},
+              {"lower", finite_or_null(verdict.lower)},
+              {"upper", finite_or_null(verdict.upper)},
+              {"pairs", verdict.pairs},
+              {"zero_band", verdict.zero_band
+                                ? json{{"lower", verdict.zero_lower},
+                                       {"upper", verdict.zero_upper},
+                                       {"count", verdict.zero_count},
+                                       {"error", verdict.zero_error}}
+                                : json(nullptr)},
+              {"count_error", finite_or_null(verdict.count_error)},
+              {"doubt", finite_or_null(verdict.doubt)},
+              {"accuracy", finite_or_null(verdict.accuracy)},
+              {"zero_values", verdict.zero_values},
+              {"zero_unit", finite_or_null(verdict.zero_unit)},
+              {"b_bound", verdict.b_bound},
+              {"b_bound_source", verdict.b_bound_source},
+              {"seconds", verdict.seconds}}},
             {"subspace",
              {{"performed", subspace.performed},
               {"max_sin_bound", finite_or_null(subspace.max_sin_bound)},
@@ -428,6 +476,15 @@ std::string SolveReport::to_json(int indent) const {
             {"zero_modes_filtered", zero_modes_filtered},
             {"success", success},
             {"warnings", warnings}};
+  if (sweep.active)
+    j["sweep"] = {{"point", sweep.point},
+                  {"analysis_reused", sweep.analysis_reused},
+                  {"new_analysis", sweep.new_analysis},
+                  {"start_vectors", sweep.start_vectors},
+                  {"predicted_window", sweep.predicted_window},
+                  {"fallback", sweep.fallback},
+                  {"fallback_reason", sweep.fallback_reason},
+                  {"attempt_s", sweep.attempt_s}};
   if (certificate_export.requested) {
     const CertificateExportReport& e = certificate_export;
     json windows_j = json::array();

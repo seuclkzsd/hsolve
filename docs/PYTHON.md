@@ -51,7 +51,7 @@ import numpy as np, scipy.sparse as sp, hsolve
 res = hsolve.solve(A, sigma=0.3, k=6)
 res.eigenvalues            # float64 (m,)，按离 σ 由近到远
 res.eigenvectors           # (n, m) Fortran 序；A 复数时 complex128
-res.report["success"]      # 每对后向误差 ≤ tol 且（HEP/GHEP）惯性证书通过
+res.report["success"]      # 每对合格，且（HEP/GHEP）证明了所求的都已返回（docs/VERDICT.md）
 
 # GHEP / GHIEP（B 不定）：同一个调用，问题类型由 B 的惯性自动判定
 res = hsolve.solve(A, B, sigma=-2.5e5, k=10)
@@ -97,7 +97,20 @@ A = hsolve.load_matrix("case/A.npz")           # scipy.sparse.csr_array，值与
 | `config` | dict，本次生效的**完整**配置——存成 `config.json` 即可用 CLI 或 `solve(config=...)` 复现 |
 | `success` | 属性，等于 `report["success"]` |
 
-未达标（`success == False`）时发出 `hsolve.HsolveWarning`，并照常返回结果（与 CLI 退出码 1 对应）。
+`success == False` 时发出 `hsolve.HsolveWarning`，并照常返回结果（与 CLI 退出码 1 对应）：有对没有达标，或不能证明结果又对又全。理由在
+`report["verdict"]["reasons"]` 与 `report["warnings"]`（以 `no success:` 开头的一条），含义见 `docs/VERDICT.md`。
+`report["pairs"][i]["value_error"]` 是第 i 个值的已证明误差；配置键 `value_tol`（默认 1e-6）是它允许的大小，以值自己的大小为单位；
+与零分不开的值（零模；`report["verdict"]["zero_values"]` 个）只要求误差不超过 `report["verdict"]["zero_unit"]`
+（A 的元素的末位就能使它变成零的：连同值不超过它的 100 倍），它们的数字不可靠。
+
+### 参数扫描
+
+- `hsolve.sweep(points, matrices=None, *, processes=1, threads=0, cores=None, track=False, vectors=True, callback=None, **solve 的参数) -> SweepResult`：
+  每个参数解一个特征值问题，可以分给几个进程；每点的检查与证书和 `hsolve.solve` 相同。
+- `hsolve.Sweep(**solve 的参数)`，`.solve(A, B)`：在自己的循环里逐点求解，沿用符号分析与前一点的向量。
+- `hsolve.follow_modes(old, new, B)`：两个结果之间，哪个模对应哪个模。
+
+用法、结果的字段与实测见[参数扫描](SWEEP.md)。
 
 ### 其它函数
 
@@ -128,6 +141,7 @@ Python 内置异常，`except ValueError` 等惯用写法照常生效：
 | `out_of_memory_budget` | `OutOfMemoryBudgetError` | `MemoryError` | 预测内存超 `memory_budget_gb`（未分配） |
 | `not_converged` | `NotConvergedError` | `RuntimeError` | — |
 | `internal` | `InternalError` | `RuntimeError` | 内部不变量被破坏（缺陷，请报告） |
+| `worker` | `HsolveError` | — | 只在 `hsolve.sweep` 的点中：解这一点的进程中止了（被信号 9 杀死的多为内存不足），或它的回答读不出来 |
 
 参数类型错误（如 `k=2.5`、`sigma='0.5'`、`config=42`、传入 `LinearOperator`）抛 `TypeError`：实数参数
 （`sigma/lower/upper/tol/hermitian_tol`）接受 int、float、numpy 整数/浮点标量与 0 维数组，整数参数
@@ -251,4 +265,4 @@ dtype 转换在这次写入中完成；稀疏输入从不稠密化。
 - 需要显式矩阵（要分解），不接受 `LinearOperator`。
 - 目标模式的支持范围随 driver：B 不定时只支持 nearest；interval / smallest / largest 要求 B 正定或 B = I。
 - 完备性检验的方法（`certificate`）只能经 `config` 设定（无对应关键字参数），见 `docs/FORMATS.md` §2。
-- 不同线程中的求解串行执行（见 §6）。
+- 不同线程中的求解串行执行（见 §6）；要并排求解请用 `hsolve.sweep(..., processes=...)`。

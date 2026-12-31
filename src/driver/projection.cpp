@@ -126,6 +126,31 @@ PairMetrics pair_metrics(const T* ax, const T* bx, const T* x, index_t n, L lamb
 }
 
 template <class T>
+void permute_columns(DenseMatrix<T>& x, const std::vector<index_t>& perm) {
+  const index_t n = x.rows(), m = static_cast<index_t>(perm.size());
+  std::vector<char> done(static_cast<std::size_t>(m), 0);
+  std::vector<T> tmp(static_cast<std::size_t>(n));
+  for (index_t start = 0; start < m; ++start) {
+    if (done[start] || perm[start] == start) {
+      done[start] = 1;
+      continue;
+    }
+    std::copy(x.col(start), x.col(start) + n, tmp.data());
+    index_t j = start;
+    while (true) {
+      done[j] = 1;
+      const index_t src = perm[j];
+      if (src == start) {
+        std::copy(tmp.begin(), tmp.end(), x.col(j));
+        break;
+      }
+      std::copy(x.col(src), x.col(src) + n, x.col(j));
+      j = src;
+    }
+  }
+}
+
+template <class T>
 index_t orthonormalize_columns(DenseMatrix<T>& w, double drop_tol) {
   const index_t n = w.rows();
   index_t kept = 0;
@@ -273,6 +298,7 @@ double residual_reach(index_t n, const T* x, const T* ax, const T* bx, double l,
 
 #define HS_INSTANTIATE_PROJECTION(T)                                                            \
   template void apply_block<T>(const CsrMatrix<T>*, const DenseMatrix<T>&, DenseMatrix<T>&);    \
+  template void permute_columns<T>(DenseMatrix<T>&, const std::vector<index_t>&);               \
   template index_t orthonormalize_columns<T>(DenseMatrix<T>&, double);                          \
   template Orthonormality orthonormalize_b<T>(const CsrMatrix<T>*, DenseMatrix<T>&,             \
                                               const std::vector<index_t>&, double, double);     \

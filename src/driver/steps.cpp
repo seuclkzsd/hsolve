@@ -25,6 +25,7 @@
 #include "hsolve/error.hpp"
 #include "hsolve/factor.hpp"
 #include "hsolve/util.hpp"
+#include "linalg/dense_ops.hpp"
 
 namespace hs::driver {
 
@@ -52,6 +53,10 @@ double PhaseClock::total() const {
 void warn(Ctx& c, const std::string& msg) {
   c.rep.warnings.push_back(msg);
   if (c.log) c.log->warn(msg);
+}
+
+void doubt(Ctx& c, const std::string& msg) {
+  c.search.doubts.push_back(msg);
 }
 
 void event(Ctx& c, const std::string& name, std::initializer_list<LogField> fields) {
@@ -116,6 +121,27 @@ void append_columns(DenseMatrix<T>& dst, const DenseMatrix<T>& src) {
   if (dst.rows() == 0) dst.resize(n, 0);
   dst.resize_cols(c0 + src.cols());
   std::copy(src.data(), src.data() + n * src.cols(), dst.col(c0));
+}
+
+template <class T>
+DenseMatrix<T> start_block(const DenseMatrix<T>& vectors, index_t nev, index_t q, std::uint64_t seed,
+                           double noise) {
+  const index_t n = vectors.rows();
+  DenseMatrix<T> start(n, q), random(n, q);  // allocated here: nothing may throw in the loop
+#pragma omp parallel for schedule(static)
+  for (index_t j = 0; j < q; ++j) {
+    T* x = start.col(j);
+    std::fill(x, x + n, T(0));
+    for (index_t i = j; i < nev; i += q)
+      for (index_t r = 0; r < n; ++r) x[r] += vectors(r, i);
+    // From the far end of the streams: a run replaces dependent columns by the vectors of the
+    // streams 0, 1, ..., and one that is already in its basis would leave nothing.
+    T* y = random.col(j);
+    linalg::fill_random(y, n, seed, ~static_cast<std::uint64_t>(j));
+    const double weight = noise * linalg::norm2(n, x) / linalg::norm2(n, y);
+    for (index_t r = 0; r < n; ++r) x[r] += weight * y[r];
+  }
+  return start;
 }
 
 FactorOptions factor_options_from(const SolverConfig& cfg, double cap_mb) {
@@ -266,9 +292,25 @@ index_t near_null_eigenvalues(index_t null_pivots, bool real_embedding) {
 // 1.86e-8): a certificate rerun on every seed, 10..11 factorizations instead of 6 (P5c fix).
 // Exactly zero pivots at sigma0 with detection off (factorize() false): the perturbed shift after
 // all.
+void note_count(Ctx& c, double s, index_t nu, CountMaker maker, bool detection, double error) {
+  for (const CountRecord& r : c.evidence.counts)
+    if (r.s == s && r.nu == nu && r.maker == maker && r.error == error) return;
+  c.evidence.counts.push_back({s, nu, maker, detection, error});
+}
+
+namespace {
+
+// A factorization at a working shift counts the eigenvalues below it.
 template <class T>
-double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double scale,
-                      bool& detection_off, bool on_eigenvalue, double room) {
+void note_shift(Ctx& c, const SparseFactorization<T>& fac) {
+  const Inertia in = fac.inertia();
+  if (in.valid && in.zero == 0 && !inexact_factor(fac.options()))
+    note_count(c, c.held.shift, in.neg, CountMaker::Shift, !c.held.detection_off);
+}
+
+template <class T>
+double factorized_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double scale,
+                       bool& detection_off, bool on_eigenvalue, double room) {
   PhaseScope phase(c.clock, Phase::Factor);
   detection_off = false;
   if (c.held.shift == sigma0 && !c.held.detection_off) return sigma0;  // e.g. right after counting there
@@ -349,6 +391,17 @@ double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double
   HS_THROW(Singular, "A - sigma B is exactly singular at and near sigma = " << sigma0);
 }
 
+}  // namespace
+
+template <class T>
+double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double scale,
+                      bool& detection_off, bool on_eigenvalue, double room) {
+  const double sigma =
+      factorized_near(c, fac, sigma0, scale, detection_off, on_eigenvalue, room);
+  note_shift(c, fac);
+  return sigma;
+}
+
 // Refactorize K(sigma) the way factorize_near() did (needed after certificate factorizations).
 template <class T>
 bool try_refactorize_at(Ctx& c, SparseFactorization<T>& fac, double sigma, bool detection_off) {
@@ -358,7 +411,10 @@ bool try_refactorize_at(Ctx& c, SparseFactorization<T>& fac, double sigma, bool 
   fac.set_null_pivot_detection(!detection_off);
   const bool ok = fac.factorize(1.0, -sigma);
   fac.set_null_pivot_detection(true);
-  if (ok) c.held = FactorHeld{sigma, detection_off};
+  if (ok) {
+    c.held = FactorHeld{sigma, detection_off};
+    note_shift(c, fac);
+  }
   return ok;
 }
 
@@ -424,6 +480,8 @@ Inertia CountSource<T>::count(Ctx& c, double s, bool detection) {
     try {
       const Inertia in = on_counter ? count_on_counter(c, s, detection) : count_on_main(c, s, detection);
       last_on_counter_ = on_counter;
+      if (in.valid && in.zero == 0)
+        note_count(c, s, in.neg, on_counter ? CountMaker::Counter : CountMaker::Main, detection);
       return in;
     } catch (const Error& e) {
       if (!count_failure(e)) throw;
@@ -464,14 +522,15 @@ Inertia CountSource<T>::count_on_main(Ctx& c, double s, bool detection) {
   fac_.set_null_pivot_detection(detection);
   Inertia in;
   try {
-    if (main_ == MainFactors::Release) in = fac_.count(1.0, -s);
+    // A count without detection is checked with its own factors (check_count): they stay.
+    if (main_ == MainFactors::Release && detection) in = fac_.count(1.0, -s);
     else if (fac_.factorize(1.0, -s)) in = fac_.inertia();
   } catch (...) {
     fac_.set_null_pivot_detection(true);
     throw;
   }
   fac_.set_null_pivot_detection(true);
-  if (in.valid && main_ != MainFactors::Release) c.held = FactorHeld{s, !detection};
+  if (in.valid && (main_ != MainFactors::Release || !detection)) c.held = FactorHeld{s, !detection};
   return in;
 }
 
@@ -585,17 +644,18 @@ bool counter_pays(const SolverConfig& cfg, const FactorEstimate& e, const MumpsI
 // final s via `s`.
 template <class T>
 index_t count_below(Ctx& c, CountSource<T>& src, double& s, double outward, double step, bool* detection_off,
-                    bool s_is_gap, bool* near_eigenvalue) {
+                    bool s_is_gap, bool* near_eigenvalue, bool try_detection) {
   return count_below(
       c, [&](double x, bool detection) { return src.count(c, x, detection); }, s, outward, step, detection_off,
-      s_is_gap, near_eigenvalue);
+      s_is_gap, near_eigenvalue, try_detection);
 }
 
 index_t count_below(Ctx& c, const std::function<Inertia(double, bool)>& count, double& s, double outward,
-                    double step, bool* detection_off, bool s_is_gap, bool* near_eigenvalue) {
-  if (near_eigenvalue) *near_eigenvalue = false;
+                    double step, bool* detection_off, bool s_is_gap, bool* near_eigenvalue, bool try_detection) {
+  if (near_eigenvalue) *near_eigenvalue = !try_detection;
   for (int tries = 0; tries < 8; ++tries) {
     for (const bool detection : {true, false}) {
+      if (detection && !try_detection) continue;
       if (!detection && tries == 0 && !s_is_gap) s += outward * 0.1 * step;
       const Inertia in = count(s, detection);
       if (in.valid) {
@@ -1270,13 +1330,15 @@ std::unique_ptr<SparseFactorization<T>> adaptive_analysis(Ctx& c, const FactorOp
   template void recompute_products<T>(const CsrMatrix<T>&, const CsrMatrix<T>*, Block<T>&);      \
   template Block<T> take_columns<T>(const Block<T>&, const std::vector<index_t>&);               \
   template void append_columns<T>(DenseMatrix<T>&, const DenseMatrix<T>&);                       \
+  template DenseMatrix<T> start_block<T>(const DenseMatrix<T>&, index_t, index_t, std::uint64_t, \
+                                         double);                                                \
   template double factorize_near<T>(Ctx&, SparseFactorization<T>&, double, double, bool&, bool,  \
                                     double);                                                     \
   template void refactorize_at<T>(Ctx&, SparseFactorization<T>&, double, bool);                  \
   template bool try_refactorize_at<T>(Ctx&, SparseFactorization<T>&, double, bool);              \
   template class CountSource<T>;                                                                 \
   template index_t count_below<T>(Ctx&, CountSource<T>&, double&, double, double, bool*, bool,   \
-                                  bool*);                                                        \
+                                  bool*, bool);                                                        \
   template void analyze_within_budget<T>(Ctx&, SparseFactorization<T>&, const ShiftedPencil<T>&, \
                                          double, bool);                                          \
   template MumpsInputSize mumps_input_size<T>(const ShiftedPencil<T>&, ComplexForm);             \

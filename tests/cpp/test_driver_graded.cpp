@@ -281,13 +281,23 @@ TYPED_TEST(GradedTyped, TheBracketIsJudgedByItsOwnEigenvectors) {
 
 // Eigenvalues 1e-9 apart that share their blocks with eigenvalues of 1e9: the entries round at
 // 1e-7, nothing can tell them apart. They are one cluster then, but not with the ladder 0.01 above.
+// Exact counts can: the matrix as it is stored has 60 eigenvalues up to 2e-7 apart, no vector in
+// double precision is good enough to say which five are the smallest, and the verdict takes only
+// what lies within 1e-8 for equal. The values are right, and the reason is stated.
 TEST(Graded, EigenvaluesBelowTheResolutionAreOneCluster) {
   std::vector<double> lam;
   for (int i = 0; i < 60; ++i)
     lam = joined(lam, {1.0 + 1e-9 * i, 1.01 + 0.01 * i, 1e9 * (1.0 + 0.01 * i)});
   const auto a = hs::test::prescribed_spectrum<double>(lam, 3, 61);
   const auto s = hs::solve(a, nullptr, cfg_for(TargetMode::Smallest, 5));
-  expect_result(s, std::vector<double>(5, 1.0), 1e-5);
+  ASSERT_EQ(s.eigenvalues.size(), 5u) << warnings(s);
+  for (const double l : s.eigenvalues) EXPECT_NEAR(l, 1.0, 1e-5);
+  for (const auto& p : s.report.pairs) EXPECT_LE(p.value_error, 1e-6);
+  EXPECT_LE(orthonormality_loss<double>(s, nullptr), 1e-8);
+  if (!s.report.success) {
+    EXPECT_LE(s.report.verdict.doubt, 1e-6);
+    EXPECT_FALSE(s.report.verdict.reasons.empty());
+  }
   EXPECT_LE(s.report.certificate.count_inertia, 60);
 }
 
@@ -434,7 +444,9 @@ TYPED_TEST(GradedTyped, CorrectedVectorsAreOrthogonalToTheOthers) {
       for (const std::size_t stride : {7, 57, 101}) {
         SCOPED_TRACE("blocks of " + std::to_string(block) + ", stride " + std::to_string(stride));
         const auto [a, b] = chain_pencil<T>(lam, block, stride);
-        const auto s = hs::solve(a, &b, cfg_for(TargetMode::Smallest, 20));
+        auto cfg = cfg_for(TargetMode::Smallest, 20);
+        cfg.value_tol = 1e-3;  // beside eigenvalues of 2e11 the values are not proven to 1e-6
+        const auto s = hs::solve(a, &b, cfg);
         expect_result(s, {small.begin(), small.begin() + 20}, 1e-3, &b);
       }
     }

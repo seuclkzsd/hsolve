@@ -18,6 +18,7 @@
 #include "hsolve/log.hpp"
 #include "hsolve/solver.hpp"
 #include "support/fixtures.hpp"
+#include "support/temp_path.hpp"
 
 namespace {
 
@@ -174,13 +175,14 @@ struct Counts {
   int probes = 0, probes_in_band = 0;  // rough runs beside the band; those that met a null space
   int handed_over = 0;                 // windowed solves
   index_t op_applies = 0;
+  int after_refusal = 0;  // factorizations for what the verdict asked for
 };
 
 // hs::solve with a log, and what the events of that log count.
 template <class T>
 hs::Solution<T> solve_logged(const hs::CsrMatrix<T>& a, const hs::SolverConfig& cfg,
                              Counts& counts) {
-  const std::string path = ::testing::TempDir() + "/hs_radius_" +
+  const std::string path = hs::test::temp_dir() + "/hs_radius_" +
                            ::testing::UnitTest::GetInstance()->current_test_info()->name() +
                            ".jsonl";
   hs::Solution<T> sol;
@@ -194,6 +196,7 @@ hs::Solution<T> solve_logged(const hs::CsrMatrix<T>& a, const hs::SolverConfig& 
     if (e.value("event", "") == "count") ++counts.counted;
     if (e.value("event", "") == "count_inferred") ++counts.inferred;
     if (e.value("event", "") == "radius_search") ++counts.handed_over;
+    if (e.value("event", "") == "settle") counts.after_refusal = e.at("factorizations").get<int>();
     if (e.value("event", "") == "null_space_probe") {
       ++counts.probes;
       counts.probes_in_band += e.at("in_band").get<bool>() ? 1 : 0;
@@ -250,7 +253,7 @@ Counts check_solve(const std::vector<double>& lam, double sigma, index_t k, doub
         l > r.certificate.lower && l < r.certificate.upper && std::abs(l) > zft * scale ? 1 : 0;
   EXPECT_EQ(r.certificate.count_inertia, inside) << what;
   EXPECT_LE(inside, k + std::max<index_t>(12, k / 2)) << what << ": eigenvalues computed in excess";
-  EXPECT_LE(r.factor_stats.factorizations, counts.counted + 3) << what;
+  EXPECT_LE(r.factor_stats.factorizations, counts.counted + 3 + counts.after_refusal) << what;
   return counts;
 }
 

@@ -32,6 +32,7 @@
 #include "hsolve/sparse.hpp"
 #include "hsolve/util.hpp"
 #include "support/fixtures.hpp"
+#include "support/temp_path.hpp"
 
 namespace {
 
@@ -499,7 +500,7 @@ TEST(DriverMemoryBudget, TheCapShrinksByWhatTheAnalysisKeepsResident) {
   const auto a = laplacian_3d(30);
   auto cfg = nearest(1.0, 6);
   cfg.memory_budget_gb = 3.0;
-  const std::string path = ::testing::TempDir() + "/membudget_replan.jsonl";
+  const std::string path = hs::test::temp_dir() + "/membudget_replan.jsonl";
   hs::Solution<double> sol;
   {
     hs::Logger log(0, path);

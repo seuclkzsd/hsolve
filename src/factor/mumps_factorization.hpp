@@ -39,6 +39,7 @@ class MumpsFactorization final : public SparseFactorization<T> {
   std::string write_factors_obstacle() const override;
   FactorFile write_factors(const std::string& path) const override;
   const FactorStats& stats() const override { return stats_; }
+  void restart_statistics() override;
   const FactorOptions& options() const override { return options_; }
   index_t order() const override { return pencil_ ? pencil_->order() : 0; }
 

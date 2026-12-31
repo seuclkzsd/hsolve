@@ -23,6 +23,7 @@
 #include "hsolve/sparse.hpp"
 #include "hsolve/util.hpp"
 #include "support/fixtures.hpp"
+#include "support/temp_path.hpp"
 
 namespace {
 
@@ -178,7 +179,7 @@ void nearest_runs_the_rules_width() {
   const auto a = shifted_laplacian<T>(w);
   for (const index_t k : {6, 10}) {
     const auto cfg = nearest_cfg(0.3, k);
-    const std::string path = ::testing::TempDir() + "/blocktune_driver_" +
+    const std::string path = hs::test::temp_dir() + "/blocktune_driver_" +
                              (hs::is_complex_v<T> ? "complex" : "real") + std::to_string(k) + ".jsonl";
     hs::Solution<T> sol;
     {
@@ -234,7 +235,7 @@ TEST(BlocktuneDriver, GhepShapeCountsB) {
   const std::vector<double> ones(static_cast<std::size_t>(n), 2.0);
   const auto b = hs::csr_from_coo<double>(n, n, idx, idx, ones);  // B = 2 I: lambda / 2
   const auto cfg = nearest_cfg(0.15, 6);
-  const std::string path = ::testing::TempDir() + "/blocktune_driver_ghep.jsonl";
+  const std::string path = hs::test::temp_dir() + "/blocktune_driver_ghep.jsonl";
   hs::Solution<double> sol;
   {
     hs::Logger log(0, path);
@@ -258,7 +259,8 @@ TEST(BlocktuneDriver, SmallSlicesKeepTheP4Width) {
   for (const index_t k : {3, 12}) {
     hs::SolverConfig cfg = nearest_cfg(0.0, k);
     cfg.target.mode = hs::TargetMode::Smallest;
-    const std::string path = ::testing::TempDir() + "/blocktune_driver_slices" + std::to_string(k) + ".jsonl";
+    const std::string path =
+        hs::test::temp_dir() + "/blocktune_driver_slices" + std::to_string(k) + ".jsonl";
     hs::Solution<double> sol;
     {
       hs::Logger log(0, path);
@@ -293,7 +295,7 @@ void large_slices_run_the_slice_rules_width() {
   cfg.slice_size = 60;  // one slice of 40 pairs
   for (const index_t width : {0, 2}) {
     cfg.block_size = width;
-    const std::string path = ::testing::TempDir() + "/blocktune_driver_wide" +
+    const std::string path = hs::test::temp_dir() + "/blocktune_driver_wide" +
                              std::to_string(width) + (hs::is_complex_v<T> ? "c" : "r") + ".jsonl";
     hs::Solution<T> sol;
     {

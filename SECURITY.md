@@ -52,7 +52,7 @@ hsolve 是在本机运行的计算程序，不包含任何联网或遥测功能�
 
 - **读**：只读命令行（`--A`、`--B`、`--config`）或 Python 调用给出的矩阵与配置文件。C++ 读入器只解析数值数组，
   不执行任何 pickle 对象；分配内存前先核对文件头声明的长度与文件实际大小。
-- **写**：只写 `--out` 指定的结果目录、`--log` 指定的事件日志，以及设了 `--export-certificate`（配置键与 Python 参数
+- **写**：默认只写 `--out` 指定的结果目录、`--log` 指定的事件日志（诊断用的环境变量另写的文件见下表「额外写文件」），以及设了 `--export-certificate`（配置键与 Python 参数
   `export_certificate`，默认关闭）时它指定的目录。该目录含窗口端点处 A − sB 的完整分解，由它可以算出 A − sB（两端都有时即
   A 与 B，只差舍入），应与输入矩阵同样保密。内存预算不足而改用外存（out-of-core）分解时，
   MUMPS 把因子临时写入 `MUMPS_OOC_TMPDIR`（未设置时为 `/tmp`），正常结束时删除；进程被强制终止时可能残留，
@@ -71,7 +71,7 @@ hsolve 是在本机运行的计算程序，不包含任何联网或遥测功能�
 | 子进程 | `hsolve`、`hsolve-mpi` 与 Python 模块不启动子进程。可选的启动脚本 `hsolve-mpirun` 运行 MPI 的 `mpiexec`（取 `--mpiexec`、`$MPIEXEC`、PATH 或 `$HS_REF_ENV/bin/mpiexec`）启动 `hsolve-mpi`，每个 rank 经 `taskset` 绑核（`--interleave-leader` 时 leader 另经 `numactl`）；允许的核只在一个 NUMA 节点上时，它直接以同样的参数运行同目录的 `hsolve`（`$HSOLVE` 可改） |
 | 动态加载 | 请求 GPU 卸载（`--gpu auto\|on` 或 `HS_GPU`）时，用 `dlopen` 加载 CUDA runtime 与 cuBLAS（搜索 `HS_CUDA_LIBDIR`、系统加载路径与 `/usr/local/cuda*/lib64`）；不请求时不加载 |
 | 读取的系统信息 | 只读：`/proc/self/status`、`/proc/self/statm`（内存统计），`/proc/self/cgroup` 与 `/sys/fs/cgroup/` 下的内存上限，`/proc/meminfo`（内存预算）；设置 `HS_BLAS_PROFILE` 时读取 `/proc/self/exe` 的链接目标；`hsolve-mpirun` 读 `/proc/self/status` 与 `/sys/devices/system/node/` 来划分 NUMA 节点 |
-| 读取的环境变量 | hsolve 自身：`HSOLVE_MEMORY_LIMIT_GB`（内存上限）；`HS_GPU` / `HS_GPU_OPTS` / `HS_GPU_REPORT` / `HS_CUDA_LIBDIR`（GPU）；`HS_BLAS_ROUTE` / `HS_BLAS_PROFILE` / `HS_BLAS_NO_AVX512` / `HS_BLAS_NO_AVX2`（BLAS hook）；`HS_MUMPS_BLOCKING`；`HS_KERNELS_NO_AVX512`。第三方库读取各自的变量，如 OpenMP 与 OpenBLAS 的线程数（`OMP_NUM_THREADS`、`OPENBLAS_NUM_THREADS`）、MUMPS 的 `MUMPS_OOC_TMPDIR` / `MUMPS_OOC_PREFIX`、CUDA 的 `CUDA_VISIBLE_DEVICES`。`hsolve-mpirun` 另读 `MPIEXEC`、`HSOLVE`、`HSOLVE_MPI`、`HS_REF_ENV` 与 MPI 启动器为每个 rank 设置的编号变量 |
+| 读取的环境变量 | hsolve 自身：`HSOLVE_MEMORY_LIMIT_GB`（内存上限）；`HS_GPU` / `HS_GPU_OPTS` / `HS_GPU_REPORT` / `HS_CUDA_LIBDIR`（GPU）；`HS_BLAS_ROUTE` / `HS_BLAS_PROFILE` / `HS_BLAS_NO_AVX512` / `HS_BLAS_NO_AVX2`（BLAS hook）；`HS_MUMPS_BLOCKING`；`HS_KERNELS_NO_AVX512`；`HS_VERDICT_LOG` / `HS_VERDICT_DUMP`（诊断）。第三方库读取各自的变量，如 OpenMP 与 OpenBLAS 的线程数（`OMP_NUM_THREADS`、`OPENBLAS_NUM_THREADS`）、MUMPS 的 `MUMPS_OOC_TMPDIR` / `MUMPS_OOC_PREFIX`、CUDA 的 `CUDA_VISIBLE_DEVICES`。`hsolve-mpirun` 另读 `MPIEXEC`、`HSOLVE`、`HSOLVE_MPI`、`HS_REF_ENV` 与 MPI 启动器为每个 rank 设置的编号变量 |
 | 修改的环境变量 | `hsolve`、`hsolve-mpi` 与 Python 模块不修改任何环境变量。`hsolve-mpirun` 为每个 rank 设置 `OMP_NUM_THREADS` 与 `OPENBLAS_NUM_THREADS`（等于该 rank 绑定的核数，覆盖调用方的值），并导出 `HSOLVE_MPIRUN_PLAN`、`HSOLVE_MPIRUN_EXE`、`HSOLVE_MPIRUN_INTERLEAVE` 把布局传给各 rank |
-| 额外写文件 | 只在用户设置时：`--export-certificate DIR`（`export_certificate`）写证书目录（[FORMATS](docs/FORMATS.md) §6），`HS_BLAS_PROFILE=<文件>` 写 BLAS 剖析，`HS_GPU_REPORT=<文件>` 写 GPU 报告 |
+| 额外写文件 | 只在用户设置时：`--export-certificate DIR`（`export_certificate`）写证书目录（[FORMATS](docs/FORMATS.md) §6），`HS_BLAS_PROFILE=<文件>` 写 BLAS 剖析，`HS_GPU_REPORT=<文件>` 写 GPU 报告，`HS_VERDICT_LOG=<文件>` 每次求解追加一行判定的依据（含特征值）；同时设 `HS_VERDICT_DUMP=<目录>` 时，n ≤ 5000 而不成功的问题把 A、B 与特征向量完整写入该目录，应与输入矩阵同样保密；`secure` 不影响这两项 |
 | 资源 | 线程数取 `--threads` 或 `OMP_NUM_THREADS`；内存预算默认由 cgroup、`HSOLVE_MEMORY_LIMIT_GB`、ulimit 与物理内存中最小的上限推出，超出预算的分解在分配之前就被拒绝并报告 |

@@ -22,6 +22,7 @@
 #include "hsolve/solver.hpp"
 #include "hsolve/sparse.hpp"
 #include "linalg/dense_ops.hpp"
+#include "support/temp_path.hpp"
 
 namespace {
 
@@ -209,7 +210,7 @@ TYPED_TEST(DriverGhiepBlock, PlainRunUsesBlocksAndMatchesTheSpectrum) {
   const auto lam = waveguide_like();
   const auto p = block_pencil<T>(lam, {});
   const std::string path =
-      ::testing::TempDir() + "/ghiep_block_plain_" + (hs::is_complex_v<T> ? "z" : "d") + ".jsonl";
+      hs::test::temp_dir() + "/ghiep_block_plain_" + (hs::is_complex_v<T> ? "z" : "d") + ".jsonl";
   hs::Solution<T> sol;
   {
     hs::Logger log(0, path);
@@ -232,7 +233,7 @@ TEST(DriverGhiepBlock, ZeroClusterSidesUseBlocksAndNeverReturnTheCluster) {
   using T = double;
   const auto lam = waveguide_like();
   const auto p = block_pencil<T>(lam, {});
-  const std::string path = ::testing::TempDir() + "/ghiep_block_cluster.jsonl";
+  const std::string path = hs::test::temp_dir() + "/ghiep_block_cluster.jsonl";
   hs::Solution<T> sol;
   {
     hs::Logger log(0, path);

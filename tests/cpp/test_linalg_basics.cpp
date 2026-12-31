@@ -54,6 +54,28 @@ TEST(LinalgDenseMatrix, LargeResetPreservesCopyAndColumnGrowth) {
   EXPECT_TRUE(std::all_of(normal.begin(), normal.end(), [](double x) { return x == 0.0; }));
 }
 
+// Its storage is gone: whoever asks for its columns must hear that there are none.
+TEST(LinalgDenseMatrix, WhatWasMovedFromIsEmpty) {
+  hs::DenseMatrix<double> m(5, 3);
+  m(4, 2) = 7.0;
+  hs::DenseMatrix<double> taken = std::move(m);
+  EXPECT_EQ(m.rows(), 0);  // NOLINT(bugprone-use-after-move)
+  EXPECT_EQ(m.cols(), 0);
+  EXPECT_EQ(taken.cols(), 3);
+  EXPECT_EQ(taken(4, 2), 7.0);
+  hs::DenseMatrix<double> assigned(2, 2);
+  assigned = std::move(taken);
+  EXPECT_TRUE(taken.empty() && taken.rows() == 0 && taken.cols() == 0);
+  EXPECT_EQ(assigned.rows(), 5);
+  EXPECT_EQ(assigned(4, 2), 7.0);
+  hs::DenseMatrix<double>& same = assigned;
+  assigned = std::move(same);
+  EXPECT_EQ(assigned.cols(), 3);
+  EXPECT_EQ(assigned(4, 2), 7.0);
+  taken.resize(4, 2);  // and may be used again
+  EXPECT_EQ(taken(3, 1), 0.0);
+}
+
 TEST(UtilError, ThrowMacroCarriesCode) {
   try {
     HS_THROW(InvalidInput, "n=" << 3);

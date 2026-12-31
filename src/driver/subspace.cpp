@@ -92,9 +92,9 @@ inline double magnitude(const cplx& v) { return std::sqrt(v.real() * v.real() + 
 /// out(:, j) = |v(:, j)| for the p columns of v (n x p, ld n; out ld n).
 template <class T>
 void magnitudes(const T* v, index_t n, index_t p, double* out) {
-#pragma omp parallel for schedule(static)
-  for (index_t i = 0; i < n; ++i)
-    for (index_t j = 0; j < p; ++j) out[i + j * n] = magnitude(v[i + j * n]);
+#pragma omp parallel for collapse(2) schedule(static)
+  for (index_t j = 0; j < p; ++j)
+    for (index_t i = 0; i < n; ++i) out[i + j * n] = magnitude(v[i + j * n]);
 }
 
 /// out(i, j) = sum_k |m_ik| absv(k, j) for the p columns of absv (n x p, ld n; out ld n): the
@@ -283,7 +283,7 @@ void cg_b_inverse_quadratic(const CsrMatrix<T>& b, const BInverseWeights& wts, c
   spmm(b, z.data(), n, bd.data(), n, p);
   const double g_n = gamma_of(static_cast<double>(n) + 2.0);
   const double g_b = gamma_of(static_cast<double>(sb.max_nnz) + 1.0);
-  std::vector<double> abs_z(np * static_cast<std::size_t>(n)), abs_bz_all(np * static_cast<std::size_t>(n));
+  DenseMatrix<double> abs_z(n, p), abs_bz_all(n, p);
   magnitudes(z.data(), n, p, abs_z.data());
   abs_spmm(b, abs_z.data(), p, abs_bz_all.data());
   for (index_t j = 0; j < p; ++j) {
@@ -299,7 +299,7 @@ void cg_b_inverse_quadratic(const CsrMatrix<T>& b, const BInverseWeights& wts, c
     // w = fl(B z) is within g_b |B| |z| of B z componentwise, so
     // |fl(main) - z^H (2 r - B z)| <= gamma_n ||z|| (2 ||r|| + ||w||) + g_b ||z|| || |B| |z| ||, and
     // the exact r - B z is at most |s_i| (1 + 2u) + g_b (|B| |z|)_i in modulus.
-    double* env = abs_bz_all.data() + static_cast<std::size_t>(j) * static_cast<std::size_t>(n);
+    double* env = abs_bz_all.col(j);
     const double abs_bz = linalg::norm2(n, env) * (1.0 + g_n);
     const double main_err = g_n * zn * (2.0 * rn + wn) + g_b * zn * abs_bz;
 #pragma omp parallel for schedule(static)
@@ -318,7 +318,8 @@ double gram_defect(const CsrMatrix<T>* b, const RowStats& sb, index_t n, const C
                    const std::vector<index_t>& cols, const std::vector<double>& abs_b, index_t width) {
   const auto m = static_cast<index_t>(cols.size());
   const index_t w = std::max<index_t>(1, std::min(width, m));
-  DenseMatrix<T> xi(n, w), xj(n, w), bxj(n, w), g(w, w);
+  // A single column (most groups) is used where it lies, and so is B X = X.
+  DenseMatrix<T> xi(n, m > w ? w : 0), xj(n, w > 1 ? w : 0), bxj(n, b ? w : 0), g(w, w);
   const auto gather = [&](DenseMatrix<T>& dst, index_t first, index_t count) {
 #pragma omp parallel for schedule(static)
     for (index_t c = 0; c < count; ++c) {
@@ -335,20 +336,19 @@ double gram_defect(const CsrMatrix<T>* b, const RowStats& sb, index_t n, const C
   }
   for (index_t j0 = 0; j0 < m; j0 += w) {
     const index_t pj = std::min(w, m - j0);
-    gather(xj, j0, pj);
-    if (b)
-      spmm(*b, xj.data(), n, bxj.data(), n, pj);
-    else
-      std::copy(xj.data(), xj.data() + n * pj, bxj.data());
+    if (w > 1) gather(xj, j0, pj);
+    const T* right = w > 1 ? xj.data() : column(cols[static_cast<std::size_t>(j0)]);
+    if (b) spmm(*b, right, n, bxj.data(), n, pj);
+    const T* b_right = b ? bxj.data() : right;
     for (index_t i0 = 0; i0 < m; i0 += w) {
       const index_t pi = std::min(w, m - i0);
-      const T* left = xj.data();
+      const T* left = right;
       if (i0 != j0) {
         gather(xi, i0, pi);
         left = xi.data();
       }
       lapack::gemm('C', 'N', static_cast<lapack::fint>(pi), static_cast<lapack::fint>(pj),
-                   static_cast<lapack::fint>(n), T(1), left, static_cast<lapack::fint>(n), bxj.data(),
+                   static_cast<lapack::fint>(n), T(1), left, static_cast<lapack::fint>(n), b_right,
                    static_cast<lapack::fint>(n), T(0), g.data(), static_cast<lapack::fint>(w));
       for (index_t jj = 0; jj < pj; ++jj)
         for (index_t ii = 0; ii < pi; ++ii) {
@@ -457,8 +457,8 @@ std::vector<double> residual_b_inverse_norms(const CsrMatrix<T>& a, const CsrMat
   const double g_res = gamma_of(static_cast<double>(std::max(sa.max_nnz, sb.max_nnz)) + 4.0);
   const double g_n = gamma_of(static_cast<double>(n) + 4.0);
   DenseMatrix<T> ax(n, w), res(n, w);
-  const auto block = static_cast<std::size_t>(n) * static_cast<std::size_t>(w);
-  std::vector<double> q(static_cast<std::size_t>(w)), abs_x(block), env_a(block), env_b(b ? block : 0);
+  std::vector<double> q(static_cast<std::size_t>(w));
+  DenseMatrix<double> abs_x(n, w), env_a(n, w), env_b(b ? n : 0, b ? w : 0);
   for (index_t j0 = 0; j0 < m; j0 += w) {
     const index_t p = std::min(w, m - j0);
     spmm(a, x.col(j0), n, ax.data(), n, p);
@@ -479,12 +479,12 @@ std::vector<double> residual_b_inverse_norms(const CsrMatrix<T>& a, const CsrMat
     magnitudes(x.col(j0), n, p, abs_x.data());
     abs_spmm(a, abs_x.data(), p, env_a.data());
     if (b) abs_spmm(*b, abs_x.data(), p, env_b.data());
-    const std::vector<double>& abs_bx = b ? env_b : abs_x;
+    const DenseMatrix<double>& abs_bx = b ? env_b : abs_x;
     for (index_t j = 0; j < p; ++j) {
       const auto jj = static_cast<std::size_t>(j0 + j);
       const T* rj = res.col(j);
-      double* ea = env_a.data() + static_cast<std::size_t>(j) * static_cast<std::size_t>(n);
-      const double* eb = abs_bx.data() + static_cast<std::size_t>(j) * static_cast<std::size_t>(n);
+      double* ea = env_a.col(j);
+      const double* eb = abs_bx.col(j);
       if (abs_b_norms) (*abs_b_norms)[jj] = linalg::norm2(n, eb) * (1.0 + g_res) * (1.0 + g_n);
       const double scale = g_res * (1.0 + g_res), al = std::abs(lambda[jj]);
 #pragma omp parallel for schedule(static)
@@ -704,10 +704,11 @@ namespace {
 
 template <class T>
 bool diagonal_matrix(const CsrMatrix<T>& b) {
+  bool diagonal = true;
+#pragma omp parallel for reduction(&& : diagonal) schedule(static)
   for (index_t i = 0; i < b.nrows; ++i)
-    for (index_t p = b.rowptr[i]; p < b.rowptr[i + 1]; ++p)
-      if (b.colind[p] != i) return false;
-  return true;
+    for (index_t p = b.rowptr[i]; p < b.rowptr[i + 1]; ++p) diagonal = diagonal && b.colind[p] == i;
+  return diagonal;
 }
 
 /// Smallest diagonal entry of B (its real part; 0 when one is not positive).

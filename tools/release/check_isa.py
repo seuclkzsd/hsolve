@@ -33,6 +33,7 @@ TARGET_DIRS = ("hsolve.dir", "hsolve_blas.dir", "hsolve_gpu.dir", "hsolve_cli_ma
 ALLOWED = {
     "src/sparse/kernels.cpp": [r"_avx512<"],                       # spmm_rows_avx512, residual_rows_avx512
     "src/blas/narrow_kernels.cpp": [r"::avx2::", r"::avx512::"],   # namespaces of the dispatched kernels
+    "src/driver/evidence.cpp": [r"::residual_rows_fma\("],         # called by rows_function() only
 }
 WIDE = re.compile(r"%[yz]mm\d+|%k[0-7]\b")
 FUNC = re.compile(r"^[0-9a-f]+ <(.+)>:$")

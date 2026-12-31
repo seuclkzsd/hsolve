@@ -38,6 +38,7 @@ data/refs/<name>/ref.json        {"kind","note","count","complete","window"}
   "problem": "auto",
   "method": "auto",
   "tol": 1e-10,
+  "value_tol": 1e-6,
   "inner_tol_factor": 0.1,
   "hermitian_tol": 1e-10,
   "ncv": 0,
@@ -76,10 +77,14 @@ data/refs/<name>/ref.json        {"kind","note","count","complete","window"}
 `secure` 为 true / false。
 
 取值与语义（校验见 `parse_config`；算法见 `docs/DESIGN.md` §3.6）：
-- `tol ∈ (0, 1)`；`inner_tol_factor ∈ (0, 1]`；`ncv, block_size, slice_size, threads, max_shift_retries ≥ 0`；
+- `tol ∈ (0, 1)`；`value_tol > 0`；`inner_tol_factor ∈ (0, 1]`；`ncv, block_size, slice_size, threads, max_shift_retries ≥ 0`；
   `max_restarts ≥ 1`；`memory_budget_gb > 0`（GiB）或 `"auto"` / `0`；`certificate_delta ∈ (0, 1)`；
   `certificate_fault_drop ≥ 0`；`certificate_fault_count ∈ [0, 255]`（位 16 与 32 不同时）；
   `ordering ∈ {−1, 0, 2..7, 10}`；interval 需 `lower < upper`，其它模式 `k ≥ 1`。
+- `value_tol`（默认 1e-6）：B 正定时，每个返回的特征值允许有多大的已证明误差，以它自己的大小为单位（`nearest` 至少为
+  |σ|）。与零分不开的值（§3 的 `zero_values`）只要求误差不超过 `verdict.zero_unit`，或连同值不超过它的 100 倍（见 §3）。证明不了这么准时 `success = false`，`verdict`（§3）给出理由
+  `ACC`（`certificate = off` 时不检查）。它与 `tol`（后向误差，以 ‖A‖ 为单位）不同：谱中有极大的特征值时，
+  后向误差很小的特征值仍可能全错。只需要较粗的值时可以放宽，例如 `1e-3`。
 - `memory_budget_gb`（P7）：`"auto"`（默认；`0` 同义，`config_to_json` 写作 `"auto"`）= 由进程的最小
   内存上限 L 推出：max(0.5, min(0.85·L, L − 1)) GiB；L 取内存 cgroup（v2 `memory.max`、v1
   `memory.limit_in_bytes` / `hierarchical_memory_limit`）、环境变量 `HSOLVE_MEMORY_LIMIT_GB`（GiB，调用方
@@ -88,7 +93,8 @@ data/refs/<name>/ref.json        {"kind","note","count","complete","window"}
   外存 / 拒绝（OutOfMemoryBudget，未分配），以及 Krylov 块宽与切片大小（DESIGN §3.6-3）；报告
   `memory` 记录结果与来源（§3）。自动预算按 L 所限的量计：RLIMIT_AS 为地址空间、RLIMIT_DATA 为 VmData，
   其余为常驻内存；地址空间 / VmData 上限先扣除进程已预留而未使用的部分 R（BLAS 缓冲、malloc arena、
-  线程栈），预算 = R + max(0.5, min(0.85·(L − R), L − R − 1))。数值预算指常驻内存。
+  线程栈），预算 = R + max(0.5, min(0.85·(L − R), L − R − 1))。数值预算指常驻内存。B 正定时对结果的判定另需约 32·m² 字节
+  （m：找到的对数；复数 48·m²），不计入预算；m 与 n 相当时请留出余量，或把区间分成几段。
 - `factor_precision`（P7）：`double`（默认）；`single` = 单精度因子（因子内存 0.51–0.67 倍）、每次算子
   apply 双精度修正，更慢；运行受检查（修正须收敛、单精度因子关检测后不得奇异、结果须被接受），否则以双精度
   同一主元顺序重解，不会返回错误结果；`auto` = 双精度因子在预算内放不进内存而单精度放得进时才用单精度
@@ -96,6 +102,8 @@ data/refs/<name>/ref.json        {"kind","note","count","complete","window"}
 - `inexact_fault_reject`（P7 评审修正）：**故障注入，仅供测试**，默认 false。为 true 时非精确因子
   （单精度 / BLR）的尝试结果被判为不接受（第一对标为超 tol），求解以双精度重解（`precision.fallback`），
   与真实未达标同一路径；对双精度因子无作用（`certificate_fault_drop` 见下）。
+- `sweep_fault_reject`：**故障注入，仅供测试**，默认 false。为 true 时，参数扫描中沿用了前面内容的点按失败处理，
+  完整地重解一次（§3 `sweep.fallback`）；单次求解中无作用。
 - `block_size`（P4）：整数 ≥ 0，位移反演 Krylov 运行的块宽 p；0（默认）= 自动，1 = 单向量。
   HEP/GHEP：配置 > 0 时直接使用；自动时 nearest 的运行用块宽规则（P5c，`recommended_block_size`：由 n、
   需求对数、σ 处主分解的因子条目、nnz(B) 与标量类型在 {1, 2, 4, 8} 中选，需求 ≥ 8 对时至少 4，8 须比 4 有
@@ -125,13 +133,14 @@ data/refs/<name>/ref.json        {"kind","note","count","complete","window"}
   需要，零带取 max(zero_filter_tol, 1e-8)·scale）。用于零附近密集谱 / 低频击穿场景。
   - 边界处 K 奇异（有特征值恰在边界上）时，边界向带内移动，至多移动带宽的 1/10：|λ| 在 0.9–1 倍带宽之间的特征值可能被返回。
   - 设为 0（或小于约 1e-11）而 A 奇异时，零带放宽到计数能分辨的约 ±1e-11·scale，并告警（`zero_band_widened`）。scale 由最大的
-    特征值决定；谱中有极大的特征值（罚项、悬殊的系数）时，这个范围内可能有并非零的特征值，它们也被滤掉：与零分得开的使
-    证书不通过、`success = false`；离零不到 16 倍分解分辨率的与零分不开，**仍报告成功**，只有告警写明个数与范围。要这样的特征
-    值时关闭零带（< 0），或先缩小极大的特征值。
+    特征值决定；谱中有极大的特征值（罚项、悬殊的系数）时，这个范围内可能有并非零的特征值，它们也被滤掉。所以放宽的零带只在
+    ±1e-10·（A 的多数行以 diag(B) 为单位的大小）之内算作零；更宽时求解器在这个范围的两端再计数，仍不能收窄而又够得到答案的，
+    `success = false`（理由 `BAND`）。实际略去的范围与个数写在 `verdict.zero_band`。要这样小的特征值时关闭零带（< 0），或先缩小极大的特征值。
 - `inertia_check`：off 关闭 nearest 的证书；interval / smallest / largest 本身由惯性计数构成，off 被
   忽略（告警）。
 - `certificate`（P5）：nearest 目标（HEP/GHEP）的完备性检验方法，DESIGN §3.6-8。
-  - `exact`（默认）：证书窗口两端的双精度 Sylvester 计数（P4 的惯性证书）。
+  - `exact`（默认）：证书窗口两端的双精度 Sylvester 计数（P4 的惯性证书）；一端之外没有特征值时只数另一端（`statement` 写明，
+    DESIGN §3.6-8）。
   - `randomized`：在 σ 处已持有的分解上做随机排除检验（块 Lanczos，失败概率上界 `certificate_delta`）；
     不能下结论（谱隙太窄、计划超出内存预算）时改用精确计数。只在 B 的 κ 有证明时运行：B = I、对角 B、对角占优 B，
     或（P8）不完全 Cholesky + Gershgorin 能证明 κ 的一般 HPD B（DESIGN §3.5b）；证明不了的一般 B 的 κ 只能估计，
@@ -196,8 +205,8 @@ FP64 cuBLAS 卸载到 GPU，CUDA 库运行时加载；默认 off，auto 只在�
 （→ `subspace_bound`）、`--export-certificate DIR`（→ `export_certificate`，§6）、`--secure`（→ `secure = true`，§5）；
 另有 `--log FILE`（JSON-lines 事件日志；P7 起每条记录带进程当时的 `rss_mb` 与峰值 `peak_rss_mb`，以及地址
 空间 `vm_mb`（VmSize）与其峰值 `peak_vm_mb`（VmPeak））、`-v/--verbose`、`-q/--quiet`、`--version`。stdout
-摘要的证书行注明方法（计数时为窗口、两个计数与结论；随机检验时为找到数、结论与失败概率）。退出码：0 = 全部达标
-（且证书通过），1 = 完成但未达标（或要求了导出证书而没有写成，§6），2 = 错误。
+摘要的证书行注明方法（计数时为窗口、两个计数与结论；随机检验时为找到数、结论与失败概率）。退出码：0 = `success`
+（每对合格，且 B 正定时证明了所求的都已返回，见 [VERDICT](VERDICT.md)），1 = 完成但 `success = false`（或要求了导出证书而没有写成，§6），2 = 错误。
 
 ## 3. 求解结果目录（`hsolve --out DIR`，scipy 基线同格式）
 
@@ -210,19 +219,22 @@ FP64 cuBLAS 卸载到 GPU，CUDA 库运行时加载；默认 off，auto 只在�
 | `report.json` | `SolveReport` 的全部字段（键名同 C++ 字段名），外加 `schema_version: 1` |
 
 `report.json` 主要键（按 `SolveReport::to_json` 源码中的顺序列出；文件中的键按字母序）：`schema_version,
-solver, version, n, nnz_a, nnz_b, complex_scalars, problem, norm2_a, norm2_b, scale, hermitian_defect_a,
+solver, version, n, nnz_a, nnz_b, complex_scalars, target{...}, problem, norm2_a, norm2_b, scale, hermitian_defect_a,
 hermitian_defect_b, method, candidate_source, sigma_requested, sigma_used, shift_retries, block_size, factor_options{...},
 factor_stats{...}, restarts, op_applies, time_total_s, time_setup_s, time_factor_s, time_iterate_s, time_verify_s,
 time_certificate_s, peak_rss_bytes, memory{...}, precision{...}, parallel{...}, pairs[{lambda_re, lambda_im, abs_residual, rel_residual,
-backward_error, accepted, subspace_sin_bound}], certificate{performed, lower, upper, count_inertia, count_found,
+backward_error, accepted, value_error, subspace_sin_bound}], certificate{performed, lower, upper, count_inertia, count_found,
 endpoint_moves, passed, note, method, rigorous, failure_probability, solves, seconds, statement},
-subspace{performed, max_sin_bound, rigorous, failure_probability, residual_norm, b_min, b_min_source, groups[...], note,
-seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[]`；设了 `export_certificate` 时另有 `certificate_export{...}`
-（见下）；命令行另可写入 `gpu`（见下）与 `input`（只在 `secure` 时，§5）。
+verdict{performed, status, success, passed, rigorous, reasons[], statement, lower, upper, pairs, zero_band, count_error, doubt,
+accuracy, zero_values, zero_unit, b_bound, b_bound_source, seconds}, subspace{performed, max_sin_bound, rigorous, failure_probability, residual_norm, b_min, b_min_source, groups[...], note,
+seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[]`；设了 `export_certificate` 时另有 `certificate_export{...}`，
+参数扫描的点另有 `sweep{...}`（均见下）；命令行另可写入 `gpu`（见下）与 `input`（只在 `secure` 时，§5）。
 `pairs` 先列实特征对（与 `eigenvalues.npy` 同序），再列复特征对。
 
 - `solver`（P4）：恒为 `"hsolve"`（评测在调用方未指名时用它作求解器名，§4）；`version`：`hs::version()`。
   Python 接口的 `report` 是同一份 JSON。
+- `target`：所求的目标，键与 §2 的 `target` 相同，只写该模式用到的：nearest 为 `mode, sigma, k`，interval 为 `mode, lower, upper`，
+  smallest / largest 为 `mode, k`。1.2.0 及以前没有。
 - `candidate_source`：首次候选向量的来源，默认 `"iterative"`；只在 `structure_candidates = auto`（§2，默认 off）时，
   结构识别路径从完整矩阵验证可分离笛卡尔 curl-curl 结构并通过原问题残差检查后，实数 PEC 为
   `"separable_cartesian_curl"`，复数 Bloch 周期为 `"separable_bloch_curl"`（DESIGN §3.6-5）。它只描述首次
@@ -254,13 +266,17 @@ seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[
   1e-9·max(scale, |端点|) 以内，窄窗口中不超过窗口宽的 1e-3）的特征值按端点的计数归属：计数把它算进窗口时，它的值可能
   在 [lower, upper]
   外至多 δ，仍计入 `count_found` 并返回——前提是端点外 2δ 处的确认计数表明那里没有别的特征值；计数把它留在
-  窗口外时，值落在端点内侧的对既不计入也不返回（DESIGN §3.6-8b）。转交窗口的 nearest 有时不在窗口端点上
+  窗口外时，值落在端点内侧的对既不计入也不返回（DESIGN §3.6-8b）。interval 只返回 [lower, upper] 内的
+  特征值：窗口的端点为避开特征值而外移时，在外移部分找到的对不返回（告警写明个数），值与端点相差不到 1e-8·|端点| 的可以返回。转交窗口的 nearest 有时不在窗口端点上
   分解：端点两侧已知的计数相等时，端点的计数由 ν 的单调性推得，`note` 逐个写明（DESIGN §3.6-9）。GHIEP：`performed = false`，
   note 说明不可用；关闭证书的 nearest：`performed = false`，note 为 "disabled by configuration"。
-  `passed`：计数时 count_inertia == count_found，并且窗口内的每个对都达标、向量 B-正交归一到 1e-8、残差证实它属于
-  窗口内的特征值，nearest 的窗口在 σ 两侧都不近于返回的最远的对（DESIGN §3.6-8、§3.6-8b）；这与 `success` 无关，`success = false` 时 `passed = true` 的陈述同样成立。随机检验时检验通过（声称半径内没有未找到的特征值，κ 有
-  证明）。筛查结果从不作为 `passed` 的结论报告（DESIGN §3.6-8）。`passed` 以分解向后稳定为前提；谱中有极大的特征值时，舍入对计数的
-  影响按测得的误差判断，不是严格的上界（DESIGN §3.6-8b）。P5 新增（最后下结论的检验）：
+  `passed`：[lower, upper] 之内、零带之外的每个特征值都是找到的对中的一个（随机检验时：以概率 1 − `failure_probability`；k 切开一个重特征
+  值或数值相等的簇时，簇中只找了凑满 k 的几个：[lower, upper] 含整簇，两个个数是簇外的加上这几个，`verdict` 的 `lower`、`upper`、`pairs`
+  不含这一簇），由 `verdict`
+  的规则决定（[VERDICT](VERDICT.md)，DESIGN §3.6-8e），计入了每个值与每个计数的误差；窗口够不够大属于 `success`，所以 `success = false` 时
+  `passed = true` 的陈述同样成立。筛查结果从不作为 `passed` 的结论报告（DESIGN §3.6-8）。`passed` 以分解的误差不超过一个假定的界为前提。
+  结论所用的窗口不是搜索的窗口时（例如在别的点又做了计数），`lower`、`upper` 与两个个数是结论的。`passed = true` 时 `performed` 也是 true：
+  搜索自己没有做完检验，而计数足够下结论时也如此。P5 新增（最后下结论的检验）：
   - `method`：`"exact"`（双精度 Sylvester 计数；窗口目标恒为此）、`"exact_single"`（单精度计数，依单精度
     计数规则）、`"randomized"`（随机排除检验）、`"none"`（未做：GHIEP、关闭证书）。
   - `rigorous`：`passed` 是否为证明——计数通过时 true（exact_single 在规则假定的单精度 LDLᵀ 后向误差之下，
@@ -276,12 +292,13 @@ seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[
     同样返回已找到的对（`statement` 注明）。窗口目标（interval / smallest / largest，及零带干扰时转交窗口的 nearest）
     本身由计数构成：在数窗口端点与切点时都不能计数则报错（尚无片解出）；从第一片起，某片所需的计数（单边锚点的谱隙点、
     部分簇的验证计数）不可能时只放弃该片（`slices[i]` 的 `passed = false`、`count_found = 0`，告警），其余片照常，
-    返回已完成各片的对：`method = "exact"`、`passed = false`、`rigorous = false`、`failure_probability = 1`、
-    `count_inertia` 为窗口计数、`count_found` 为找到数、`note` 以 `"not completed"` 开头并列出未完成的片、
-    `success = false`。报错时的错误码：每个失败的计数来源都因内存（内存不足、分配失败、估计超出余量）时为
+    返回已完成各片的对：`method = "exact"`、`note` 以 `"not completed"` 开头并列出未完成的片、`success = false`。已有的计数
+    仍能证明一段一个不漏时（常是已完成的片），`passed = true`，[lower, upper] 与两个个数是这一段的；否则 `passed = false`、
+    `rigorous = false`、`failure_probability = 1`、`count_inertia` 为窗口计数、`count_found` 为找到数。报错时的错误码：每个失败的计数来源都因内存（内存不足、分配失败、估计超出余量）时为
     `out_of_memory_budget`，否则为 `factorization_failed`。
-  - 随机检验下结论时 `count_inertia = −1`（不计数），[lower, upper] 为 σ 两侧的声称半径，`count_found` 为
-    其中找到的对数。
+  - 随机检验下结论时 `count_inertia = −1`（不计数），[lower, upper] 为 σ 两侧的声称半径减去 σ 处分解的误差（与计数的误差同一规则），
+    `count_found` 为其中找到的对数。减完不剩时不用随机检验而改用计数，`statement` 里有 "randomized check of no use" 并写明数值
+    （`auto` 时在选择的理由之后）。
   - `solves`：随机检验的单列回代次数（算子作用，所有轮次）；`seconds`：所有轮次完备性检验的墙钟时间
     （certificate 阶段，即 `time_certificate_s` 的一部分）；`statement`：证明了什么的文字陈述（auto 时前缀
     为各方法的预测秒数与选择；选中对少于 k 时注明窗口只覆盖找到的对）。
@@ -318,6 +335,45 @@ seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[
   helper 任务时间之和，以及 `notes`（为何没交给 helper——代价规则、内存规则（发送前预测或 helper 报告后）、可用 helper
   不足——与失败、回退）。多进程模式的证书 `statement` 注明各次计数在哪里做（例如 "2 of the 2 counts made by helper
   processes"；一次由 helper、一次由 leader 时分别写明 InertiaCounter 或 main factorization）。
+- `pairs[i].value_error`：第 i 个特征值的已证明误差：A x = λ B x 有一个特征值与它相差不超过这个数，不同的对对应不同的特征值。
+  由双倍双精度算出的残差、特征向量的 Gram 矩阵与 B 的下界得到，计数证实旁边没有别的特征值、或在值的两侧作过计数时更小。没有证明时
+  为 null。
+- `verdict`（B 正定时对结果的判定；含义见 [VERDICT](VERDICT.md)，规则见 `docs/DESIGN.md` §3.6-8e）：由一个函数根据返回的对、全部计数和它们的
+  误差作出，不看搜索过程的结论。`success` 与 `certificate` 的 `passed`、`rigorous`、`failure_probability` 就是它的结论。
+  - `status`：`"proven"`（所求的已证明）、`"narrower"`（`statement` 成立，但比所求的窄）、`"refused"`（不能证明）、
+    `"not_counted"`（`certificate = off`：没有计数）。`success` = 没有任何理由反对；`passed` = 关于 [lower, upper] 的陈述成立；
+    `rigorous` = 它由计数（或 κ 有证明的随机检验）与 B 的已证明下界得出。
+  - `performed = false`：B 不定，或这一步因内存不足没有完成，`statement` 写明。
+  - `lower / upper / pairs`：区间 [lower, upper] 内、零带以外的特征值恰好是找到的 `pairs` 个对（含未返回的）；±∞ 为 null，
+    没有这样的区间时两者都为 null，`pairs = 0`。
+  - `zero_band`：null，或 `{lower, upper, count, error}`：实际略去的零带，其中数出 `count` 个特征值；离端点 2·`error` 以内的特征
+    值可能属于另一侧。有对的 `value_error` 伸进零带时，`count` 与 `pairs` 之间可能差这几个，两者之和不受影响。
+  - `count_error`：窗口端点处计数的误差，折算为位移的移动；`doubt`：没有返回的特征值最多可能比返回的近多少（interval：最多在
+    区间内多深处），负数表示还有余量。
+  - `accuracy`：能与零分开的值中，`value_error` 与值的大小（`nearest` 至少为 |σ|）之比的最大值；误差没有证明时
+    为 null。`zero_values`：与零分不开的值的个数：|值| 不超过 `value_error`，或者 A 的元素改动末位的 16 个单位就能使它变成零
+    （装配出来的矩阵的零模）而它又没有准到 `value_tol`。它们不计入 `accuracy`，只要求误差不超过 `zero_unit`（后一种连同值不超过它的 100 倍）：1e-12 乘各行
+    maxⱼ|aᵢⱼ|/√(bᵢᵢbⱼⱼ) 的中位数（[VERDICT](VERDICT.md)）。
+  - `b_bound`、`b_bound_source`：所用的 θ，B ≥ θ·diag(B)，及其来源（`identity`、`diagonal`、`dominance`、`gershgorin`、
+    `incomplete_cholesky`、`inertia_count`；`estimate` 与 `none` 不是证明，此时有理由 `WEIGHT`，`certificate = off` 时除外）。
+  - `reasons`：不成功的理由（`success = true` 时为空）：
+
+    | 理由 | 含义 |
+    |---|---|
+    | `NAN` | 值、向量或残差中有非有限数 |
+    | `WEIGHT` | 没有 λ_min(D^{-1/2}BD^{-1/2}) 的已证明下界 |
+    | `BSIGN` | 舍入误差之内看不出 B 正定还是不定；用 `problem` 指明类型 |
+    | `RESIDUAL` | 有对的后向误差超过 `tol` |
+    | `NUMBER` | 对数不是所求的 k |
+    | `DEPENDENT`、`ORTH` | 特征向量线性相关；不是 B-正交归一的 |
+    | `NOCOUNT` | 没有做成计数 |
+    | `EXCESS`、`CLUSTER` | 找到的对多于、少于数出的特征值 |
+    | `COUNT`、`PLACE` | 舍入可能改变了所需的计数；有对恰在计数点上 |
+    | `SHORT` | 计数没有覆盖到返回的最远的对 |
+    | `BAND` | 零带比所求的宽，而且够得到答案；或返回了所求零带之内的特征值 |
+    | `TIE`、`LEFTOUT` | 没有返回的对可能更近；区间内找到的对没有返回 |
+    | `EXTRA` | 返回的值可能在区间之外 |
+    | `ACC` | 有值的已证明误差超过 `value_tol`（与零分不开的值：超过 `zero_unit` 或它的 100 倍，见 `zero_values`） |
 - `subspace`（特征向量子空间夹角的后验界，`docs/DESIGN.md` §3.6-8c）：只在 HEP/GHEP、`subspace_bound` 不为 off 且证书
   通过（`certificate.passed`）时计算，否则 `performed = false`、`max_sin_bound = null`、各对的 `subspace_sin_bound = null`，
   `note` 说明原因（"disabled by configuration"、"not available for indefinite B ..."、"no completeness certificate ..."、
@@ -351,6 +407,12 @@ seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[
   没有包含的内容）、`windows[{lower, upper, count}]`（每个声明一个窗口，开放的一端为 null；端点可能比 `certificate` 的略靠外，
   §6）、`returned` 与 `unreturned`（npy 文件中求解返回的对数与其后未返回的对数）、`bytes`（各分解文件的总大小）、
   `factorizations`（为导出另做的分解次数）、`seconds`（导出的时间，计入 `time_certificate_s`）。
+- `sweep`（可选，只在参数扫描 `hs::Sweep`、`hsolve.Sweep`、`hsolve.sweep` 的点中，[SWEEP](SWEEP.md)）：这个点从前面的点沿用了什么。
+  其余字段的含义与单次求解完全相同，本对象不影响 `success` 与证书。
+  `point`：在本进程的扫描中的序号，从 0 起；`analysis_reused`：沿用了符号分析；`new_analysis`：重新分析的原因，沿用时为空串；
+  `start_vectors`：起始块由前一点的几个特征向量组成，0 为随机起始块（关掉完备性检查时总是 0）；`predicted_window`：证书的窗口由前一点预测、在迭代之前数过
+  （两次分解代替三次，这时 `sigma_used` 是窗口的下端）；`fallback`：用沿用的内容求解失败，本报告来自其后的完整
+  求解；`fallback_reason`：失败的原因；`attempt_s`：失败的那次用的时间，不计入 `time_total_s`。
 - `gpu`（P10，可选，只在 GPU 模式不是 off——`--gpu` 或 `HS_GPU`——时由命令行写入，`docs/DESIGN.md` §3.10、
   `docs/BLAS.md` §10）：GPU 卸载的报告——`mode`、`available`（true / false / null = auto 低于阈值、未加载 CUDA）、
   `device`、分解数与卸载的分解数、GPU 上的 GFlop 与占估计的份额、`init_s`；不能卸载时 `reason` 说明为何走 CPU 路径
@@ -447,8 +509,10 @@ fail。每个测例的矩阵与范数只读 / 估计一次；无可比参考且�
 **写入的文件**：`--out` 目录中的 `eigenvalues.npy`、`eigenvectors.npy`、`complex_eigenvalues.npy` /
 `complex_eigenvectors.npy`（仅 GHIEP 有复特征值时；否则删除旧文件）与 `report.json`；`--log` 文件（`hsolve-mpi` 的 helper
 写 `<log>.rank<r>`）；因子走外存时 MUMPS 的外存文件（目录：MUMPS 的环境变量 `MUMPS_OOC_TMPDIR`，未设时为 MUMPS 的默认
-目录，MUMPS 释放实例时删除）。只在显式设置时：`HS_BLAS_PROFILE=<文件>`（BLAS 调用剖析）、`HS_GPU_REPORT=<文件>`（GPU 卸载报告）。
-设了 `export_certificate` 时该目录中的文件（§6），Python 接口也一样；除此之外 Python 接口不写任何文件。
+目录，MUMPS 释放实例时删除）。只在显式设置时：`HS_BLAS_PROFILE=<文件>`（BLAS 调用剖析）、`HS_GPU_REPORT=<文件>`（GPU 卸载报告）、
+`HS_VERDICT_LOG=<文件>`（每次求解追加一行判定的依据，含特征值）；同时设 `HS_VERDICT_DUMP=<目录>` 时，n ≤ 5000 而不成功的问题把
+A、B、特征值与特征向量完整写入该目录。这两项不看 `secure`，Python 接口也一样。
+设了 `export_certificate` 时该目录中的文件（§6），Python 接口也一样；除上述各项之外 Python 接口不写任何文件。
 
 **启动的进程**：`hsolve` 与 Python 接口不启动子进程（只有 OpenMP 线程；`--gpu auto|on` 时在进程内 `dlopen` CUDA
 runtime / cuBLAS，`HS_CUDA_LIBDIR` 可指定目录）。`hsolve-mpirun` 启动 `mpiexec`（`--mpiexec`、`$MPIEXEC` 或 PATH 中的）
@@ -458,7 +522,7 @@ runtime / cuBLAS，`HS_CUDA_LIBDIR` 可指定目录）。`hsolve-mpirun` 启动 
 **读取的环境变量**：
 - 资源：`HSOLVE_MEMORY_LIMIT_GB`（调用方声明的内存上限，§2）；OpenMP / OpenBLAS 的标准变量（如 `OMP_NUM_THREADS`）。
 - 诊断与实验开关（默认均未设置）：`HS_KERNELS_NO_AVX512`、`HS_BLAS_ROUTE`、`HS_BLAS_NO_AVX512`、`HS_BLAS_NO_AVX2`、
-  `HS_BLAS_PROFILE`、`HS_MUMPS_BLOCKING`、`HS_GPU`、`HS_GPU_OPTS`、`HS_GPU_REPORT`、`HS_CUDA_LIBDIR`（`docs/BLAS.md`、
+  `HS_BLAS_PROFILE`、`HS_MUMPS_BLOCKING`、`HS_GPU`、`HS_GPU_OPTS`、`HS_GPU_REPORT`、`HS_CUDA_LIBDIR`、`HS_VERDICT_LOG`、`HS_VERDICT_DUMP`（`docs/BLAS.md`、
   `docs/DESIGN.md` §3.8、§3.10）。
 - `hsolve-mpirun`：`MPIEXEC`、`HSOLVE`、`HSOLVE_MPI`、`HS_REF_ENV`，并向各 rank 导出 `HSOLVE_MPIRUN_PLAN`、
   `HSOLVE_MPIRUN_EXE`、`HSOLVE_MPIRUN_INTERLEAVE`。
@@ -480,7 +544,7 @@ MPI 实现负责（同一节点内通常为共享内存），hsolve 自身不建
 |---|---|
 | `claim.json` | 窗口、两端的位移与负主元数、窗口内特征值的个数、特征对的位置；**最后写**，存在即表示目录完整 |
 | `lower.ldl`、`upper.ldl` | 窗口两端 A − sB 的分解；开放的一端（−∞、+∞）没有文件 |
-| `eigenvalues.npy`、`eigenvectors.npy` | 窗口内的全部特征对，共 `count` 个：先是求解返回的（与 `--out` 的同名文件同序），再是窗口内找到、目标没有要求的（`Ctx::unreturned_*`，DESIGN §3.6-8c） |
+| `eigenvalues.npy`、`eigenvectors.npy` | 窗口内的全部特征对，共 `count` 个：先是求解返回的（与 `--out` 的同名文件同序），再是窗口内找到、目标没有要求的（`Ctx::unreturned_*`，DESIGN §3.6-8c）。此外可以有窗口外的对，检验时不计 |
 
 ```json
 {"format": "hsolve-claim", "version": 1, "n": 6728, "complex": true,
@@ -493,9 +557,13 @@ MPI 实现负责（同一节点内通常为共享内存），hsolve 自身不建
   （LDLᴴ，`.ldl` 的数值类型 2），`negatives` 就是位移以下的特征值个数；链接的 MUMPS 没有厄密分解或 `--gpu on` 时以 2n 阶
   实形式分解（类型 0、变量 1），`negatives` 是个数的两倍。
 - 开放的一端为 `{"shift": null}`，窗口在那一侧没有别的特征值。`complex` 表示矩阵含非零虚部。
-- `smallest` / `largest` 的窗口在外侧开放；零带旁的 `nearest` 由相等的计数推得某一侧没有更远的特征值时，那一侧也开放。
+- `smallest` / `largest` 的窗口在外侧开放；`nearest` 的某一侧没有更远的特征值时（σ 在谱的最低或最高几个特征值旁而没有数那一端，
+  或零带旁由相等的计数推得），那一侧也开放。
   目标的末尾落在数值相等的大簇里时（DESIGN §3.6-9 的部分簇），窗口止于簇的前面，簇里返回的对仍在 npy 文件中、但不在窗口内，
   `note` 写明；`count` 只计窗口内的，此时少于 npy 中的对数。
+- 写的是证书所陈述的窗口：搜索的窗口被计数覆盖时是它，否则是已知的范围 `verdict.lower`、`upper`（两端必是计数过的点；声明的端点是计数点
+  本身，比报告的数远出计数的误差）。返回的对有的在后者之外时（与窗口外的特征值离目标一样近，取哪个都对），它们仍在 npy 文件中，`note`
+  写明个数，`certificate_export.windows` 是窗口。只有 `passed` 而没有 `success` 时也写，窗口比所求的窄。
 - 零带（`zero_filter_tol`）把窗口分成两段且带内有特征值时，写成两个声明 `window1/`、`window2/`，各有自己的 `claim.json` 与
   `.ldl`，共用上一层的 npy 文件；上一层没有 `claim.json`。
 
@@ -538,11 +606,14 @@ hsolve 不在内部平移或缩放矩阵（S 是 MUMPS 的缩放，已写在文�
 - 两端各要一个双精度、内存内、满秩、没有零主元的分解。证书的计数留下的分解符合时直接写出；计数是推出来的
   （`certificate.note` 写明 “follows from equal counts around it”）、由单精度 / BLR /
   外存因子或计数器得到的、关了零主元检测的，或分解已被后来的覆盖，则为导出另做一次（报告 `factorizations`）。端点紧挨一个
-  特征值（有零主元，或窗口目标有一对算出的特征值离它不到 2e-9·max(scale, |s|)，窄窗口中不超过窗口宽的 2e-3）时，把端点向
+  特征值（有零主元，或窗口目标与改写已知的范围时有一对算出的特征值离它不到 2e-9·max(scale, |s|)，窄窗口中不超过窗口宽的 2e-3）时，把端点向
   窗口外移 1e-6、1e-8、1e-4 倍 max(scale, |s|)（部分簇旁的端点向窗口内移，离开那个簇），计数必须不变；都不行时用原端点的
   分解。写出的负主元数总与证书的计数相等，窗口内的对数总等于 `count`，否则不写。证书的计数由核对改正过时（DESIGN §3.6-8b
-  「端点计数的核对」），附近没有一个分解给出这个数，声明就写不出来，求解结果不受影响。
-- 证书所及的范围全在零带内时没有可声明的窗口，不写。
+  「端点计数的核对」），或计数来自移动了矩阵的两次分解、镶边的分解（§3.6-8e）时，附近可能没有一个分解给出这个数，声明就写不出来：
+  `note` 写明是哪个端点，求解结果不受影响。
+- 证书把计数的误差算在内，声明只有计数本身。端点（实际上是零带的端点）的计数误差之内恰有一个特征值时，数出的比找到的对多一个，说不清它在
+  哪一侧：证书把零带说宽一些而通过，声明写不出来，`note` 写明两个数目。
+- 证书所及的范围全在零带内时没有可声明的窗口，不写。通过了的 exact 证书只有上面这三种情形写不出来（磁盘与内存见「失败」）。
 
 **失败**：开始求解之后，导出的失败（磁盘满、内存不足、证书未通过等）不影响求解结果；报告 `certificate_export.written = false`、
 `note` 写明原因、另有告警，命令行退出码为 1，本次创建的文件全部删除。运行被杀掉时留下 `claim.json.partial` 而没有

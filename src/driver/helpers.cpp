@@ -166,6 +166,7 @@ bool concurrent_counts(Ctx& c, CountSource<T>& counts, double& a, double& b, dou
       if (reply[k].detection_off && c.rep.certificate.note.empty())
         c.rep.certificate.note = "endpoint inertia counted without null-pivot detection (dense cluster)";
       ++c.rep.parallel.helper_counts;
+      note_count(c, *at[k], *nu[k], CountMaker::Helper, !reply[k].detection_off);
       event(c, "helper_count",
             {{"helper", static_cast<std::int64_t>(h[k])}, {"s", *at[k]}, {"nu", static_cast<std::int64_t>(*nu[k])},
              {"seconds", reply[k].seconds}, {"count_mb", reply[k].count_mb},

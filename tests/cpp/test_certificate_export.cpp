@@ -302,6 +302,24 @@ TYPED_TEST(CertificateExport, SmallestAndLargest) {
   EXPECT_GE(c.count, 6);
 }
 
+// The nearest target beside an end of the spectrum: the end that was not counted is open.
+TYPED_TEST(CertificateExport, NearestAtAnEndOfTheSpectrum) {
+  using T = TypeParam;
+  const std::vector<double> lam = ladder(1.0, 0.1, 300);
+  const CsrMatrix<T> a = hs::test::prescribed_spectrum<T>(lam, 4, 29);
+  hs::Solution<T> sol;
+  Claim c = export_one<T>(a, nullptr, nearest(this->dir.path() / "l", 1.23, 6), &sol);
+  EXPECT_EQ(c.lower, -kInf);
+  EXPECT_TRUE(std::isfinite(c.upper));
+  EXPECT_EQ(c.count, std::count_if(lam.begin(), lam.end(), [&](double l) { return l < c.upper; }));
+  EXPECT_EQ(sol.report.certificate_export.factorizations, 0);
+  c = export_one<T>(a, nullptr, nearest(this->dir.path() / "u", 35.0, 6), &sol);
+  EXPECT_EQ(c.upper, kInf);
+  EXPECT_TRUE(std::isfinite(c.lower));
+  EXPECT_EQ(c.count, std::count_if(lam.begin(), lam.end(), [&](double l) { return l > c.lower; }));
+  EXPECT_EQ(sol.report.certificate_export.factorizations, 0);
+}
+
 // All eigenvalues: no end is left to factorize.
 TYPED_TEST(CertificateExport, OrdersOneAndTwo) {
   using T = TypeParam;
@@ -539,6 +557,79 @@ TYPED_TEST(CertificateExport, GradedSpectrum) {
       << sol.report.certificate_export.note;
 }
 
+// The verdict accepts more than the search did: its own window is not covered there by counts that
+// are certain (every end lies in the rounding of the count), and the certificate states a range
+// around the returned pairs that is. That range is exported, with the pairs outside it beside it.
+TYPED_TEST(CertificateExport, TheCertifiedRangeAndNotTheWindowOfTheSearch) {
+  using T = TypeParam;
+  // Linear elements in a row, fixed at one end, of sizes 1 to 6e-8.
+  const std::vector<double> spring = {1,    4,     8,     32,     128,    512,     1024,    4096,
+                                      16384, 32768, 131072, 524288, 2097152, 4194304, 16777216};
+  const index_t n = static_cast<index_t>(spring.size());
+  std::vector<index_t> rows, cols;
+  std::vector<T> stiff, mass;
+  for (index_t i = 0; i < n; ++i) {
+    const double here = spring[static_cast<std::size_t>(i)],
+                 next = i + 1 < n ? spring[static_cast<std::size_t>(i) + 1] : 0.0;
+    rows.push_back(i);
+    cols.push_back(i);
+    stiff.push_back(T(here + next));
+    mass.push_back(T((1.0 / here + (next > 0.0 ? 1.0 / next : 0.0)) / 3.0));
+    if (next == 0.0) continue;
+    rows.insert(rows.end(), {i, i + 1});
+    cols.insert(cols.end(), {i + 1, i});
+    stiff.insert(stiff.end(), 2, T(-next));
+    mass.insert(mass.end(), 2, T(1.0 / next / 6.0));
+  }
+  const auto a = hs::csr_from_coo<T>(n, n, rows, cols, stiff);
+  const auto b = hs::csr_from_coo<T>(n, n, rows, cols, mass);
+  for (const auto& [sigma, k] : {std::pair(6e14, 11), std::pair(7e14, 12)}) {
+    hs::Solution<T> sol;
+    const Claim c = export_one<T>(
+        a, &b, nearest(this->dir.path() / ("k" + std::to_string(k)), sigma, k), &sol);
+    const auto& cert = sol.report.certificate;
+    EXPECT_TRUE(cert.passed);
+    EXPECT_EQ(c.count, cert.count_found);
+    EXPECT_LE(c.lower, cert.lower);  // the point that was counted, and what its error leaves
+    EXPECT_GE(c.upper, cert.upper);
+    const auto outside = std::count_if(sol.eigenvalues.begin(), sol.eigenvalues.end(),
+                                       [&](double v) { return v < c.lower || v > c.upper; });
+    EXPECT_EQ(sol.report.certificate_export.note.find("outside") != std::string::npos, outside > 0)
+        << sol.report.certificate_export.note;
+  }
+}
+
+// Two huge eigenvalues: the counts have an error of 0.2, which makes the zero band wider in the
+// certificate. The search lost three pairs, which were found again afterwards. What is exported are
+// the points that were counted and every pair between them, that at 0.11 as well.
+TYPED_TEST(CertificateExport, BesideAZeroBandWithinTheErrorOfTheCounts) {
+  using T = TypeParam;
+  std::vector<double> lam = {0.11, 1.08, 1.88, 4.86, 9.06, 26, 48, 87, 171, 309, 2e10, 6e10};
+  for (const double v : ladder(400.0, 10.0, 60)) lam.push_back(v);
+  const CsrMatrix<T> a = hs::test::prescribed_spectrum<T>(lam, 1, 3);
+  for (const double filter : {1e-14, 1e-13, 0.0})
+    for (const bool interval_target : {false, true}) {
+      const fs::path dir = this->dir.path() / (std::to_string(filter * 1e14) +
+                                               (interval_target ? "interval" : "smallest"));
+      hs::SolverConfig cfg = interval_target ? interval(dir, -1.0, 5.0)
+                                             : one_end(dir, hs::TargetMode::Smallest, 4);
+      cfg.zero_filter_tol = filter;
+      cfg.certificate_fault_drop = 3;
+      const auto sol = hs::solve<T>(a, nullptr, cfg);
+      EXPECT_TRUE(sol.report.success) << sol.report.verdict.statement;
+      EXPECT_EQ(sol.eigenvalues.size(), 4u);
+      const auto& e = sol.report.certificate_export;
+      EXPECT_TRUE(e.written) << dir << ": " << e.note;
+      for (std::size_t w = 0; w < e.windows.size(); ++w) {
+        const Claim c = read_claim<T>(
+            e.windows.size() == 1 ? dir : dir / ("window" + std::to_string(w + 1)), a, nullptr);
+        EXPECT_EQ(c.count, std::count_if(lam.begin(), lam.end(),
+                                         [&](double v) { return v > c.lower && v < c.upper; }))
+            << dir << " " << w;
+      }
+    }
+}
+
 // ------------------------------------------------------------------ refusals and failures
 
 hs::Error::Code code_of(const std::function<void()>& f, const std::string& says) {
@@ -685,8 +776,9 @@ TEST_F(CertificateExportFailures, NoClaimWithoutAPassedCertificate) {
   EXPECT_FALSE(fs::exists(dir.path() / "claim"));
 }
 
-// The slices lost one pair, or a pair misses the tolerance: the counts and factors are right, but
-// no claim says that the pairs belong to them.
+// The slices lost one pair, or a pair misses the tolerance: the solve fails, and no claim covers
+// what was asked for. What the certificate still states is another window, and right; the claim is
+// that one.
 TEST_F(CertificateExportFailures, NoClaimForAnIncompleteWindow) {
   const CsrMatrix<double> a = hs::test::laplacian_2d<double>(20, 21);
   for (const bool lost : {true, false}) {
@@ -695,14 +787,28 @@ TEST_F(CertificateExportFailures, NoClaimForAnIncompleteWindow) {
     cfg.target.mode = hs::TargetMode::Interval;
     cfg.target.lower = 0.9;
     cfg.target.upper = 1.4;
-    if (lost)
+    if (lost) {  // and no factorization to find it again
       cfg.certificate_fault_drop = 1;
-    else
+      cfg.certificate_fault_count = hs::driver::kFaultRefactorization;
+    } else {
       cfg.tol = 1e-18;
+    }
     const auto sol = hs::solve<double>(a, nullptr, cfg);
-    EXPECT_FALSE(sol.report.certificate.passed);
-    EXPECT_FALSE(sol.report.certificate_export.written);
-    EXPECT_FALSE(fs::exists(dir.path() / "claim"));
+    EXPECT_FALSE(sol.report.success);
+    const auto& cert = sol.report.certificate;
+    EXPECT_EQ(sol.report.certificate_export.written, cert.passed)
+        << sol.report.certificate_export.note;
+    EXPECT_EQ(fs::exists(dir.path() / "claim"), cert.passed);
+    if (cert.passed) {
+      const Claim c = read_claim<double>(dir.path() / "claim", a, nullptr);
+      EXPECT_EQ(c.count, cert.count_found);
+      EXPECT_FALSE(c.lower <= cfg.target.lower && c.upper >= cfg.target.upper);
+      const auto all = hs::test::laplacian_2d_eigenvalues(20, 21);
+      EXPECT_EQ(cert.count_found, std::count_if(all.begin(), all.end(), [&](double l) {
+                  return l > cert.lower && l < cert.upper;
+                }));
+      EXPECT_FALSE(cert.lower <= cfg.target.lower && cert.upper >= cfg.target.upper);
+    }
   }
 }
 

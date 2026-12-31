@@ -29,6 +29,7 @@
 #include "hsolve/sparse.hpp"
 #include "hsolve/util.hpp"
 #include "support/fixtures.hpp"
+#include "support/temp_path.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -517,7 +518,7 @@ TEST(DriverAutoPrecision, AnAbandonedAutoChoiceKeepsItsDecision) {
   const double krylov = static_cast<double>(a.nrows) * 8.0 * static_cast<double>(reserve.columns);
   const double rss = static_cast<double>(std::max<std::int64_t>(hs::current_rss_bytes(), 0));
   cfg.memory_budget_gb = (rss + krylov + cap_mb * 1e6 / 0.95) / 1073741824.0;
-  const std::string path = ::testing::TempDir() + "/membudget_auto_fallback.jsonl";
+  const std::string path = hs::test::temp_dir() + "/membudget_auto_fallback.jsonl";
   hs::Solution<double> sol;
   {
     hs::Logger log(0, path);

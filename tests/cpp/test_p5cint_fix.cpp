@@ -29,6 +29,7 @@
 #include "hsolve/sparse.hpp"
 #include "hsolve/util.hpp"
 #include "support/fixtures.hpp"
+#include "support/temp_path.hpp"
 
 namespace {
 
@@ -177,7 +178,7 @@ void rerun_ends_with_the_missing_pairs(index_t p) {
   cfg.block_size = p;
   cfg.max_restarts = 40;
   cfg.certificate_fault_drop = 1;
-  const std::string path = ::testing::TempDir() + "/p5cint_fix_rerun_" + (hs::is_complex_v<T> ? "c" : "r") +
+  const std::string path = hs::test::temp_dir() + "/p5cint_fix_rerun_" + (hs::is_complex_v<T> ? "c" : "r") +
                            std::to_string(p) + ".jsonl";
   hs::Solution<T> sol;
   {
@@ -262,7 +263,8 @@ TEST(P5cIntFixRerun, AutoWidthRerunTakesTheP4Width) {
     auto cfg = nearest_cfg(0.0, 12);
     cfg.block_size = configured;
     cfg.certificate_fault_drop = 1;
-    const std::string path = ::testing::TempDir() + "/p5cint_fix_width" + std::to_string(configured) + ".jsonl";
+    const std::string path =
+        hs::test::temp_dir() + "/p5cint_fix_width" + std::to_string(configured) + ".jsonl";
     hs::Solution<double> sol;
     {
       hs::Logger log(0, path);
@@ -314,7 +316,7 @@ TEST(P5cIntFixMemory, FactorsThatFitBesideTheP4BasisStayInCore) {
   };
   hs::Solution<double> sol;
   auto probe = [&](double budget_gb, const std::string& tag) {
-    const std::string path = ::testing::TempDir() + "/p5cint_fix_mem_" + tag + ".jsonl";
+    const std::string path = hs::test::temp_dir() + "/p5cint_fix_mem_" + tag + ".jsonl";
     auto c = cfg;
     c.memory_budget_gb = budget_gb;
     Plan p;
@@ -372,7 +374,7 @@ TEST(P5cIntFixMemory, AutoWidthFitsBackToTheReservedOneQuietly) {
   hs::SolverConfig cfg;
   hs::SolveReport rep;
   hs::driver::PhaseClock clock;
-  const std::string path = ::testing::TempDir() + "/p5cint_fix_fit.jsonl";
+  const std::string path = hs::test::temp_dir() + "/p5cint_fix_fit.jsonl";
   hs::Logger log(0, path);  // flushed per event
   hs::driver::Ctx c{cfg, &log, rep, clock};
   const index_t n = 2000000, nev = 12;

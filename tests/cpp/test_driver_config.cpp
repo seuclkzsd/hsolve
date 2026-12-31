@@ -209,8 +209,11 @@ TEST(DriverReport, JsonHasDocumentedKeysAndNullForInfiniteBounds) {
   r.slices.push_back(sl);
   r.zero_cluster_dim = 30;
   r.zero_modes_filtered = 12;
+  r.target.sigma = 0.5;
+  r.target.k = 4;
   const auto j = nlohmann::json::parse(r.to_json());
-  for (const char* key : {"schema_version", "n", "nnz_a", "nnz_b", "complex_scalars", "problem", "norm2_a", "norm2_b",
+  EXPECT_EQ(j["target"], nlohmann::json({{"mode", "nearest"}, {"sigma", 0.5}, {"k", 4}}));
+  for (const char* key : {"schema_version", "n", "nnz_a", "nnz_b", "complex_scalars", "target", "problem", "norm2_a", "norm2_b",
                           "scale", "method", "candidate_source", "sigma_requested", "sigma_used", "shift_retries", "factor_options",
                           "factor_stats", "restarts", "op_applies", "time_total_s", "time_setup_s", "time_factor_s",
                           "time_iterate_s", "time_verify_s", "time_certificate_s", "peak_rss_bytes", "pairs",

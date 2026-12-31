@@ -17,6 +17,7 @@
 #include "driver/subspace.hpp"
 #include "eigen/block_rule.hpp"
 #include "hsolve/dense.hpp"
+#include "driver/verdict.hpp"
 #include "hsolve/eigen.hpp"
 #include "hsolve/error.hpp"
 #include "hsolve/factor.hpp"
@@ -89,6 +90,37 @@ struct FactorHeld {
 
 class ClaimExport;
 class Helpers;
+struct Proofs;
+
+/// What a search says of its own result. It steers what is tried next and words the report; whether
+/// the result is right is for the verdict alone (DESIGN §3.6-8e).
+struct SearchNote {
+  bool complete = false;  ///< its counts and its pairs agree
+  bool gave_up = false;   ///< a count or a factorization it needed is not possible
+  /// Its windows, with the eigenvalues counted in them; partial: of a cluster there only some
+  /// copies are wanted.
+  struct Window {
+    CertifiedWindow window;
+    bool partial = false;
+  };
+  std::vector<Window> windows;
+  /// -1, 1: the lower, upper end of its window, as nothing seems to lie beyond.
+  int not_counted = 0;
+  std::vector<std::string> doubts;  ///< warnings, if the verdict refuses
+  std::vector<std::string> steps;   ///< what was done after a refusal
+  std::function<void()> claim;      ///< hands its windows to the export, if the verdict accepts
+};
+
+/// After as many factorizations for retries a refusal stands (Ctx::retry_work).
+inline constexpr index_t kRetryWork = 80;
+
+/// What a point of a sweep leaves for the next one: vectors for its start block, and the eigenvalues
+/// it saw beyond them (Ritz values; with the vectors they predict where the next ones are).
+template <class T>
+struct Neighbour {
+  DenseMatrix<T> vectors;
+  std::vector<double> beyond;
+};
 
 struct Ctx {
   const SolverConfig& cfg;
@@ -96,6 +128,8 @@ struct Ctx {
   SolveReport& rep;
   PhaseClock& clock;
   FactorHeld held{};
+  /// Factorizations made after refusals of the verdict (Settlement), in all searches of this solve.
+  index_t retry_work = 0;
   /// Helper processes of a multi-process solve (driver/helpers.hpp; DESIGN §3.9), a HelpersOf<T>
   /// of the solve's scalar type; nullptr: a single-process solve (hs::solve).
   Helpers* helpers = nullptr;
@@ -109,6 +143,10 @@ struct Ctx {
   std::vector<double> unreturned_lambda{};
   DenseMatrix<double> unreturned_real{};
   DenseMatrix<cplx> unreturned_complex{};
+  /// In a sweep (hs::Sweep) what a nearest target takes from the last point and leaves for the next
+  /// (the member of the solve's scalar type, neighbour<T>); else nullptr.
+  Neighbour<double>* neighbour_real = nullptr;
+  Neighbour<cplx>* neighbour_complex = nullptr;
   /// The definiteness proof of B (DESIGN §3.6-1), when it ran and proved B HPD: lambda_min of the
   /// Jacobi-scaled B is at least this (HpdProof::lower_bound); 0: no such proof. The subspace bound
   /// reuses it for lambda_min(B).
@@ -117,8 +155,19 @@ struct Ctx {
   /// budget (nearly_singular, breakdown, gershgorin) - so the subspace bound does not repeat it, and
   /// its Lanczos estimate of lambda_min of the Jacobi-scaled B (0: none).
   bool b_proof_settled = false;
+  /// Predicted seconds of a factorization on the main analysis; 0 before it.
+  double factorization_s = 0.0;
   double b_theta_min = 0.0;
+  /// The facts the verdict on the result rests on (driver/verdict.hpp, DESIGN §3.6-8e), and what it
+  /// needs of the matrices (driver/evidence.hpp, proofs()).
+  EvidenceLog evidence{};
+  std::shared_ptr<const Proofs> proofs{};
+  SearchNote search{};
 };
+
+/// Notes a count exactly as a factorization gave it: nu eigenvalues below s. error: a bound of its
+/// error as a shift, where the maker has a rule of its own.
+void note_count(Ctx& c, double s, index_t nu, CountMaker maker, bool detection, double error = -1.0);
 
 template <class T>
 DenseMatrix<T>& unreturned_vectors(Ctx& c) {
@@ -128,7 +177,17 @@ DenseMatrix<T>& unreturned_vectors(Ctx& c) {
     return c.unreturned_real;
 }
 
+template <class T>
+Neighbour<T>*& neighbour(Ctx& c) {
+  if constexpr (is_complex_v<T>)
+    return c.neighbour_complex;
+  else
+    return c.neighbour_real;
+}
+
 void warn(Ctx& c, const std::string& msg);
+/// A warning that only holds if the verdict refuses the result (SearchNote::doubts).
+void doubt(Ctx& c, const std::string& msg);
 void event(Ctx& c, const std::string& name, std::initializer_list<LogField> fields);
 std::string fmt(double x);
 /// With every digit, for a number that a proven statement is about (fmt gives 6 digits).
@@ -168,6 +227,14 @@ template <class T>
 void recompute_products(const CsrMatrix<T>& a, const CsrMatrix<T>* b, Block<T>& blk);
 template <class T>
 Block<T> take_columns(const Block<T>& src, const std::vector<index_t>& cols);
+/// Start block of q columns from the first nev columns of `vectors`: sums of them, each with a
+/// random part of `noise` times its norm - a run can only find what its start block has a part of.
+template <class T>
+DenseMatrix<T> start_block(const DenseMatrix<T>& vectors, index_t nev, index_t q, std::uint64_t seed,
+                           double noise);
+/// The random part where the vectors are those of a neighbouring problem (hs::Sweep). An eigenvector
+/// that is new in the window starts from it alone; the certificate decides whether it was found.
+constexpr double kSweepStartNoise = 1e-6;
 /// dst <- [dst src] (dst may be empty).
 template <class T>
 void append_columns(DenseMatrix<T>& dst, const DenseMatrix<T>& src);
@@ -339,7 +406,8 @@ constexpr index_t kFaultMainCounts = 2;
 ///   predicted not to fit and is not tried;
 constexpr index_t kFaultCountAllowance = 4;
 ///   the refactorization of the main object at the working shift sigma (refactorize_at) before a
-///   deflated rerun and before a randomized check throws (whether or not it would refactorize).
+///   deflated rerun and before a randomized check, and every factorization for the search after a
+///   refusal of the verdict (Settlement::factors_at), throws (whether or not it would refactorize).
 constexpr index_t kFaultRefactorization = 8;
 /// The kind of the injected failures (bits 1, 2, 8; at most one of these two): default
 /// OutOfMemoryBudget (bit 1: the genuine MUMPS -19); 16 another MUMPS error (FactorizationFailed,
@@ -493,15 +561,17 @@ bool counter_pays(const SolverConfig& cfg, const FactorEstimate& e, const MumpsI
 /// computed eigenvalues (count there without detection if flagged); otherwise a flagged s is first
 /// moved by step / 10 (it may sit on an eigenvalue) - see steps.cpp. *near_eigenvalue (optional)
 /// is set when the requested s was flagged singular: an eigenvalue (or a cluster) lies within the
-/// null-pivot threshold of the returned s, which then is no place for a shift.
+/// null-pivot threshold of the returned s, which then is no place for a shift. try_detection =
+/// false: s is known to be flagged; the count is made without detection at once.
 template <class T>
 index_t count_below(Ctx& c, CountSource<T>& src, double& s, double outward, double step,
-                    bool* detection_off = nullptr, bool s_is_gap = false, bool* near_eigenvalue = nullptr);
+                    bool* detection_off = nullptr, bool s_is_gap = false, bool* near_eigenvalue = nullptr,
+                    bool try_detection = true);
 /// The same rules on any source of counts: count(s, detection) is the inertia of K(s) (a helper
 /// process counts on its own inertia-only instance this way, driver/helpers.hpp).
 index_t count_below(Ctx& c, const std::function<Inertia(double, bool)>& count, double& s, double outward,
                     double step, bool* detection_off = nullptr, bool s_is_gap = false,
-                    bool* near_eigenvalue = nullptr);
+                    bool* near_eigenvalue = nullptr, bool try_detection = true);
 
 /// Symbolic analysis at sigma0 and the memory-budget decision (DESIGN §3.6-3).
 template <class T>

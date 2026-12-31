@@ -30,6 +30,7 @@
 #include "hsolve/solver.hpp"
 #include "hsolve/verify.hpp"
 #include "support/fixtures.hpp"
+#include "support/temp_path.hpp"
 
 namespace {
 
@@ -352,7 +353,8 @@ struct Rig {
     ctx.held = hs::driver::FactorHeld{s.sigma, false};
   }
   /// What definite.cpp does after an undecided check: the exact counts (on the certifier's
-  /// counter when it has one), the report fields, record_exact.
+  /// counter when it has one), the report fields, record_exact. (Whether that proves anything is
+  /// for the verdict to say: driver/verdict.hpp.)
   bool count_exactly(const hs::driver::NearestWindow& w, index_t found) {
     index_t nu_a = 0, nu_b = 0;
     if (!certifier.exact_counts(w.lower, w.upper, nu_a, nu_b)) return false;
@@ -362,7 +364,6 @@ struct Rig {
     c.upper = w.upper;
     c.count_inertia = nu_b - nu_a;
     c.count_found = found;
-    c.passed = c.count_inertia == c.count_found;
     certifier.record_exact("InertiaCounter");
     return true;
   }
@@ -375,7 +376,7 @@ struct Rig {
 TYPED_TEST(CertintFixTyped, SingleOvercountIsCheckedByDoubleCounts) {
   using T = TypeParam;
   auto s = solved_laplacian<T>(hs::CertificateMode::Auto);
-  const std::string path = ::testing::TempDir() + "/certint_fix_overcount" +
+  const std::string path = hs::test::temp_dir() + "/certint_fix_overcount" +
                            (hs::is_complex_v<T> ? "_complex" : "_real") + ".jsonl";
   {
     Rig<T> rig(*s, {}, path);
@@ -386,8 +387,6 @@ TYPED_TEST(CertintFixTyped, SingleOvercountIsCheckedByDoubleCounts) {
     EXPECT_TRUE(has_warning(rig.rep, "disagree with the double counts"));
     ASSERT_TRUE(rig.count_exactly(s->window, 8));
     const auto& c = rig.rep.certificate;
-    EXPECT_TRUE(c.passed);
-    EXPECT_TRUE(c.rigorous);
     EXPECT_EQ(c.method, "exact");
     EXPECT_EQ(c.count_inertia, 8);
     EXPECT_EQ(occurrences(c.statement, "disagree with the double counts"), 1u) << c.statement;
@@ -412,7 +411,7 @@ TYPED_TEST(CertintFixTyped, SingleOvercountIsCheckedByDoubleCounts) {
 TYPED_TEST(CertintFixTyped, SingleCountsPerSideMustMatchTheCountAtSigma) {
   using T = TypeParam;
   auto s = solved_laplacian<T>(hs::CertificateMode::Auto);
-  const std::string path = ::testing::TempDir() + "/certint_fix_sides" +
+  const std::string path = hs::test::temp_dir() + "/certint_fix_sides" +
                            (hs::is_complex_v<T> ? "_complex" : "_real") + ".jsonl";
   {
     Rig<T> rig(*s, {}, path);
@@ -421,7 +420,7 @@ TYPED_TEST(CertintFixTyped, SingleCountsPerSideMustMatchTheCountAtSigma) {
     EXPECT_EQ(out.verdict, hs::driver::CheckOutcome::Verdict::Undecided);
     EXPECT_FALSE(rig.rep.certificate.performed);
     ASSERT_TRUE(rig.count_exactly(s->window, 8));
-    EXPECT_TRUE(rig.rep.certificate.passed);
+    EXPECT_EQ(rig.rep.certificate.count_inertia, 8);
     EXPECT_EQ(rig.rep.certificate.method, "exact");
   }
   const auto single = events(path, "single_counts");
@@ -446,7 +445,7 @@ TYPED_TEST(CertintFixTyped, SingleCountsPerSideMustMatchTheCountAtSigma) {
 TYPED_TEST(CertintFixTyped, SingleCountsPayOneCounterAnalysis) {
   using T = TypeParam;
   auto s = solved_laplacian<T>(hs::CertificateMode::Auto);
-  const std::string path = ::testing::TempDir() + "/certint_fix_one_analysis" +
+  const std::string path = hs::test::temp_dir() + "/certint_fix_one_analysis" +
                            (hs::is_complex_v<T> ? "_complex" : "_real") + ".jsonl";
   {
     Rig<T> rig(*s, {}, path);
@@ -486,7 +485,7 @@ TEST(CertintFixCertifier, AutoSingleDeficitConfirmedAndStatedOnce) {
   ASSERT_EQ(removed.size(), 1u);
   EXPECT_NEAR(removed[0], -5.1, 1e-10);
   {
-    Rig<double> rig(*s, slow, ::testing::TempDir() + "/certint_fix_auto_deficit.jsonl");
+    Rig<double> rig(*s, slow, hs::test::temp_dir() + "/certint_fix_auto_deficit.jsonl");
     const auto ch = rig.certifier.choose(s->window, {dropped});
     ASSERT_EQ(ch.method, hs::CertificateMethod::ExactSingle) << ch.single_reason << " / " << ch.randomized_reason;
     const auto out = rig.certifier.check(s->window, {dropped}, 2);
@@ -499,16 +498,16 @@ TEST(CertintFixCertifier, AutoSingleDeficitConfirmedAndStatedOnce) {
     EXPECT_NE(c.statement.find("the double counts on the same InertiaCounter agree"), std::string::npos);
     // last round: the exact counts (kept) give the final verdict
     ASSERT_TRUE(rig.count_exactly(s->window, kFillK - 1));
-    EXPECT_FALSE(rig.rep.certificate.passed);
+    EXPECT_EQ(rig.rep.certificate.count_inertia, kFillK);
     EXPECT_EQ(occurrences(rig.rep.certificate.statement, "auto (round"), 1u) << rig.rep.certificate.statement;
     EXPECT_EQ(occurrences(rig.rep.certificate.statement, "exceed the 7 found pairs"), 1u);
   }
   ASSERT_TRUE(s->fac->factorize(1.0, -s->sigma));
-  Rig<double> rig(*s, slow, ::testing::TempDir() + "/certint_fix_auto_overcount.jsonl");
+  Rig<double> rig(*s, slow, hs::test::temp_dir() + "/certint_fix_auto_overcount.jsonl");
   rig.certifier.inject_single_miscount(-1, 0);  // nu_s(a) one low: one more counted
   EXPECT_EQ(rig.certifier.check(s->window, {s->all}, 0).verdict, hs::driver::CheckOutcome::Verdict::Undecided);
   ASSERT_TRUE(rig.count_exactly(s->window, kFillK));
-  EXPECT_TRUE(rig.rep.certificate.passed);
+  EXPECT_EQ(rig.rep.certificate.count_inertia, kFillK);
   EXPECT_EQ(occurrences(rig.rep.certificate.statement, "auto (round"), 1u) << rig.rep.certificate.statement;
   EXPECT_EQ(rig.rep.certificate.statement.find("is not found"), std::string::npos);
 }
@@ -521,7 +520,7 @@ TEST(CertintFixDriver, AutoSingleCountsDetectRerunAndCertify) {
   auto cfg = nearest_cfg(kFillSigma, kFillK, hs::CertificateMode::Auto);
   cfg.certificate_fault_drop = 1;
   cfg.block_size = 4;  // the first run finds both copies of -5.1: the fault removes one of them
-  const std::string path = ::testing::TempDir() + "/certint_fix_driver_single.jsonl";
+  const std::string path = hs::test::temp_dir() + "/certint_fix_driver_single.jsonl";
   hs::Solution<double> sol;
   {
     hs::Logger log(0, path);
@@ -562,7 +561,7 @@ TEST(CertintFixExact, ExactPathKeepsItsP4Invariants) {
     hs::Solution<double> sol[2];
     for (int on = 0; on < 2; ++on) {
       cfg.inertia_counter = on ? hs::Toggle::On : hs::Toggle::Off;
-      const std::string path = ::testing::TempDir() + "/certint_fix_exact_" + std::to_string(drop) +
+      const std::string path = hs::test::temp_dir() + "/certint_fix_exact_" + std::to_string(drop) +
                                std::to_string(on) + ".jsonl";
       {
         hs::Logger log(0, path);
@@ -597,9 +596,11 @@ TEST(CertintFixExact, ExactPathKeepsItsP4Invariants) {
       for (std::size_t i = 0; i + 1 < rounds.size(); ++i)
         EXPECT_GT(rounds[i]["count_inertia"].get<int>(), rounds[i]["count_found"].get<int>()) << i;
       EXPECT_TRUE(rounds.back()["passed"].get<bool>());
-      // K(sigma), K(a), K(b) per round on the main object, K(sigma) again per rerun: 3 per round;
-      // on the counter only K(sigma) and its refactorization per rerun: 1 per round.
-      EXPECT_EQ(r.factor_stats.factorizations, (on ? 1 : 3) * static_cast<index_t>(rounds.size())) << drop << on;
+      // K(sigma) and its refactorization per rerun: 1 per round; on the main object also K(a) and
+      // K(b) of each round that counts.
+      const auto counting = std::count_if(rounds.begin(), rounds.end(),
+                                          [](const auto& e) { return !e["counted_before"].template get<bool>(); });
+      EXPECT_EQ(r.factor_stats.factorizations, static_cast<index_t>(rounds.size()) + (on ? 0 : 2 * counting)) << drop << on;
       for (const char* fast : {"certificate_choice", "randomized_check", "single_counts", "certifier_double_counts"})
         EXPECT_TRUE(events(path, fast).empty()) << fast;
       expect_same_set(sol[on].eigenvalues, nearest(w, 1.02, 10), 1e-10);
