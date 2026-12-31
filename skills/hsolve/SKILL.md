@@ -55,7 +55,7 @@ python3 <hsolve 目录>/python/hsolve/mcp_server.py --root . call solve '{"A": "
   并说明去掉了多少个。不设时，σ = 0 与 `smallest` 只会得到零。
 - **重特征值**：`remarks` 说 k 切断了一组重特征值时，按 `next` 里的 k 再解一次，或说明只列了其中几个。`remarks` 说
   σ 另一侧可能有同样近的特征值时也一样。
-- **罚项（大数法）**：最好把被约束的行和列删掉再解。罚项很大时，σ 附近的「最近 k 个」无法证明。
+- **罚项（大数法）**：最好把被约束的行和列删掉再解。罚项很大时，这些工具不把 σ 附近的「最近 k 个」叫作已证明。
 - **单位悬殊**（例如位移与转角混用 SI 单位）：小特征值会算不准，`remarks` 与 `eigenvalue_errors` 会说明。A 正定时同样把两个文件对调，
   要 `largest`：最小的 λ 就是最大的 μ，精度高得多。
 - **B 不定**：只能用 `sigma` 与 `k`，没有证明。A 正定时把两个文件对调，解 B x = μ A x，λ = 1/μ，就可以证明：
@@ -67,7 +67,7 @@ python3 <hsolve 目录>/python/hsolve/mcp_server.py --root . call solve '{"A": "
 |---|---|---|
 | `proved` | 列出的就是所问的全部，按重数计，一个不漏（由 hsolve 的计数证明） | 物理模型或网格是对的 |
 | `probable` | 几乎肯定没有漏；连同 `failure_probability` 里的概率（不超过 1e-6）一起说 | 「已证明」 |
-| `conditional` | 如果 B 正定，则没有漏；B 正定是调用者断言的，或报告没有说明是否检查过 | 省掉这个前提 |
+| `conditional` | 如果 B 正定，则没有漏；报告里没有 B 正定的证明（旧版本的报告） | 省掉这个前提 |
 | `window_only` | `window` 之内的个数是对的，但没有完整回答所问的目标 | 目标已达到 |
 | `not_proved` | 列出的每一个都是（近似）特征值；可能有漏的 | 「全部」「最近的 k 个」「没有别的」 |
 
@@ -80,7 +80,7 @@ python3 <hsolve 目录>/python/hsolve/mcp_server.py --root . call solve '{"A": "
 - `eigenvalue_errors` 是每个特征值的误差界，比所要的精度大时不要当作准确值。名字带 `_estimate` 时它是估计，没有证明；
   没有这一项时，后向误差很小不等于数值很准。
 - 命令行得到的结果：用 `explain_report` 时把目标写上。它只证明那次求解的窗口能回答的，答不了就按目标再解。
-- `check_certificate` 用 `check_claim` 检查只能发现文件损坏，不是证明；用 `hscheck` 通过才是独立的证明。
+- `check_certificate` 用 `check_claim` 检查只能发现文件损坏，不是证明；用 `hscheck`（目前没有公开）通过才是独立的证明。
 
 ## 被拒绝之后
 

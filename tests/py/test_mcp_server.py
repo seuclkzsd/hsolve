@@ -36,6 +36,7 @@ _SOURCES = _ROOT / "python" / "hsolve"
 _SERVER = [sys.executable, str(_SOURCES / "mcp_server.py")]
 
 sys.path.insert(0, str(_SOURCES))
+import agent_inspect  # noqa: E402
 import agent_report  # noqa: E402
 import agent_tools  # noqa: E402
 
@@ -695,6 +696,26 @@ def test_run_with_unknown_configuration():
     assert said(options=None)["completeness"] == "proved"  # without B there is no such question
 
 
+@pytest.mark.parametrize("options", [None, {"problem": "generalized_definite"}])
+def test_a_proven_bound_of_b_is_enough(options):
+    """The verdict states B >= b_bound diag(B) and where it is from; then nobody has to vouch for B."""
+    def bound(value, source, performed=True):
+        def change(r):
+            r.update(problem="generalized_definite")
+            r["verdict"] = {"performed": performed, "status": "proven", "b_bound": value, "b_bound_source": source}
+        return said(change, options=options)["completeness"]
+    # The reports of this test have their target's window and values; "verdict" adds only what is said about B.
+    for source in ("diagonal", "dominance", "gershgorin", "incomplete_cholesky", "inertia_count"):
+        assert bound(0.1, source) != "conditional", source
+    for wrong in ((0.0, "diagonal"), (0.1, "estimate"), (None, "none"), (0.1, "inertia_count", False)):
+        assert bound(*wrong) == "conditional", wrong
+
+
+def test_values_not_exact_enough_for_hsolve():
+    a = said(lambda r: (r.update(success=False), r.update(verdict={"performed": True, "reasons": ["ACC"]})))
+    assert a["completeness"] != "proved" and any("value_tol" in x for x in a["next"])
+
+
 def test_conditions_add_up():
     def both(r):
         r.update(problem="generalized_definite")
@@ -771,7 +792,7 @@ def test_a_large_spectrum_does_not_hide_a_nearer_one():
 
 
 def test_ties_next_to_sigma():
-    """What counts as equal is a part of the distances, not of sigma. Until the second review an allowance of 1e-6 sigma was
+    """What counts as equal is a part of the distances, not of sigma. Until an independent review an allowance of 1e-6 sigma was
     accepted here at any distance; with levels 1e-5 apart at 1e4 it excused every choice."""
     value = good_report()["pairs"][0]["lambda_re"]
 
@@ -792,7 +813,7 @@ def test_ties_next_to_sigma():
 
 
 def levels_at_1e4(r):
-    """The second review: A = 1e-3 tridiag(-1, 2, -1) + 1e4, sigma = 10000.002, k = 3. hsolve puts levels 1.6e-5 apart into
+    """Found by an independent review: A = 1e-3 tridiag(-1, 2, -1) + 1e4, sigma = 10000.002, k = 3. hsolve puts levels 1.6e-5 apart into
     one group, because it measures by the whole spectrum."""
     values = [10000.002007834379, 10000.00199216562, 10000.001976497368]
     r.update(scale=1e4, norm2_a=1e4, sigma_requested=10000.002)
@@ -1164,6 +1185,10 @@ def test_a_group_at_the_end_that_is_not_counted_in_full():
     assert a["completeness"] == "not_proved"
     a = said(run("cluster [0.51, 0.53] of 40 numerically equal eigenvalues: 1 required"), target=target)
     assert a["completeness"] == "not_proved" and "unknown error" in a["not_proved"][0]
+    # A verdict can leave the group out and end its window before it. Then none of the 40 was counted.
+    a = said(lambda r: (run(note % (centre, "1e-13"))(r), r.update(verdict={"performed": True, "status": "narrower"}),
+                        r["certificate"].update(upper=0.505, count_inertia=2, count_found=2)), target=target)
+    assert a["count_in_window"] == 2 and a["completeness"] == "window_only"
 
 
 def test_pairs_that_were_not_matched_with_the_eigenvalues():
@@ -1307,6 +1332,34 @@ def test_inspect_failures(data, arguments, code, word):
     assert e.value.code == code and word in str(e.value)
 
 
+@pytest.mark.parametrize("kind, index", [("csr", 1200), ("csc", 1200), ("csc", -5)])
+def test_inspect_damaged_indices(tmp_path, kind, index):
+    """SciPy loads such a file; using it would be a memory fault."""
+    m = sp.identity(1000, format=kind)
+    m.indices[3] = index
+    sp.save_npz(tmp_path / "bad.npz", m)
+    with pytest.raises(agent_tools.ToolError) as e:
+        inspect(tmp_path, A="bad.npz")
+    assert e.value.code == "io" and "indices" in e.value.message
+
+
+def test_inspect_with_an_old_scipy(monkeypatch):
+    monkeypatch.delattr(sp, "diags_array", raising=False)  # SciPy 1.11
+    assert abs(agent_inspect.scaled(sp.csr_matrix(np.diag([4.0, 1e6]))) - sp.identity(2)).max() < 1e-15
+
+
+def test_inspect_ill_conditioned_b(tmp_path):
+    """The condition of B after scaling: hsolve proves a bound up to about 1e10."""
+    sp.save_npz(tmp_path / "A.npz", sp.diags([np.arange(1.0, 41.0)], [0], format="csr"))
+    for gap, proof in ((1e-6, True), (4e-9, True), (1e-12, False)):
+        b = sp.block_diag([np.array([[1.0, 1.0 - gap], [1.0 - gap, 1.0]]), np.array([[1, .7, .7], [.7, 1, .7], [.7, .7, 1]]),
+                           sp.identity(35)], format="csr")
+        sp.save_npz(tmp_path / f"B{gap:g}.npz", b)
+        r = inspect(tmp_path, A="A.npz", B=f"B{gap:g}.npz")
+        assert (r["completeness_can_be_proved"] is not False) is proof, gap
+        assert any('"problem": "generalized_definite"' in x for x in r["next"]) is (gap == 4e-9)
+
+
 @pytest.mark.parametrize("defect, hermitian", [(0.9e-10, True), (1.1e-10, False)])
 def test_inspect_uses_the_hermitian_limit_of_the_solver(tmp_path, defect, hermitian):
     a = lap().tolil()
@@ -1390,7 +1443,9 @@ def test_solve_without_proof(client):
     r = client.tool("solve", A="penalty.npz", sigma=1.0, k=3)
     assert r["completeness"] == "not_proved"
     r = client.tool("solve", A="A.npz", B="B.npz", sigma=1.0, k=3, config={"problem": "generalized_definite"})
-    assert r["completeness"] == "conditional" and r["answer"].startswith("Only if B is positive definite")
+    assert r["completeness"] == "proved"  # a declared type does not replace the proof of a bound
+    r = client.tool("solve", A="A.npz", sigma=1.0, k=3, config={"value_tol": 1e-3})
+    assert r["completeness"] == "proved"
     # Whatever hsolve finds out about lambda_min(B): an error that rests on an estimate is not called a bound.
     for bound in ("auto", "on"):
         r = client.tool("solve", A="A.npz", B="Bblocks.npz", largest=3, config={"subspace_bound": bound})
@@ -1488,7 +1543,7 @@ def by_hand(env: dict, folder: Path, **target) -> None:
 
 
 def test_files_of_another_run(data, tmp_path):
-    """The second review: a run of the command line on another matrix into the folder of a solve, or files copied from one,
+    """Found by an independent review: a run of the command line on another matrix into the folder of a solve, or files copied from one,
     were explained as the proved answer for the matrix of the solve."""
     root, tools = ("--root", str(data), "--root", str(tmp_path)), agent_tools.Toolbox([data, tmp_path])
     env, results = fake_solver(tmp_path, range(60)), ("report.json", "eigenvalues.npy", "config.json")
@@ -1783,7 +1838,7 @@ def test_explain_a_folder_of_the_command_line(data, tmp_path):
     subprocess.run([str(_EXE), "--A", str(data / "A.npz"), "--B", str(data / "B.npz"), "--smallest", "2", "--out",
                     str(tmp_path / "pencil"), "-q"], check=True)
     status, r = call("explain_report", {"folder": "pencil", "smallest": 2}, *root)
-    assert r["completeness"] == "conditional" and "does not say whether hsolve checked it" in " ".join(r["not_proved"])
+    assert r["completeness"] == "proved"  # the report names the proven bound of B
     status, r = call("explain_report", {"folder": "cli", "sigma": 1.4, "k": 3}, *root)  # not the target of that run
     assert r["completeness"] == "window_only"
     values = np.load(out / "eigenvalues.npy")
@@ -1954,7 +2009,7 @@ def test_the_hermitian_part_of_a_real_run(data, tmp_path):
 
 @needs_exe
 def test_close_levels_far_from_zero(tmp_path, monkeypatch):
-    """Levels 1.6e-5 apart at 1e4, and the folder of a command-line run asked for another sigma: the second review got
+    """Levels 1.6e-5 apart at 1e4, and the folder of a command-line run asked for another sigma: an independent review got
     "Proved" for three values of which none was among the three nearest."""
     monkeypatch.setenv("HSOLVE", str(_EXE))
     n = 400

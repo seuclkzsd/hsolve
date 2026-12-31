@@ -33,6 +33,8 @@ def load(path: str, name: str) -> tuple[Any, dict]:
     try:
         if kind == "npz":
             m = sp.load_npz(path)
+            if hasattr(m, "check_format"):  # before anything uses the indices: a bad one is a memory fault
+                m.check_format(full_check=True)
             stored = m.format
         elif kind == "npy":
             m = np.load(path, allow_pickle=False)
@@ -162,7 +164,7 @@ def scaled(m: Any) -> Any:
     import numpy as np
     import scipy.sparse as sp
     r = abs(m).max(axis=1).toarray().ravel()
-    d = sp.diags_array(1.0 / np.sqrt(np.where(r > 0, r, 1.0)))
+    d = sp.diags(1.0 / np.sqrt(np.where(r > 0, r, 1.0)))
     return sp.csr_matrix(d @ m @ d)
 
 
@@ -182,9 +184,10 @@ def definiteness(b: Any, info: dict) -> tuple[str, str]:
     how = "all eigenvalues of the scaled B were computed" if complete else "an estimate from a few random vectors"
     if low < -1e-12 * n ** 0.5 * high:
         return "no", f"B is not positive definite: x^H B x < 0 for a vector that was found ({how})."
-    if low < 1e-8 * high:
+    if low < 1e-10 * high:
         return "ill", (f"B is singular or very ill-conditioned (smallest eigenvalue about {fmt(low / high)} of the largest, "
                        f"after scaling; {how}). hsolve will probably treat it as indefinite.")
+    info["condition_after_scaling"] = float(f"{high / low:.2g}")
     return "looks", (f"B looks positive definite: smallest eigenvalue about {fmt(low / high)} of the largest after scaling; "
                      f"{how}. hsolve checks this again.")
 
@@ -245,8 +248,8 @@ def inspect(request: dict) -> dict:
                             "different units.")
             if name == "A":
                 hints.append("Penalty terms limit the accuracy: when they are above about 1e11 times the wanted "
-                             "eigenvalues, 'the k nearest' cannot be proved. Better delete the rows and columns of the "
-                             "fixed unknowns.")
+                             "eigenvalues, these tools call no answer for 'the k nearest' proved. Better delete the rows "
+                             "and columns of the fixed unknowns.")
 
     kind = "none"
     if ib:
@@ -304,6 +307,9 @@ def inspect(request: dict) -> dict:
     answer["completeness_can_be_proved"] = {"none": True, "yes": True, "looks": "probably"}.get(kind, False)
     if proof:
         hints.append("Targets: sigma and k (nearest), interval (all in a range, number unknown), smallest or largest.")
+        if ib and ib.get("condition_after_scaling", 0.0) > 1e8:
+            hints.append("B is ill-conditioned. If hsolve takes it for indefinite (target smallest or largest), set config "
+                         "{\"problem\": \"generalized_definite\"}; hsolve still has to prove a bound of B.")
         if not outer:
             hints.append("No bound below (above) all eigenvalues is known here: smallest_eigenvalue_at_most is not one. For all "
                          "eigenvalues up to X use interval [null, X], for all from X on [X, null].")

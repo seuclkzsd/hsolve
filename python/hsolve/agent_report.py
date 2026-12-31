@@ -97,8 +97,8 @@ _RESOLVED, _USEFUL = 1e-6, 1e-4
 _SHARP = 1e-3
 # Up to this part of the distances (and a few times the errors) the answer does not say so.
 _SAME = 1e-9
-# Above this ratio of the spectrum's scale to the distances in question, nearest is known to swap the k-th
-# eigenvalue with one slightly farther away and still report success (README, "局限与后续工作").
+# Above this ratio of the spectrum's scale to the distances in question no answer for the k nearest is called proved:
+# version 1.2.0 could swap the k-th eigenvalue with one slightly farther away and still report success.
 _PENALTY = 1e11
 # The largest probability of a missing eigenvalue that may be called small.
 MAX_FAILURE = 1e-6
@@ -110,10 +110,13 @@ _OLDEST = (1, 2, 0)
 _ESTIMATE = 1500.0
 # Sources of subspace.b_min (docs/FORMATS.md) that are proofs; the other one is "estimate".
 _PROVEN_B_MIN = ("identity", "diagonal", "gershgorin", "incomplete_cholesky", "inertia_count")
+# The same for verdict.b_bound_source, a bound of B against its diagonal.
+_PROVEN_B_BOUND = (*_PROVEN_B_MIN, "dominance")
 
 # What the note of a passed certificate may say (src/driver/definite.cpp, steps.cpp). A part that is not one of
 # these may restrict the count in a way unknown here.
-_CLUSTER = r"cluster \[[^\]]*\] of (\d+) numerically equal eigenvalues(?: \(all in (\S+) \+- (\S+)\))?: (\d+) required"
+_CLUSTER = (r"cluster \[([^\],]*), ([^\]]*)\] of (\d+) numerically equal eigenvalues(?: \(all in (\S+) \+- (\S+)\))?: "
+            r"(\d+) required")
 _BAND = r"zero band (\([^()]*\)) excluded(?:: (\d+) eigenvalue\(s\) by inertia)?"
 _NOTES = (_CLUSTER, _BAND, r"\d+ slices?", r"window is empty", r"nu\(\S+\) = \d+ follows from equal counts around it",
           r"endpoint inertia counted without null-pivot detection \(dense cluster\)")
@@ -230,9 +233,11 @@ class _Count:
         cuts = [m for m in (re.fullmatch(_CLUSTER, p) for p in note.split("; ")) if m]
         self.cut = None  # (size of the group, number asked for, centre, half width)
         if len(cuts) == 1:
-            size, centre, width, asked = cuts[0].groups()
-            self.cut = (int(size), int(asked), float(centre) if centre else None, float(width) if width else math.inf)
-            self.total += self.cut[0] - self.cut[1]
+            low, high, size, centre, width, asked = cuts[0].groups()
+            # The window of a verdict may end before the group: then none of it was counted.
+            if float(low) >= self.lo and float(high) <= self.hi:
+                self.cut = (int(size), int(asked), float(centre) if centre else None, float(width) if width else math.inf)
+                self.total += self.cut[0] - self.cut[1]
         elif cuts:
             self.unknown += [m.group(0) for m in cuts]
         self.ends_decide = True  # a listed value that lies on an end, within its error, is one of those counted
@@ -315,8 +320,12 @@ def assess(report: dict, target: dict | None = None, options: dict | None = None
 
     # The bound of the values' errors uses lambda_min(B); hsolve may have had an estimate of it only.
     estimated = problem != "standard" and (report.get("subspace") or {}).get("b_min_source") not in _PROVEN_B_MIN
-    # The configuration, or nobody, vouches for a positive definite B.
-    assumed = problem == "generalized_definite" and (options is None or options.get("problem") == problem)
+    # The configuration, or nobody, vouches for a positive definite B, unless the verdict rests on a proven bound of it.
+    verdict = report.get("verdict") or {}
+    bounded = verdict.get("performed") is True and _finite(verdict.get("b_bound")) and verdict["b_bound"] > 0 and \
+        verdict.get("b_bound_source") in _PROVEN_B_BOUND
+    assumed = problem == "generalized_definite" and not bounded and \
+        (options is None or options.get("problem") == problem)
 
     # ---- What was solved, if it is not what the files and the target say.
     filtered = report.get("zero_modes_filtered") or 0
@@ -426,6 +435,10 @@ def assess(report: dict, target: dict | None = None, options: dict | None = None
     if not success:
         v.lower("window_only" if passed else "not_proved",
                 "The target: hsolve itself reports that it was not reached (exit code 1).")
+        if "ACC" in (verdict.get("reasons") or []):
+            v.next.append("The values are not proved as exactly as value_tol asks (1e-6 of their size by default). How "
+                          "exactly each one is known, says pairs[].value_error of report.json; if that is enough, solve "
+                          "again with a larger config \"value_tol\". Penalty terms are better removed.")
         if k is not None and len(pairs) < k:
             v.not_proved.append(f"Only {len(pairs)} of {k} eigenvalues were returned.")
     if accepted < len(pairs):
@@ -456,7 +469,6 @@ def assess(report: dict, target: dict | None = None, options: dict | None = None
                                    f"(at most {num(size)}). Only their number is certain.")
     if definite and all(_finite(x) for x in values):
         # hsolve's own largest relative error leaves out the values that it calls zeros.
-        verdict = report.get("verdict") or {}
         of_others = verdict.get("accuracy") if verdict.get("zero_values") else None
         _digits(v, [(abs(values[i]), errors[i]) for i in listed if _finite(errors[i])], scale if _finite(scale) else 0.0,
                 of_others if _finite(of_others) else None,
@@ -633,8 +645,9 @@ def _answers_target(v: _Verdict, report: dict, count: _Count, target: dict, opti
         small = min(choices)
         v.lower("not_proved", "Which eigenvalues are nearest: the largest eigenvalues are about "
                               f"{num(scale / small if small else math.inf)} times larger than the distances in question "
-                              "(penalty terms?). In this range hsolve is known to return, rarely, a slightly "
-                              "farther eigenvalue in place of the k-th nearest and to report success.")
+                              "(penalty terms?). In this range hsolve 1.2.0 could return a slightly farther "
+                              "eigenvalue in place of the k-th nearest and report success, so this tool calls no such "
+                              "result proved; hsolve's own judgement is the field verdict of report.json.")
         _huge(v, scale, small, error or 0.0)
 
     if mode == "interval":

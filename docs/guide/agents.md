@@ -37,7 +37,7 @@ MCP 的智能体可以用同样的命令行。它的首要要求是**不让智�
 |---|---|
 | `proved` | 列出的就是所问目标的全部，由计数证明 |
 | `probable` | 同上，但随机检验有写明的失败概率，不超过 1e-6 |
-| `conditional` | 同上，前提是 B 正定，而这一点没有检查：它是调用者断言的（`config` 中的 `problem`），或报告没有说明 |
+| `conditional` | 同上，前提是 B 正定，而报告里没有它的证明（`verdict.b_bound`；1.2.0 的报告都没有） |
 | `window_only` | 某个窗口内的个数有证明，但没有完整回答所问的目标 |
 | `not_proved` | 可能有漏的 |
 
@@ -58,10 +58,11 @@ MCP 的智能体可以用同样的命令行。它的首要要求是**不让智�
 - 列出的数值的误差界超过其大小的 1e-4：只有个数是确定的，给 `window_only`；
 - 窗口里还有没列出的特征值，而报告不能说明它不比列出的最后一个更近：可能近的量超过距离的千分之一（`smallest`、`largest`：
   它所在的一组不是误差之内的重特征值），或误差界超过 σ（或这个距离，取大的）的 1e-6，给 `not_proved`，`next` 写明把它也列出来的 k；
-- 最大特征值超过 σ 与这个距离的 1e11 倍（罚项）时的「最近 k 个」：见[局限](../../README.md#局限与后续工作)，给 `not_proved`；
+- 最大特征值超过 σ 与这个距离的 1e11 倍（罚项）时的「最近 k 个」：1.2.0 在这个范围里可能把第 k 近与稍远的一个弄反而
+  报告成功，所以这些工具一律给 `not_proved`；hsolve 自己的判定看 `report.json` 的 `verdict`；
 - 文件里的矩阵与它的 Hermitian 部分相对相差 1e-10 以上（`hermitian_tol` 被调大）：解的是另一个矩阵，给 `not_proved`；
 - 随机检验的失败概率超过 1e-6：给 `not_proved`；
-- 结果目录来自命令行、B 不是单位阵：报告不说明 B 是否检查过，给 `conditional`。
+- B 不是单位阵，而报告里没有 B 的已证明下界（1.2.0 的报告）：给 `conditional`。
 
 **只作说明的情形**（写在 `remarks` 里）：去掉了零带、取了 Hermitian 部分、只存一个三角、区间被放宽、k 切断了一组重特征值、
 σ 另一侧可能有同样近的特征值、某些数值是零（零模）或不到 4 位有效数字。没列出的特征值可能稍近（不到距离的千分之一）时仍给 `proved`，但答案的
@@ -116,7 +117,7 @@ claude mcp add --transport stdio hsolve -- python3 $HSOLVE_HOME/python/hsolve/mc
   "mcpServers": {
     "hsolve": {
       "command": "ssh",
-      "args": ["-T", "-o", "BatchMode=yes", "myserver",
+      "args": ["-T", "-o", "BatchMode=yes", "my-server",
                "exec python3 /opt/hsolve/python/hsolve/mcp_server.py --root /home/me/work --threads 16 --memory-gb 64"]
     }
   }
@@ -146,13 +147,13 @@ mkdir -p ~/.claude/skills && cp -r $HSOLVE_HOME/skills/hsolve ~/.claude/skills/
 | `--root DIR` | 允许读写的目录，可以写多个；作服务器时必须给。`call` 不给时用当前目录 |
 | `--jobs N` | 同时求解的个数，默认 1，其余排队 |
 | `--threads N` | 一次求解最多用的线程数 |
-| `--memory-gb G` | 一次求解的内存上限（GiB） |
+| `--memory-gb G` | 一次求解的内存上限（GiB）。`inspect_matrix` 与 `check_certificate` 要读入整个矩阵，不受它限制；要硬性上限用容器或 `ulimit` |
 | `--max-seconds S` | 一次调用可以要求的最长时间（默认 86400）；`solve` 不写 `time_limit_s` 时为 600 秒 |
 
 | 环境变量 | 含义 |
 |---|---|
 | `HSOLVE` | 求解器程序的路径 |
-| `HSOLVE_HSCHECK` | 更强的证书检验程序 `hscheck` 的路径（不在本仓库中）；没有时 `check_certificate` 用 `tools/eval/check_claim.py`，它只能发现损坏的文件，不是证明 |
+| `HSOLVE_HSCHECK` | 更强的证书检验程序 `hscheck` 的路径（目前没有公开；可以按 [FORMATS](../FORMATS.md) §6 的格式另写一个）；没有时 `check_certificate` 用 `tools/eval/check_claim.py`，它只能发现损坏的文件，不是证明 |
 
 命令行形式 `call TOOL '{json}'` 的退出码：0 有答案（答案可能是「没有证明」），1 没有达到目标或检查未通过，2 没有结果。
 参数写 `-` 时从标准输入读。`mcp_server.py tools` 列出全部工具与参数。

@@ -56,7 +56,7 @@ LENGTH_UNITS = {"m": 1.0, "cm": 1e-2, "mm": 1e-3, "um": 1e-6, "nm": 1e-9}
 # Keys of config.json that the config argument may set. Not: file names, the fault injection for tests, and
 # hermitian_tol, which would silently replace a matrix by another one.
 CONFIG_KEYS = ("problem", "ordering", "deterministic", "seed", "max_restarts", "ncv", "max_shift_retries",
-               "certificate_delta", "out_of_core", "subspace_bound")
+               "certificate_delta", "out_of_core", "subspace_bound", "value_tol")
 
 
 class ToolError(Exception):
@@ -1165,7 +1165,8 @@ class Toolbox:
             answer["windows"] = [{"window": r["window"], "count": r["count"],
                                   "largest_backward_error": r["max_backward_error"]} for r in json.loads(out).values()]
             answer["next"] = ["For a proof independent of hsolve the stronger checker hscheck is needed (environment "
-                              "variable HSOLVE_HSCHECK); it is not part of this package."]
+                              "variable HSOLVE_HSCHECK). It is not published; docs/FORMATS.md section 6 describes the "
+                              "files for whoever writes such a checker."]
         else:
             answer["next"] = ["Check that A and B are the files of that run. If they are, solve again and export anew."]
         return {**answer, "tolerance": tol, "claim": str(folder), "seconds": round(seconds, 2)}
