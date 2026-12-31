@@ -248,7 +248,9 @@ def stage(build: Path, stage_dir: Path, version: str, allow_missing_legal: bool)
     (stage_dir / "tools" / "eval").mkdir(parents=True)
     for f in ("__init__.py", "case.py"):
         shutil.copy2(ROOT / "tools" / f, stage_dir / "tools" / f)
-    copy_tree_files(ROOT / "tools" / "eval", stage_dir / "tools" / "eval", "*.py")
+    for p in sorted((ROOT / "tools" / "eval").glob("*.py")):  # not agent/: it needs the generators of tools/gen
+        shutil.copy2(p, stage_dir / "tools" / "eval" / p.name)
+    copy_tree_files(ROOT / "skills", stage_dir / "skills")
 
     missing = [f for f in LEGAL[:2] if not (ROOT / f).is_file()]
     if missing and not allow_missing_legal:

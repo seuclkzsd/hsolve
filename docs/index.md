@@ -60,7 +60,7 @@ hide:
     `.npz` / `.mtx` 文件进、NumPy 数组出的命令行；SciPy 稀疏矩阵进、NumPy 数组出的 Python 接口。两者同一条求解路径、
     同一份配置格式。
 
-    [:octicons-arrow-right-24: 命令行](guide/cli.md) · [Python 接口](PYTHON.md)
+    [:octicons-arrow-right-24: 命令行](guide/cli.md) · [Python 接口](PYTHON.md) · [AI 智能体](guide/agents.md)
 
 -   :material-scale-balance:{ .lg .middle } **开源，可复现**
 

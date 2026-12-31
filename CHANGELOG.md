@@ -18,6 +18,10 @@
   [docs/SWEEP.md](docs/SWEEP.md)。
 - `track=True`、`SweepResult.bands()` 与 `hsolve.follow_modes`：用 B 内积下的重叠跟踪各个模，回答场型相同、正在交换而分不清或
   新出现；不影响结果与证书。例子：`examples/bands.py`，光子晶体的能带图。
+- 让 AI 智能体使用 hsolve：MCP 服务器 `python -m hsolve.mcp_server`（工具 `inspect_matrix`、`solve`、`explain_report`、
+  `check_certificate`，也可以从命令行逐个调用）与技能文件 `skills/hsolve/SKILL.md`，说明见 `docs/guide/agents.md`。
+  答案写明说的是哪些矩阵文件、证明了什么、没有证明什么；`solve` 也接受一端不限的区间（`[null, 0]`：全部负特征值）；求解器没有改动。
+- `tools/eval/agent/`：23 个特征值问题、精确的参考答案与自动评判，用来比较有与没有 hsolve 的智能体。
 
 ### 变更
 
