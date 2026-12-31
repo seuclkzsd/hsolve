@@ -613,6 +613,11 @@ def _worker(fd: int) -> None:
         del payload, problem
         answer_with(index, ("error", _sendable(answer[1])) if answer[0] == "error" else answer, seen)
         del answer, seen
+    for stream in (sys.stdout, sys.stderr):  # what the caller's function printed; _exit does not write it
+        try:
+            stream.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
     os._exit(0)
 
 
@@ -885,7 +890,8 @@ def _run_processes(job: _Job, source: Any, processes: int, threads: int, cpus: l
 
     workers: list[_Process] = []
     try:
-        workers = [start(p) for p in range(processes)]
+        for p in range(processes):  # one by one: those that run are ended if a later one cannot start
+            workers.append(start(p))
         while True:
             for depth in (1, 2):
                 for w in workers:
@@ -895,9 +901,10 @@ def _run_processes(job: _Job, source: Any, processes: int, threads: int, cpus: l
                 unsure = [i for i, answer in waiting if answer[0] == "ok" and i in theirs]
                 if compared or not unsure:
                     break
-                # Every point of the first worker failed: it solves one of the others again.
-                waiting = [x for x in waiting if x[0] != unsure[0]]
-                source.put_back(0, unsure[0])
+                # Every point of the first worker failed: it solves one of the others again, the last one, for
+                # which no later point waits to be compared.
+                waiting = [x for x in waiting if x[0] != unsure[-1]]
+                source.put_back(0, unsure[-1])
                 continue
             w, answer = events.get()
             if isinstance(answer, BaseException):
@@ -1082,9 +1089,10 @@ def _plan(source: Any, options: dict, config: dict, cores: int, processes: int |
     budget -= _hsolve.rss_bytes() / 2**30
     if processes is None or threads is None:
         estimate = None
-        if processes is None:
+        if processes is None and (source._read_to(0) if source.count is None else source.count > 0):
+            problem = source.get(0)[1]  # an error of the generator itself ends the sweep
             try:
-                A, B = source.get(0)[1]()
+                A, B = problem()
                 estimate = _hsolve.estimate(_argument(A, "A"), None if B is None else _argument(B, "B"),
                                             json.dumps(config), options["storage"])
                 if keep_vectors and source.count:

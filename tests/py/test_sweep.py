@@ -696,3 +696,76 @@ def test_workers_stop_and_nothing_piles_up():
     hsolve.sweep(np.linspace(1.0, 1.1, 4), pec, sigma=SIGMA, k=3, processes=2, threads=1)
     gc.collect()
     assert len(os.listdir("/proc/self/fd")) <= fds
+
+
+# ------------------------------------------------------------------------ the first points, the start
+
+
+def pec_first_bad(length: float):
+    if length < 1.05:
+        raise ArithmeticError("no matrices")
+    return pec(length)
+
+
+@pytest.mark.parametrize("processes", [1, 2, "auto"])
+def test_generator_that_fails_at_its_first_point(processes):
+    """The choice of the processes looks at the first point: an error there is not lost."""
+    def raises():
+        raise FileNotFoundError("mesh.msh is missing")
+        yield
+
+    def malformed():
+        yield (0.0,)
+        yield 1.0, *pec(1.0)
+
+    with pytest.raises(FileNotFoundError):
+        hsolve.sweep(raises(), sigma=SIGMA, k=K, processes=processes, cores=2)
+    with pytest.raises(hsolve.InvalidInputError):
+        hsolve.sweep(malformed(), sigma=SIGMA, k=K, processes=processes, cores=2)
+    assert len(hsolve.sweep(iter([]), sigma=SIGMA, k=K, processes=processes, cores=2)) == 0
+    assert no_children()
+
+
+@pytest.mark.parametrize("lengths", [[1.0, 1.1, 1.15], [1.0, 1.02, 1.1, 1.15]])
+def test_link_behind_failed_first_points(lengths):
+    """The first worker had only points without matrices: the neighbours that were solved are still compared."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = hsolve.sweep(lengths, pec_first_bad, sigma=SIGMA, k=K, processes=2, threads=1, track=True)
+    assert r.failed == [i for i, x in enumerate(lengths) if x < 1.05]
+    assert r[len(lengths) - 1].link is not None
+
+
+def test_a_worker_that_cannot_start(monkeypatch):
+    popen, started = subprocess.Popen, []
+
+    def limited(*args, **options):
+        if len(started) == 2:
+            raise BlockingIOError("no more processes")
+        started.append(popen(*args, **options))
+        return started[-1]
+
+    monkeypatch.setattr(_sweep.subprocess, "Popen", limited)
+    with pytest.raises(BlockingIOError):
+        hsolve.sweep([1.0, 1.1, 1.2, 1.3], pec, sigma=SIGMA, k=K, processes=4, threads=1)
+    assert len(started) == 2 and all(p.poll() is not None for p in started)
+
+
+def test_output_of_the_workers(tmp_path):
+    """What the caller's function prints in a worker arrives, also where the output is not a terminal."""
+    (tmp_path / "talks.py").write_text(textwrap.dedent("""
+        import numpy as np, scipy.sparse as sp
+        def matrices(p):
+            print("point", p)
+            return sp.diags(np.arange(200.0) + p)
+        """))
+    script = tmp_path / "main.py"
+    script.write_text(textwrap.dedent(f"""
+        import sys
+        sys.path[:0] = [{str(_PY_DIR)!r}, {str(_ROOT)!r}, {str(tmp_path)!r}]
+        import hsolve, talks
+        hsolve.sweep([0.0, 0.1, 0.2, 0.3], talks.matrices, sigma=5.2, k=1, processes=2, threads=1)
+        """))
+    out = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert {f"point {p}" for p in (0.0, 0.1, 0.2, 0.3)} <= set(out.stdout.splitlines())
