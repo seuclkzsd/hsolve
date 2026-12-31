@@ -302,6 +302,24 @@ TYPED_TEST(CertificateExport, SmallestAndLargest) {
   EXPECT_GE(c.count, 6);
 }
 
+// The nearest target beside an end of the spectrum: the end that was not counted is open.
+TYPED_TEST(CertificateExport, NearestAtAnEndOfTheSpectrum) {
+  using T = TypeParam;
+  const std::vector<double> lam = ladder(1.0, 0.1, 300);
+  const CsrMatrix<T> a = hs::test::prescribed_spectrum<T>(lam, 4, 29);
+  hs::Solution<T> sol;
+  Claim c = export_one<T>(a, nullptr, nearest(this->dir.path() / "l", 1.23, 6), &sol);
+  EXPECT_EQ(c.lower, -kInf);
+  EXPECT_TRUE(std::isfinite(c.upper));
+  EXPECT_EQ(c.count, std::count_if(lam.begin(), lam.end(), [&](double l) { return l < c.upper; }));
+  EXPECT_EQ(sol.report.certificate_export.factorizations, 0);
+  c = export_one<T>(a, nullptr, nearest(this->dir.path() / "u", 35.0, 6), &sol);
+  EXPECT_EQ(c.upper, kInf);
+  EXPECT_TRUE(std::isfinite(c.lower));
+  EXPECT_EQ(c.count, std::count_if(lam.begin(), lam.end(), [&](double l) { return l > c.lower; }));
+  EXPECT_EQ(sol.report.certificate_export.factorizations, 0);
+}
+
 // All eigenvalues: no end is left to factorize.
 TYPED_TEST(CertificateExport, OrdersOneAndTwo) {
   using T = TypeParam;

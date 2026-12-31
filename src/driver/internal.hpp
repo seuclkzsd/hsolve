@@ -493,15 +493,17 @@ bool counter_pays(const SolverConfig& cfg, const FactorEstimate& e, const MumpsI
 /// computed eigenvalues (count there without detection if flagged); otherwise a flagged s is first
 /// moved by step / 10 (it may sit on an eigenvalue) - see steps.cpp. *near_eigenvalue (optional)
 /// is set when the requested s was flagged singular: an eigenvalue (or a cluster) lies within the
-/// null-pivot threshold of the returned s, which then is no place for a shift.
+/// null-pivot threshold of the returned s, which then is no place for a shift. try_detection =
+/// false: s is known to be flagged; the count is made without detection at once.
 template <class T>
 index_t count_below(Ctx& c, CountSource<T>& src, double& s, double outward, double step,
-                    bool* detection_off = nullptr, bool s_is_gap = false, bool* near_eigenvalue = nullptr);
+                    bool* detection_off = nullptr, bool s_is_gap = false, bool* near_eigenvalue = nullptr,
+                    bool try_detection = true);
 /// The same rules on any source of counts: count(s, detection) is the inertia of K(s) (a helper
 /// process counts on its own inertia-only instance this way, driver/helpers.hpp).
 index_t count_below(Ctx& c, const std::function<Inertia(double, bool)>& count, double& s, double outward,
                     double step, bool* detection_off = nullptr, bool s_is_gap = false,
-                    bool* near_eigenvalue = nullptr);
+                    bool* near_eigenvalue = nullptr, bool try_detection = true);
 
 /// Symbolic analysis at sigma0 and the memory-budget decision (DESIGN §3.6-3).
 template <class T>

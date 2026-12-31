@@ -148,7 +148,8 @@ struct SolverConfig {
                                           ///< object; Auto: nearest certificates when the model
                                           ///< says it pays, and always for single / BLR factors
   /// Completeness check of NEAREST targets (HEP/GHEP; src/driver/certificate.hpp):
-  ///   exact      double Sylvester counts at both ends of the certificate window (as before);
+  ///   exact      double Sylvester counts at both ends of the certificate window; at one end only
+  ///              where no eigenvalue lies beyond the other (the statement says so);
   ///   randomized the randomized exclusion check (verify.hpp) on the factorization held at sigma,
   ///              p and s from certificate_cost; exact counts when it cannot make a statement
   ///              (gap too small, plan over the memory budget). It needs a proven kappa of B:

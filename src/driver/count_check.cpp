@@ -504,32 +504,27 @@ template <class T>
 bool count_needs_check(const Ctx& c, const ShiftedPencil<T>& pencil, double s, bool detection_off,
                        double width) {
   if (detection_off) return true;
-  const auto n = static_cast<std::size_t>(pencil.order());
-  std::vector<double> k(n, 0.0), b(n, 1.0);
-  bool diagonal = true;
-  const auto add = [&](const CsrMatrix<T>& m, double factor) {
-    for (std::size_t i = 0; i < n; ++i) {
-      double most = 0.0;
-      for (index_t p = m.rowptr[i]; p < m.rowptr[i + 1]; ++p)
-        most = std::max(most, std::abs(m.values[static_cast<std::size_t>(p)]));
-      k[i] += factor * most;
-    }
+  const CsrMatrix<T>& a = pencil.a();
+  const CsrMatrix<T>* b = pencil.b();
+  const auto row_most = [](const CsrMatrix<T>& m, index_t i) {
+    double most = 0.0;
+    for (index_t p = m.rowptr[i]; p < m.rowptr[i + 1]; ++p)
+      most = std::max(most, std::abs(m.values[static_cast<std::size_t>(p)]));
+    return most;
   };
-  add(pencil.a(), 1.0);
-  if (const CsrMatrix<T>* m = pencil.b()) {
-    add(*m, std::abs(s));
-    for (std::size_t i = 0; i < n; ++i)
-      for (index_t p = m->rowptr[i]; p < m->rowptr[i + 1]; ++p) {
-        if (m->colind[static_cast<std::size_t>(p)] == static_cast<std::int32_t>(i))
-          b[i] = std::real(m->values[static_cast<std::size_t>(p)]);
-        else
-          diagonal = false;
-      }
-  } else {
-    for (double& v : k) v += std::abs(s);
-  }
   double most = 0.0;
-  for (std::size_t i = 0; i < n; ++i) most = std::max(most, k[i] / b[i]);
+  bool diagonal = true;
+#pragma omp parallel for reduction(max : most) reduction(&& : diagonal) schedule(static)
+  for (index_t i = 0; i < pencil.order(); ++i) {
+    double k = row_most(a, i) + std::abs(s) * (b ? row_most(*b, i) : 1.0), b_ii = 1.0;
+    for (index_t p = b ? b->rowptr[i] : 0; b && p < b->rowptr[i + 1]; ++p) {
+      if (b->colind[static_cast<std::size_t>(p)] == static_cast<std::int32_t>(i))
+        b_ii = std::real(b->values[static_cast<std::size_t>(p)]);
+      else
+        diagonal = false;
+    }
+    most = std::max(most, k / b_ii);
+  }
   const double theta = diagonal ? 1.0 : c.b_theta_min > 0.0 ? c.b_theta_min : kUnknownThetaMin;
   return !(kRoundingUnit * most / theta <= kNegligibleMove * width);
 }

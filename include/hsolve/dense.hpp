@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -53,9 +54,14 @@ template <class T>
 using aligned_vector = std::vector<T, AlignedAllocator<T>>;
 
 namespace detail {
+template <class T>
+inline constexpr bool is_complex_scalar = std::is_same_v<T, std::complex<double>> || std::is_same_v<T, std::complex<float>>;
+
 // Only DenseMatrix's large parallel initialization uses no-argument construction.
 // Default-initialization starts each object's lifetime without clearing arithmetic
-// scalars. Class types (including std::complex) still run their default constructor.
+// scalars. A std::complex of a floating-point type begins its life with the memory (it is
+// trivially copyable and destructible), so its clearing constructor is not run either: resize()
+// writes every element before it returns.
 // Construction from values, copies, and the public aligned_vector keep their semantics.
 template <class T>
 struct DenseAllocator : AlignedAllocator<T> {
@@ -65,7 +71,9 @@ struct DenseAllocator : AlignedAllocator<T> {
   template <class U>
   struct rebind { using other = DenseAllocator<U>; };
   template <class U>
-  void construct(U* p) { ::new (static_cast<void*>(p)) U; }
+  void construct(U* p) {
+    if constexpr (!is_complex_scalar<U>) ::new (static_cast<void*>(p)) U;
+  }
   template <class U, class... Args>
   void construct(U* p, Args&&... args) {
     ::new (static_cast<void*>(p)) U(std::forward<Args>(args)...);
@@ -101,7 +109,7 @@ class DenseMatrix {
     rows_ = rows;
     cols_ = cols;
     const auto count = static_cast<std::size_t>(rows * cols);
-    if constexpr (std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) {
+    if constexpr ((std::is_arithmetic_v<T> && !std::is_same_v<T, bool>) || detail::is_complex_scalar<T>) {
       // Assign each 2 MiB address region to one worker, avoiding concurrent first
       // faults on the same transparent huge page. Small matrices keep the serial
       // path. Every element is initialized before resize returns.

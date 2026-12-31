@@ -464,14 +464,15 @@ Inertia CountSource<T>::count_on_main(Ctx& c, double s, bool detection) {
   fac_.set_null_pivot_detection(detection);
   Inertia in;
   try {
-    if (main_ == MainFactors::Release) in = fac_.count(1.0, -s);
+    // A count without detection is checked with its own factors (check_count): they stay.
+    if (main_ == MainFactors::Release && detection) in = fac_.count(1.0, -s);
     else if (fac_.factorize(1.0, -s)) in = fac_.inertia();
   } catch (...) {
     fac_.set_null_pivot_detection(true);
     throw;
   }
   fac_.set_null_pivot_detection(true);
-  if (in.valid && main_ != MainFactors::Release) c.held = FactorHeld{s, !detection};
+  if (in.valid && (main_ != MainFactors::Release || !detection)) c.held = FactorHeld{s, !detection};
   return in;
 }
 
@@ -585,17 +586,18 @@ bool counter_pays(const SolverConfig& cfg, const FactorEstimate& e, const MumpsI
 // final s via `s`.
 template <class T>
 index_t count_below(Ctx& c, CountSource<T>& src, double& s, double outward, double step, bool* detection_off,
-                    bool s_is_gap, bool* near_eigenvalue) {
+                    bool s_is_gap, bool* near_eigenvalue, bool try_detection) {
   return count_below(
       c, [&](double x, bool detection) { return src.count(c, x, detection); }, s, outward, step, detection_off,
-      s_is_gap, near_eigenvalue);
+      s_is_gap, near_eigenvalue, try_detection);
 }
 
 index_t count_below(Ctx& c, const std::function<Inertia(double, bool)>& count, double& s, double outward,
-                    double step, bool* detection_off, bool s_is_gap, bool* near_eigenvalue) {
-  if (near_eigenvalue) *near_eigenvalue = false;
+                    double step, bool* detection_off, bool s_is_gap, bool* near_eigenvalue, bool try_detection) {
+  if (near_eigenvalue) *near_eigenvalue = !try_detection;
   for (int tries = 0; tries < 8; ++tries) {
     for (const bool detection : {true, false}) {
+      if (detection && !try_detection) continue;
       if (!detection && tries == 0 && !s_is_gap) s += outward * 0.1 * step;
       const Inertia in = count(s, detection);
       if (in.valid) {
@@ -1276,7 +1278,7 @@ std::unique_ptr<SparseFactorization<T>> adaptive_analysis(Ctx& c, const FactorOp
   template bool try_refactorize_at<T>(Ctx&, SparseFactorization<T>&, double, bool);              \
   template class CountSource<T>;                                                                 \
   template index_t count_below<T>(Ctx&, CountSource<T>&, double&, double, double, bool*, bool,   \
-                                  bool*);                                                        \
+                                  bool*, bool);                                                        \
   template void analyze_within_budget<T>(Ctx&, SparseFactorization<T>&, const ShiftedPencil<T>&, \
                                          double, bool);                                          \
   template MumpsInputSize mumps_input_size<T>(const ShiftedPencil<T>&, ComplexForm);             \

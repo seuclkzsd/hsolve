@@ -81,7 +81,7 @@ EOF
 | `ordering`、`analysis`、`factorization` | 排序决策、符号分析与每次数值分解的统计 |
 | `memory_plan`、`memory_replan`、`precision_choice` | 内存规划与精度选择 |
 | `krylov_schur`、`lanczos`、`block_size_fit` | 每次 Krylov 运行的块宽、重启与收敛 |
-| `certificate_choice`、`certificate`、`count`、`randomized_check` | 证书方法的选择、每一轮的计数与结论 |
+| `certificate_choice`、`certificate`、`count`、`randomized_check` | 证书方法的选择、每一轮的计数与结论；`certificate` 的 `not_counted` 是没有计数的一端（那一端之外没有特征值），`counted_before` 表示沿用上一轮的计数，`nu_shift` 是 σ 处的分解给出的 σ 以下特征值个数（−1：没有） |
 | `certificate_window_tightened`、`rerun_deflation` | 窗口缺数远超 k 时收窄窗口重做该轮；收缩重跑所用的基（列数、选中的对数、其中达标而被收缩的对数） |
 | `slicing_model`、`slice`、`slices` | 谱切片的规划与每一片 |
 | `null_space_probe`、`edge_run`、`radius_search`、`count_inferred` | 零带旁的 nearest：σ 近旁有无零空间的试探、零带边界处的短运行、窗口半径的搜索（首个半径、计数的半径个数、窗口内的个数）、由两侧相等的计数推得的计数 |

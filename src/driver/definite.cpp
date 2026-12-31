@@ -620,10 +620,12 @@ inline std::string short_window(double r) {
 template <class T>
 std::vector<double> b_diagonal(const ShiftedPencil<T>& pencil) {
   std::vector<double> diag(static_cast<std::size_t>(pencil.order()), 1.0);
-  if (const CsrMatrix<T>* b = pencil.b())
+  if (const CsrMatrix<T>* b = pencil.b()) {
+#pragma omp parallel for schedule(static)
     for (index_t i = 0; i < pencil.order(); ++i)
       for (index_t q = b->rowptr[i]; q < b->rowptr[i + 1]; ++q)
         if (b->colind[q] == i) diag[static_cast<std::size_t>(i)] = std::real(b->values[q]);
+  }
   return diag;
 }
 
@@ -690,6 +692,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
   if (k > n) HS_THROW(InvalidInput, "target.k = " << k << " exceeds the matrix order " << n);
 
   bool detection_off = false;
+  index_t nu_shift = -1;  // the eigenvalues below sigma by its factorization; -1: not known
   CertificateTimings timings;
   double sigma = t.sigma;
   const index_t nev = std::min<index_t>(n, k);
@@ -762,6 +765,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     const FactorStats before_factor = fac.stats();
     sigma = factorize_near(c, fac, t.sigma, scale, detection_off);
     rep.sigma_used = sigma;
+    if (!detection_off && !inexact_factor(fac.options()) && fac.inertia().valid) nu_shift = fac.inertia().neg;
     const FactorStats& fs = fac.stats();
     if (fs.factorizations > before_factor.factorizations)
       timings.factorize_s = (fs.factorize_s - before_factor.factorize_s) /
@@ -968,6 +972,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
   const std::vector<double> b_diag = want_cert ? b_diagonal(pencil) : std::vector<double>{};
   auto reach_beyond = [&](const Block<T>& blk, double lo, double hi) {
     double below = 0.0, above = 0.0;
+#pragma omp parallel for reduction(max : below, above) schedule(dynamic)
     for (index_t j = 0; j < blk.size(); ++j) {
       const double l = blk.lambda[static_cast<std::size_t>(j)];
       if (!(l >= lo && l <= hi)) continue;
@@ -977,6 +982,24 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       above = std::max(above, r - (hi - l));
     }
     return std::make_pair(below, above);
+  };
+  // Where one end is not counted, the m pairs of [lo, hi] must prove that m eigenvalues lie in it.
+  // The reach of a single pair places one eigenvalue, which several pairs may share; for m of them
+  // it takes the norm of all their residuals (Kahan): with residuals r in one direction, m equal
+  // values stand for an eigenvalue sqrt(m) r away.
+  auto clear_together = [&](double lo, double hi) {
+    double first = kInf, last = -kInf, sum = 0.0;
+#pragma omp parallel for reduction(min : first) reduction(max : last) reduction(+ : sum) schedule(static)
+    for (index_t j = 0; j < run.all.size(); ++j) {
+      const double l = run.all.lambda[static_cast<std::size_t>(j)];
+      if (!(l >= lo && l <= hi)) continue;
+      const double r = residual_reach(n, run.all.x.col(j), run.all.ax.col(j), run.all.bx.col(j), l, b_diag);
+      first = std::min(first, l);
+      last = std::max(last, l);
+      sum += std::isfinite(r) ? r * r : kInf;
+    }
+    const double r = std::sqrt(sum);
+    return first - r > lo && last + r < hi;
   };
   bool placed = true;  // false: the counts agree, but pairs may belong to eigenvalues beyond an end
   // The reach beyond the ends within which counts showed nothing, and where the last exact counts
@@ -988,6 +1011,15 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
   // (one count asked for 1041 more pairs where k = 11, results/p34_measurements.md). After such a
   // count the round is redone once on a window whose margin is at most the no-hint default.
   bool tighten_window = false;
+  // The window of the last exact counts. A rerun changes the pairs, not the number of eigenvalues
+  // there: it is not counted again if it still reaches as far as the pairs do and as many pairs as
+  // it has eigenvalues are now found in it. (An export needs the factors of the last round's ends.)
+  struct {
+    bool valid = false;
+    double a = 0.0, b = 0.0;
+    index_t nu_a = 0, nu_b = 0;
+    bool open_below = false, open_above = false;
+  } counted;
   for (int round = 0; want_cert && round < 3; ++round) {
     placed = true;
     cleared = {0.0, 0.0};
@@ -1008,10 +1040,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     double a_end = push_out(t.sigma - r, -1.0);
     double b_end = push_out(t.sigma + r, +1.0);
     if (zero_tol >= 0 && a_end <= zero_tol && b_end >= -zero_tol) return hand_over();  // window meets the band
-    const auto unplaced = [&](const Block<T>& blk) {
-      const auto [below, above] = reach_beyond(blk, a_end, b_end);
-      return below > 0.0 || above > 0.0;
-    };
+    const auto [reach_a, reach_b] = reach_beyond(run.all, a_end, b_end);
     index_t missing = 0;         // pairs the rerun has to find
     index_t window_missing = 0;  // eigenvalues the check finds missing in the window
     std::string rerun_warning;   // issued once the round is not redone on a tightened window
@@ -1036,7 +1065,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       return short_by;
     };
     const RoundPairs<T> pairs{run.all, &sel, select_nearest(run.all.lambda, t.sigma, k, zero_tol, zd)};
-    const CheckOutcome quick = unplaced(run.all)
+    const CheckOutcome quick = reach_a > 0.0 || reach_b > 0.0
                                    ? CheckOutcome{}  // the exact counts decide
                                    : fast.check({t.sigma, r, a_end, b_end}, pairs, round);
     if (quick.verdict == CheckOutcome::Verdict::Passed) {
@@ -1053,11 +1082,60 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       // second analysis; a window it counted to check single counts is not counted again).
       index_t nu_a = 0, nu_b = 0;
       bool off_a = false, off_b = false;
-      bool on_certifier = false;
+      bool on_certifier = false, a_checked = false;
       const index_t helper_counts = c.rep.parallel.helper_counts;
+      // A window made for these pairs ends between the last selected pair and the next one found,
+      // and its counts tell which is nearer. In an older window that holds both, their values must:
+      // farther apart than their residuals reach. Copies (closer than `tiny`) are equally near.
+      const auto ranks_certain = [&](double lo, double hi) {
+        const auto far = [&](const Block<T>& blk, index_t j, double dir) {
+          const double l = blk.lambda[static_cast<std::size_t>(j)];
+          return std::abs(l - t.sigma) + dir * residual_reach(n, blk.x.col(j), blk.ax.col(j), blk.bx.col(j), l, b_diag);
+        };
+        double last = 0.0;
+        for (index_t j = 0; j < sel.size(); ++j) last = std::max(last, far(sel, j, 1.0));
+        for (index_t j = 0; j < run.all.size(); ++j) {
+          const double l = run.all.lambda[static_cast<std::size_t>(j)];
+          if (l >= lo && l <= hi && std::abs(l - t.sigma) > r + tiny && !(far(run.all, j, -1.0) > last)) return false;
+        }
+        return true;
+      };
+      const auto complete = [&] {
+        if (!(counted.valid && counted.a <= t.sigma - r && counted.b >= t.sigma + r)) return false;
+        const auto inside = [&](double l) { return l >= counted.a && l <= counted.b; };
+        index_t accurate = 0;
+        for (index_t j : converged_columns(run.all, n2a, n2b, cfg.tol))
+          accurate += inside(run.all.lambda[static_cast<std::size_t>(j)]) ? 1 : 0;
+        if (accurate != counted.nu_b - counted.nu_a || found_in(counted.a, counted.b) != accurate) return false;
+        const auto [below, above] = reach_beyond(run.all, counted.a, counted.b);
+        return !(below > 0.0 || above > 0.0) &&
+               (!(counted.open_below || counted.open_above) || clear_together(counted.a, counted.b)) &&
+               ranks_certain(counted.a, counted.b);
+      };
+      const bool recount = !complete();
+      // No count at an end with nothing beyond it. nu(b) equal to the number of pairs found in
+      // [a, b] proves that nu(a) = 0: so many different eigenvalues lie above a. nu_shift, the
+      // number of eigenvalues below sigma, only tells when to expect that: all of them are found.
+      // Likewise above. One end is always counted; both are if a pair, or all of them together
+      // (clear_together), can reach beyond an end.
+      const bool try_open = recount && nu_shift >= 0 && c.helpers == nullptr;
+      bool open_below = try_open && !(reach_a > 0.0) && found_in(a_end, sigma) == nu_shift &&
+                              found_in(-kInf, sigma) == nu_shift && clear_together(a_end, b_end);
+      bool open_above = try_open && !open_below && !(reach_b > 0.0) &&
+                              found_in(sigma, b_end) == n - nu_shift && found_in(sigma, kInf) == n - nu_shift &&
+                              clear_together(a_end, b_end);
       try {
-        on_certifier = fast.exact_counts(a_end, b_end, nu_a, nu_b);
-        if (!on_certifier) {
+        if (!recount) {
+          a_end = counted.a;
+          b_end = counted.b;
+          nu_a = counted.nu_a;
+          nu_b = counted.nu_b;
+          open_below = counted.open_below;
+          open_above = counted.open_above;
+        } else {
+          on_certifier = !open_below && !open_above && fast.exact_counts(a_end, b_end, nu_a, nu_b);
+        }
+        if (recount && !on_certifier) {
           // The certifier's InertiaCounter (same pivot order) did not fit: neither would another.
           if (fast.counter_memory_failure())
             counts.avoid_counter(c, "the certifier's InertiaCounter on the same pivot order failed (" +
@@ -1065,16 +1143,40 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
           const double step = 1e-9 * std::max(scale, std::abs(t.sigma));
           // Multi-process solves: nu(a) and nu(b) on two helper processes at once (DESIGN §3.9);
           // otherwise both here, one after the other.
-          if (!concurrent_counts(c, counts, a_end, b_end, step, nu_a, nu_b, timings.factorize_s,
+          if (open_below || open_above ||
+              !concurrent_counts(c, counts, a_end, b_end, step, nu_a, nu_b, timings.factorize_s,
                                  &off_a, &off_b)) {
+            // K(sigma) was flagged for two or more eigenvalues close to sigma (detection_off): so
+            // will be a K(s) with an eigenvalue as close as the second of those. Not where K(sigma)
+            // was factorized in single precision or with BLR, whose threshold is far coarser than
+            // that of these counts, nor for one eigenvalue near a sigma that may not move.
+            double flagged = 0.0;
+            if (detection_off && !inexact_factor(fac.options()) && cfg.max_shift_retries > 0) {
+              std::vector<double> d{kInf, kInf};
+              for (double l : run.all.lambda) d.push_back(std::abs(l - sigma));
+              std::nth_element(d.begin(), d.begin() + 1, d.end());
+              if (std::isfinite(d[1])) flagged = d[1];
+            }
+            const auto unflagged = [&](double s) {
+              double d = kInf;
+              for (double l : run.all.lambda) d = std::min(d, std::abs(l - s));
+              return flagged == 0.0 || !(d <= flagged);
+            };
             bool near_a = false, near_b = false;
-            nu_a = count_below(c, counts, a_end, -1.0, step, &off_a, /*s_is_gap=*/true, &near_a);
+            if (!open_below) {
+              nu_a = count_below(c, counts, a_end, -1.0, step, &off_a, /*s_is_gap=*/true, &near_a, unflagged(a_end));
+              if (off_a) {  // checked while its factors are held
+                at_a = check_count(c, pencil, fac, a_end, nu_a);
+                a_checked = true;
+              }
+            }
             if (c.claim) {
               c.claim->restart();
-              c.claim->keep(c, fac, a_end);
+              if (!open_below) c.claim->keep(c, fac, a_end);
             }
-            nu_b = count_below(c, counts, b_end, +1.0, step, &off_b, /*s_is_gap=*/true, &near_b);
-            claimed = {{a_end, nu_a, near_a}, {b_end, nu_b, near_b}};
+            if (open_above) nu_b = n;
+            else nu_b = count_below(c, counts, b_end, +1.0, step, &off_b, /*s_is_gap=*/true, &near_b, unflagged(b_end));
+            claimed = {{open_below ? -kInf : a_end, nu_a, near_a}, {open_above ? kInf : b_end, nu_b, near_b}};
           }
         }
         const auto checked = [&](double s, bool off, index_t nu) {
@@ -1082,10 +1184,13 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
                      ? check_count(c, pencil, fac, s, nu)
                      : CheckedCount{true, nu, 0.0};
         };
-        at_b = checked(b_end, off_b, nu_b);  // first: its factors may still be held
-        at_a = checked(a_end, off_a, nu_a);
+        if (recount) {  // b first: its factors may still be held
+          at_b = open_above ? CheckedCount{true, n, 0.0} : checked(b_end, off_b, nu_b);
+          if (!a_checked) at_a = open_below ? CheckedCount{true, 0, 0.0} : checked(a_end, off_a, nu_a);
+        }
         claimed.lower.nu = nu_a = at_a.nu;
         claimed.upper.nu = nu_b = at_b.nu;
+        counted = {c.claim == nullptr && c.helpers == nullptr && at_a.certain && at_b.certain, a_end, b_end, nu_a, nu_b, open_below, open_above};
       } catch (const CountFailure& e) {
         const index_t found = found_in(a_end, b_end);
         fast.record_not_completed(a_end, b_end, found, e.what());
@@ -1105,19 +1210,23 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       const index_t found = found_in(a_end, b_end);
       cert.count_found = found;
       cert.passed = cert.count_inertia == cert.count_found;  // the window stays clear of the zero band
-      if (c.claim && cert.passed) c.claim->keep(c, fac, b_end);
+      if (c.claim && cert.passed && !open_above) c.claim->keep(c, fac, b_end);
       if (cert.passed) {
         auto [below, above] = reach_beyond(run.all, a_end, b_end);
         const auto [sel_below, sel_above] = reach_beyond(sel, a_end, b_end);
         below = std::max(below, sel_below);
         above = std::max(above, sel_above);
         // Beyond an end the pairs reach over: a count shows whether an eigenvalue lies there.
+        // At an end that was not counted, the count is made now.
         const auto clear = [&](double end, double dir, double reach, index_t nu) {
-          if (!(reach > 0.0) || nu == (dir < 0 ? 0 : n)) return true;
+          const bool counted = !(dir < 0 ? open_below : open_above);
+          if (!(reach > 0.0) || (counted && nu == (dir < 0 ? 0 : n))) return true;
           if (!std::isfinite(reach)) return false;
-          double s = end + dir * reach;
+          const double at = counted ? end + dir * reach : end;
+          double s = at;
           try {
-            return count_below(c, counts, s, dir, std::min(reach, 1e-9 * scale), nullptr) == nu;
+            return count_below(c, counts, s, dir, std::min(reach, 1e-9 * scale), nullptr) == nu &&
+                   (counted || s == at);
           } catch (const Error& e) {
             if (e.code() == Error::Code::Internal) throw;
             return false;
@@ -1138,15 +1247,23 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
         cleared = {below, above};
       }
       const index_t by_helpers = c.rep.parallel.helper_counts - helper_counts;
-      counted_by = count_sources(by_helpers, on_certifier || counts.uses_counter());
+      if (recount) counted_by = count_sources(by_helpers, on_certifier || counts.uses_counter());
       fast.record_exact(counted_by);
+      if (open_below || open_above)
+        cert.statement +=
+            !cert.passed ? (open_below ? "; nu(a) not counted, 0 assumed" : "; nu(b) not counted, n assumed")
+            : open_below ? "; nu(a) = 0 because nu(b) pairs are found, all above a"
+                         : "; nu(b) = n because n - nu(a) pairs are found, all below b";
       if (by_helpers > 0)
         cert.statement += "; " + std::to_string(by_helpers) + " of the 2 counts made by helper processes (their "
                           "InertiaCounters on the leader's pivot order)";
       event(c, "certificate", {{"round", static_cast<std::int64_t>(round)}, {"lower", a_end}, {"upper", b_end},
                                {"count_inertia", static_cast<std::int64_t>(cert.count_inertia)},
                                {"count_found", static_cast<std::int64_t>(found)}, {"passed", cert.passed},
-                               {"short_by", static_cast<std::int64_t>(short_by)}});
+                               {"short_by", static_cast<std::int64_t>(short_by)},
+                               {"nu_shift", static_cast<std::int64_t>(nu_shift)},
+                               {"not_counted", std::string(open_below ? "lower" : open_above ? "upper" : "")},
+                               {"counted_before", !recount}});
       if (!placed && (short_by == 0 || round == 2)) break;  // solved again by windows
       if (!(at_a.certain && at_b.certain)) {
         cert.passed = false;
@@ -1169,6 +1286,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     // rounds after); no vector changes and no rerun is spent.
     if (!tighten_window && window_missing > std::max<index_t>(k, 1)) {
       tighten_window = true;
+      counted.valid = false;
       event(c, "certificate_window_tightened", {{"round", static_cast<std::int64_t>(round)},
                                                 {"missing", static_cast<std::int64_t>(window_missing)},
                                                 {"requested", static_cast<std::int64_t>(k)}});

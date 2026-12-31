@@ -131,7 +131,8 @@ data/refs/<name>/ref.json        {"kind","note","count","complete","window"}
 - `inertia_check`：off 关闭 nearest 的证书；interval / smallest / largest 本身由惯性计数构成，off 被
   忽略（告警）。
 - `certificate`（P5）：nearest 目标（HEP/GHEP）的完备性检验方法，DESIGN §3.6-8。
-  - `exact`（默认）：证书窗口两端的双精度 Sylvester 计数（P4 的惯性证书）。
+  - `exact`（默认）：证书窗口两端的双精度 Sylvester 计数（P4 的惯性证书）；一端之外没有特征值时只数另一端（`statement` 写明，
+    DESIGN §3.6-8）。
   - `randomized`：在 σ 处已持有的分解上做随机排除检验（块 Lanczos，失败概率上界 `certificate_delta`）；
     不能下结论（谱隙太窄、计划超出内存预算）时改用精确计数。只在 B 的 κ 有证明时运行：B = I、对角 B、对角占优 B，
     或（P8）不完全 Cholesky + Gershgorin 能证明 κ 的一般 HPD B（DESIGN §3.5b）；证明不了的一般 B 的 κ 只能估计，
@@ -493,7 +494,8 @@ MPI 实现负责（同一节点内通常为共享内存），hsolve 自身不建
   （LDLᴴ，`.ldl` 的数值类型 2），`negatives` 就是位移以下的特征值个数；链接的 MUMPS 没有厄密分解或 `--gpu on` 时以 2n 阶
   实形式分解（类型 0、变量 1），`negatives` 是个数的两倍。
 - 开放的一端为 `{"shift": null}`，窗口在那一侧没有别的特征值。`complex` 表示矩阵含非零虚部。
-- `smallest` / `largest` 的窗口在外侧开放；零带旁的 `nearest` 由相等的计数推得某一侧没有更远的特征值时，那一侧也开放。
+- `smallest` / `largest` 的窗口在外侧开放；`nearest` 的某一侧没有更远的特征值时（σ 在谱的最低或最高几个特征值旁而没有数那一端，
+  或零带旁由相等的计数推得），那一侧也开放。
   目标的末尾落在数值相等的大簇里时（DESIGN §3.6-9 的部分簇），窗口止于簇的前面，簇里返回的对仍在 npy 文件中、但不在窗口内，
   `note` 写明；`count` 只计窗口内的，此时少于 npy 中的对数。
 - 零带（`zero_filter_tol`）把窗口分成两段且带内有特征值时，写成两个声明 `window1/`、`window2/`，各有自己的 `claim.json` 与

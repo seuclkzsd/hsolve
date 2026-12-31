@@ -597,9 +597,11 @@ TEST(CertintFixExact, ExactPathKeepsItsP4Invariants) {
       for (std::size_t i = 0; i + 1 < rounds.size(); ++i)
         EXPECT_GT(rounds[i]["count_inertia"].get<int>(), rounds[i]["count_found"].get<int>()) << i;
       EXPECT_TRUE(rounds.back()["passed"].get<bool>());
-      // K(sigma), K(a), K(b) per round on the main object, K(sigma) again per rerun: 3 per round;
-      // on the counter only K(sigma) and its refactorization per rerun: 1 per round.
-      EXPECT_EQ(r.factor_stats.factorizations, (on ? 1 : 3) * static_cast<index_t>(rounds.size())) << drop << on;
+      // K(sigma) and its refactorization per rerun: 1 per round; on the main object also K(a) and
+      // K(b) of each round that counts.
+      const auto counting = std::count_if(rounds.begin(), rounds.end(),
+                                          [](const auto& e) { return !e["counted_before"].template get<bool>(); });
+      EXPECT_EQ(r.factor_stats.factorizations, static_cast<index_t>(rounds.size()) + (on ? 0 : 2 * counting)) << drop << on;
       for (const char* fast : {"certificate_choice", "randomized_check", "single_counts", "certifier_double_counts"})
         EXPECT_TRUE(events(path, fast).empty()) << fast;
       expect_same_set(sol[on].eigenvalues, nearest(w, 1.02, 10), 1e-10);
