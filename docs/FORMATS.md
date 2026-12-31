@@ -83,7 +83,7 @@ data/refs/<name>/ref.json        {"kind","note","count","complete","window"}
   `ordering ∈ {−1, 0, 2..7, 10}`；interval 需 `lower < upper`，其它模式 `k ≥ 1`。
 - `value_tol`（默认 1e-6）：B 正定时，每个返回的特征值允许有多大的已证明误差，以它自己的大小为单位（`nearest` 至少为
   |σ|）。与零分不开的值（§3 的 `zero_values`）只要求误差不超过 `verdict.zero_unit`，或连同值不超过它的 100 倍（见 §3）。证明不了这么准时 `success = false`，`verdict`（§3）给出理由
-  `ACC`。它与 `tol`（后向误差，以 ‖A‖ 为单位）不同：谱中有极大的特征值时，
+  `ACC`（`certificate = off` 时不检查）。它与 `tol`（后向误差，以 ‖A‖ 为单位）不同：谱中有极大的特征值时，
   后向误差很小的特征值仍可能全错。只需要较粗的值时可以放宽，例如 `1e-3`。
 - `memory_budget_gb`（P7）：`"auto"`（默认；`0` 同义，`config_to_json` 写作 `"auto"`）= 由进程的最小
   内存上限 L 推出：max(0.5, min(0.85·L, L − 1)) GiB；L 取内存 cgroup（v2 `memory.max`、v1
@@ -93,7 +93,8 @@ data/refs/<name>/ref.json        {"kind","note","count","complete","window"}
   外存 / 拒绝（OutOfMemoryBudget，未分配），以及 Krylov 块宽与切片大小（DESIGN §3.6-3）；报告
   `memory` 记录结果与来源（§3）。自动预算按 L 所限的量计：RLIMIT_AS 为地址空间、RLIMIT_DATA 为 VmData，
   其余为常驻内存；地址空间 / VmData 上限先扣除进程已预留而未使用的部分 R（BLAS 缓冲、malloc arena、
-  线程栈），预算 = R + max(0.5, min(0.85·(L − R), L − R − 1))。数值预算指常驻内存。
+  线程栈），预算 = R + max(0.5, min(0.85·(L − R), L − R − 1))。数值预算指常驻内存。B 正定时对结果的判定另需约 32·m² 字节
+  （m：找到的对数；复数 48·m²），不计入预算；m 与 n 相当时请留出余量，或把区间分成几段。
 - `factor_precision`（P7）：`double`（默认）；`single` = 单精度因子（因子内存 0.51–0.67 倍）、每次算子
   apply 双精度修正，更慢；运行受检查（修正须收敛、单精度因子关检测后不得奇异、结果须被接受），否则以双精度
   同一主元顺序重解，不会返回错误结果；`auto` = 双精度因子在预算内放不进内存而单精度放得进时才用单精度
@@ -204,8 +205,8 @@ FP64 cuBLAS 卸载到 GPU，CUDA 库运行时加载；默认 off，auto 只在�
 （→ `subspace_bound`）、`--export-certificate DIR`（→ `export_certificate`，§6）、`--secure`（→ `secure = true`，§5）；
 另有 `--log FILE`（JSON-lines 事件日志；P7 起每条记录带进程当时的 `rss_mb` 与峰值 `peak_rss_mb`，以及地址
 空间 `vm_mb`（VmSize）与其峰值 `peak_vm_mb`（VmPeak））、`-v/--verbose`、`-q/--quiet`、`--version`。stdout
-摘要的证书行注明方法（计数时为窗口、两个计数与结论；随机检验时为找到数、结论与失败概率）。退出码：0 = 全部达标
-（且证书通过），1 = 完成但未达标（或要求了导出证书而没有写成，§6），2 = 错误。
+摘要的证书行注明方法（计数时为窗口、两个计数与结论；随机检验时为找到数、结论与失败概率）。退出码：0 = `success`
+（每对合格，且 B 正定时证明了所求的都已返回，见 [VERDICT](VERDICT.md)），1 = 完成但 `success = false`（或要求了导出证书而没有写成，§6），2 = 错误。
 
 ## 3. 求解结果目录（`hsolve --out DIR`，scipy 基线同格式）
 
@@ -346,7 +347,7 @@ seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[
   - `lower / upper / pairs`：区间 [lower, upper] 内、零带以外的特征值恰好是找到的 `pairs` 个对（含未返回的）；±∞ 为 null，
     没有这样的区间时两者都为 null，`pairs = 0`。
   - `zero_band`：null，或 `{lower, upper, count, error}`：实际略去的零带，其中数出 `count` 个特征值；离端点 2·`error` 以内的特征
-    值可能属于另一侧。
+    值可能属于另一侧。有对的 `value_error` 伸进零带时，`count` 与 `pairs` 之间可能差这几个，两者之和不受影响。
   - `count_error`：窗口端点处计数的误差，折算为位移的移动；`doubt`：没有返回的特征值最多可能比返回的近多少（interval：最多在
     区间内多深处），负数表示还有余量。
   - `accuracy`：能与零分开的值中，`value_error` 与值的大小（`nearest` 至少为 |σ|）之比的最大值；误差没有证明时
@@ -354,7 +355,7 @@ seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[
     （装配出来的矩阵的零模）而它又没有准到 `value_tol`。它们不计入 `accuracy`，只要求误差不超过 `zero_unit`（后一种连同值不超过它的 100 倍）：1e-12 乘各行
     maxⱼ|aᵢⱼ|/√(bᵢᵢbⱼⱼ) 的中位数（[VERDICT](VERDICT.md)）。
   - `b_bound`、`b_bound_source`：所用的 θ，B ≥ θ·diag(B)，及其来源（`identity`、`diagonal`、`dominance`、`gershgorin`、
-    `incomplete_cholesky`、`inertia_count`；`estimate` 与 `none` 不是证明，此时有理由 `WEIGHT`）。
+    `incomplete_cholesky`、`inertia_count`；`estimate` 与 `none` 不是证明，此时有理由 `WEIGHT`，`certificate = off` 时除外）。
   - `reasons`：不成功的理由（`success = true` 时为空）：
 
     | 理由 | 含义 |
@@ -508,8 +509,10 @@ fail。每个测例的矩阵与范数只读 / 估计一次；无可比参考且�
 **写入的文件**：`--out` 目录中的 `eigenvalues.npy`、`eigenvectors.npy`、`complex_eigenvalues.npy` /
 `complex_eigenvectors.npy`（仅 GHIEP 有复特征值时；否则删除旧文件）与 `report.json`；`--log` 文件（`hsolve-mpi` 的 helper
 写 `<log>.rank<r>`）；因子走外存时 MUMPS 的外存文件（目录：MUMPS 的环境变量 `MUMPS_OOC_TMPDIR`，未设时为 MUMPS 的默认
-目录，MUMPS 释放实例时删除）。只在显式设置时：`HS_BLAS_PROFILE=<文件>`（BLAS 调用剖析）、`HS_GPU_REPORT=<文件>`（GPU 卸载报告）。
-设了 `export_certificate` 时该目录中的文件（§6），Python 接口也一样；除此之外 Python 接口不写任何文件。
+目录，MUMPS 释放实例时删除）。只在显式设置时：`HS_BLAS_PROFILE=<文件>`（BLAS 调用剖析）、`HS_GPU_REPORT=<文件>`（GPU 卸载报告）、
+`HS_VERDICT_LOG=<文件>`（每次求解追加一行判定的依据，含特征值）；同时设 `HS_VERDICT_DUMP=<目录>` 时，n ≤ 5000 而不成功的问题把
+A、B、特征值与特征向量完整写入该目录。这两项不看 `secure`，Python 接口也一样。
+设了 `export_certificate` 时该目录中的文件（§6），Python 接口也一样；除上述各项之外 Python 接口不写任何文件。
 
 **启动的进程**：`hsolve` 与 Python 接口不启动子进程（只有 OpenMP 线程；`--gpu auto|on` 时在进程内 `dlopen` CUDA
 runtime / cuBLAS，`HS_CUDA_LIBDIR` 可指定目录）。`hsolve-mpirun` 启动 `mpiexec`（`--mpiexec`、`$MPIEXEC` 或 PATH 中的）
@@ -519,7 +522,7 @@ runtime / cuBLAS，`HS_CUDA_LIBDIR` 可指定目录）。`hsolve-mpirun` 启动 
 **读取的环境变量**：
 - 资源：`HSOLVE_MEMORY_LIMIT_GB`（调用方声明的内存上限，§2）；OpenMP / OpenBLAS 的标准变量（如 `OMP_NUM_THREADS`）。
 - 诊断与实验开关（默认均未设置）：`HS_KERNELS_NO_AVX512`、`HS_BLAS_ROUTE`、`HS_BLAS_NO_AVX512`、`HS_BLAS_NO_AVX2`、
-  `HS_BLAS_PROFILE`、`HS_MUMPS_BLOCKING`、`HS_GPU`、`HS_GPU_OPTS`、`HS_GPU_REPORT`、`HS_CUDA_LIBDIR`（`docs/BLAS.md`、
+  `HS_BLAS_PROFILE`、`HS_MUMPS_BLOCKING`、`HS_GPU`、`HS_GPU_OPTS`、`HS_GPU_REPORT`、`HS_CUDA_LIBDIR`、`HS_VERDICT_LOG`、`HS_VERDICT_DUMP`（`docs/BLAS.md`、
   `docs/DESIGN.md` §3.8、§3.10）。
 - `hsolve-mpirun`：`MPIEXEC`、`HSOLVE`、`HSOLVE_MPI`、`HS_REF_ENV`，并向各 rank 导出 `HSOLVE_MPIRUN_PLAN`、
   `HSOLVE_MPIRUN_EXE`、`HSOLVE_MPIRUN_INTERLEAVE`。

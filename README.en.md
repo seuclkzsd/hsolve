@@ -242,7 +242,7 @@ hsolve won the First Prize at the 2026 Shanghai Open Source Software Application
   ([CHANGELOG](CHANGELOG.md), in Chinese).
 - Beside huge eigenvalues (penalty terms of about 1e14 |σ| and more) the rounding of a factorization is as large as the
   distances of the eigenvalues from σ. hsolve corrects the values and makes some more factorizations; where it still cannot
-  prove that every value is right to `value_tol` and that none of the k nearest is missing, it reports `success = false`
+  prove that every value is right to `value_tol` (except values that cannot be told from zero) and that none of the k nearest is missing, it reports `success = false`
   ([what this means](docs/VERDICT.md), in Chinese). It solves all of 4500 small random problems (n = 35–89, penalties of
   6e11 to 1e18 |σ|, median 2e14); 1.2.0 gave a wrong result and reported success in 68 of them. Eliminating the
   constrained unknowns avoids it altogether. Where a warning or the certificate's `note` says that the eigenvalues in a range are numerically

@@ -84,7 +84,7 @@ EOF
 | 错误 `out_of_memory_budget` | 预测的分解内存超过预算（尚未分配） | 提高 `--memory-budget-gb`，或 `--precision auto`；报错信息给出估计值 |
 | 错误 `not_hermitian` | 矩阵不厄密（例如复对称的 PML） | 检查装配；hsolve 不求解非厄密问题（见[路线图](../../ROADMAP.md)的「不做什么」） |
 | 错误 `unsupported` | B 不定时请求了区间或两端目标 | 改用若干个 σ 的「最近 k 个」目标 |
-| B 正定，却按 B 不定求解（报告的 `problem` 为 `generalized_indefinite`，没有证书），`success = false`，理由 `BSIGN` | B 按对角缩放后的条件数超过约 1e10 时，舍入误差之内看不出它是否正定 | 在配置中写 `"problem": "generalized_definite"`（此时不再检验 B）；或改善网格、单位，使 B 不那么病态 |
+| B 正定，却按 B 不定求解（报告的 `problem` 为 `generalized_indefinite`，没有证书），`success = false`，理由 `BSIGN` | B 按对角缩放后的条件数超过约 1e10 时，舍入误差之内看不出它是否正定 | 在配置中写 `"problem": "generalized_definite"`（B 的下界仍须证明，否则理由为 `WEIGHT`）；或改善网格、单位，使 B 不那么病态 |
 | 设了 `zero_filter_tol = 0`，告警说零带被放宽 | A 奇异，零带放宽到约 ±1e-11·scale；谱中有极大特征值时，里面可能有很小而非零的特征值 | 看告警中的个数；需要它们时关闭零带（< 0），或缩小极大的特征值（[FORMATS](../FORMATS.md) §2） |
 | σ 恰在重特征值上，求解比 σ 稍偏时慢 | 在那里分解只分得出这几个副本，其余的对要由收缩重跑补上：k 多于重数时算子作用约为 2–4 倍，分解多约 4 次 | 把 σ 移开与邻近特征值间距的百分之几 |
 | 证书多次收缩重跑、迭代时间长 | 目标窗口边缘有重特征值或密集簇 | 正常现象：证书正在补齐副本；`slices[].reruns` 与日志的 `certificate` 事件记录了每一轮 |

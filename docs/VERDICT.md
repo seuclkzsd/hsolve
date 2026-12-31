@@ -77,7 +77,7 @@
   处分解的误差（减完不剩时改用计数）。
 - 程序和它所用的库没有错。要不依赖这一条，把证书导出（`--export-certificate`，[FORMATS](FORMATS.md) §6），用别的程序检验。
 
-B 的下界不能证明时没有 `success`（理由 `WEIGHT`）；看不出 B 是正定还是不定时也没有（`BSIGN`）。
+B 的下界不能证明时没有 `success`（理由 `WEIGHT`；`certificate = off` 时不检查）；看不出 B 是正定还是不定时也没有（`BSIGN`）。
 
 ## 不能证明时做什么
 
@@ -90,5 +90,7 @@ B 的下界不能证明时没有 `success`（理由 `WEIGHT`）；看不出 B �
 
 ## 没有计数的情形
 
-- `certificate = off`（只对 `nearest`）：`success` 只说返回的对合格，不说有没有更近的；`passed = false`，`status = "not_counted"`。
+- `certificate = off`（或 `inertia_check = off`；只对 `nearest`）：`success` 只说返回了 k 对、后向误差不超过 `tol`、向量 B-正交归一；
+  不检查 `value_tol`（没有 `ACC`），也不要求 B 的下界有证明（没有 `WEIGHT`），不说有没有更近的。值有多准看 `pairs[].value_error`
+  （null：没有证明）。`passed = false`，`status = "not_counted"`。
 - B 不定（波导）：特征值个数不能由惯性得出，没有证书，也没有 `verdict`；`success` 只说返回的对后向误差达标。
