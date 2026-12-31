@@ -499,13 +499,22 @@ TEST(DriverSweepReport, JsonOnlyInASweep) {
 TEST(DriverSweepMemory, DoesNotGrow) {
   hs::Sweep<double> sweep;
   std::int64_t early = std::numeric_limits<std::int64_t>::max(), late = early;
-  for (int i = 0; i < 100; ++i) {
+#ifdef __SANITIZE_ADDRESS__
+  const int most = 100;  // it keeps freed memory, so the resident size says nothing; its own leak check does
+#else
+  const int most = 400;
+#endif
+  // The allocator returns memory at irregular times: without a leak 20 solves can lie 17 MB above 20 others.
+  // That passes; a leak grows on, and is above the bound however long one goes on.
+  for (int i = 0; i < 100 || (late - early >= 8 << 20 && i < most); ++i) {
     const auto got = sweep.solve(box<double>(60, 55, 1.0 + 0.01 * (i % 60)), nullptr, nearest(0.5, 6));
     ASSERT_TRUE(got.report.success);
     if (i >= 10 && i < 30) early = std::min(early, hs::current_rss_bytes());
     if (i >= 80) late = std::min(late, hs::current_rss_bytes());
   }
+#ifndef __SANITIZE_ADDRESS__
   EXPECT_LT(late - early, 8 << 20);
+#endif
 }
 
 }  // namespace
