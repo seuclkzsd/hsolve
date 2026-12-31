@@ -212,6 +212,10 @@ SolverConfig parse_config(const std::string& json_text, const SolverConfig& base
       if (!v.is_boolean()) HS_THROW(InvalidInput, "config: 'inexact_fault_reject' must be true/false");
       c.inexact_fault_reject = v.get<bool>();
     }
+    else if (key == "sweep_fault_reject") {
+      if (!v.is_boolean()) HS_THROW(InvalidInput, "config: 'sweep_fault_reject' must be true/false");
+      c.sweep_fault_reject = v.get<bool>();
+    }
     else if (key == "certificate_fault_count") c.certificate_fault_count = get_integer<index_t>(v, k);
     else if (key == "structure_candidates") c.structure_candidates = auto_or_off(v, k);
     else if (key == "subspace_bound") c.subspace_bound = enum_parse<Toggle>(v, k);
@@ -286,6 +290,7 @@ std::string config_to_json(const SolverConfig& c, int indent) {
             {"certificate_delta", c.certificate_delta},
             {"certificate_fault_drop", c.certificate_fault_drop},
             {"inexact_fault_reject", c.inexact_fault_reject},
+            {"sweep_fault_reject", c.sweep_fault_reject},
             {"certificate_fault_count", c.certificate_fault_count},
             // config.json takes off | auto; On, which the C++ API accepts as Auto, is written as
             // "auto" so that the document parses again (the helpers of a multi-process solve).
@@ -428,6 +433,15 @@ std::string SolveReport::to_json(int indent) const {
             {"zero_modes_filtered", zero_modes_filtered},
             {"success", success},
             {"warnings", warnings}};
+  if (sweep.active)
+    j["sweep"] = {{"point", sweep.point},
+                  {"analysis_reused", sweep.analysis_reused},
+                  {"new_analysis", sweep.new_analysis},
+                  {"start_vectors", sweep.start_vectors},
+                  {"predicted_window", sweep.predicted_window},
+                  {"fallback", sweep.fallback},
+                  {"fallback_reason", sweep.fallback_reason},
+                  {"attempt_s", sweep.attempt_s}};
   if (certificate_export.requested) {
     const CertificateExportReport& e = certificate_export;
     json windows_j = json::array();

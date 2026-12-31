@@ -176,11 +176,15 @@ class HelpersOf : public Helpers {
 
 // ------------------------------------------------------------------------------ leader side
 
+template <class T>
+class SweepState;
+
 /// hs::solve with helper processes (nullptr: none - hs::solve itself). solver.cpp; called by
-/// hs::solve_parallel (src/parallel), whose HelpersOf talks to the helpers.
+/// hs::solve_parallel (src/parallel), whose HelpersOf talks to the helpers. sweep: what the points of
+/// a sweep share (sweep_state.hpp; hs::Sweep, src/sweep), not together with helpers.
 template <class T>
 Solution<T> solve_with_helpers(const CsrMatrix<T>& a, const CsrMatrix<T>* b, const SolverConfig& cfg, Logger* log,
-                               HelpersOf<T>* helpers);
+                               HelpersOf<T>* helpers, SweepState<T>* sweep = nullptr);
 
 template <class T>
 class CountSource;

@@ -90,6 +90,14 @@ struct FactorHeld {
 class ClaimExport;
 class Helpers;
 
+/// What a point of a sweep leaves for the next one: vectors for its start block, and the eigenvalues
+/// it saw beyond them (Ritz values; with the vectors they predict where the next ones are).
+template <class T>
+struct Neighbour {
+  DenseMatrix<T> vectors;
+  std::vector<double> beyond;
+};
+
 struct Ctx {
   const SolverConfig& cfg;
   Logger* log;
@@ -109,6 +117,10 @@ struct Ctx {
   std::vector<double> unreturned_lambda{};
   DenseMatrix<double> unreturned_real{};
   DenseMatrix<cplx> unreturned_complex{};
+  /// In a sweep (hs::Sweep) what a nearest target takes from the last point and leaves for the next
+  /// (the member of the solve's scalar type, neighbour<T>); else nullptr.
+  Neighbour<double>* neighbour_real = nullptr;
+  Neighbour<cplx>* neighbour_complex = nullptr;
   /// The definiteness proof of B (DESIGN §3.6-1), when it ran and proved B HPD: lambda_min of the
   /// Jacobi-scaled B is at least this (HpdProof::lower_bound); 0: no such proof. The subspace bound
   /// reuses it for lambda_min(B).
@@ -126,6 +138,14 @@ DenseMatrix<T>& unreturned_vectors(Ctx& c) {
     return c.unreturned_complex;
   else
     return c.unreturned_real;
+}
+
+template <class T>
+Neighbour<T>*& neighbour(Ctx& c) {
+  if constexpr (is_complex_v<T>)
+    return c.neighbour_complex;
+  else
+    return c.neighbour_real;
 }
 
 void warn(Ctx& c, const std::string& msg);
@@ -168,6 +188,14 @@ template <class T>
 void recompute_products(const CsrMatrix<T>& a, const CsrMatrix<T>* b, Block<T>& blk);
 template <class T>
 Block<T> take_columns(const Block<T>& src, const std::vector<index_t>& cols);
+/// Start block of q columns from the first nev columns of `vectors`: sums of them, each with a
+/// random part of `noise` times its norm - a run can only find what its start block has a part of.
+template <class T>
+DenseMatrix<T> start_block(const DenseMatrix<T>& vectors, index_t nev, index_t q, std::uint64_t seed,
+                           double noise);
+/// The random part where the vectors are those of a neighbouring problem (hs::Sweep). An eigenvector
+/// that is new in the window starts from it alone; the certificate decides whether it was found.
+constexpr double kSweepStartNoise = 1e-6;
 /// dst <- [dst src] (dst may be empty).
 template <class T>
 void append_columns(DenseMatrix<T>& dst, const DenseMatrix<T>& src);

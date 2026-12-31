@@ -483,6 +483,9 @@ class SparseFactorization {
   virtual FactorFile write_factors(const std::string& path) const;
 
   virtual const FactorStats& stats() const = 0;
+  /// Sets the counters and times of stats() to zero; what describes the analysis stays. For an
+  /// object that serves several solves (hs::Sweep).
+  virtual void restart_statistics() {}
   virtual const FactorOptions& options() const = 0;
   /// Order n of K (not of the embedding).
   virtual index_t order() const = 0;

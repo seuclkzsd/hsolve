@@ -25,6 +25,7 @@
 #include "hsolve/error.hpp"
 #include "hsolve/factor.hpp"
 #include "hsolve/util.hpp"
+#include "linalg/dense_ops.hpp"
 
 namespace hs::driver {
 
@@ -116,6 +117,27 @@ void append_columns(DenseMatrix<T>& dst, const DenseMatrix<T>& src) {
   if (dst.rows() == 0) dst.resize(n, 0);
   dst.resize_cols(c0 + src.cols());
   std::copy(src.data(), src.data() + n * src.cols(), dst.col(c0));
+}
+
+template <class T>
+DenseMatrix<T> start_block(const DenseMatrix<T>& vectors, index_t nev, index_t q, std::uint64_t seed,
+                           double noise) {
+  const index_t n = vectors.rows();
+  DenseMatrix<T> start(n, q), random(n, q);  // allocated here: nothing may throw in the loop
+#pragma omp parallel for schedule(static)
+  for (index_t j = 0; j < q; ++j) {
+    T* x = start.col(j);
+    std::fill(x, x + n, T(0));
+    for (index_t i = j; i < nev; i += q)
+      for (index_t r = 0; r < n; ++r) x[r] += vectors(r, i);
+    // From the far end of the streams: a run replaces dependent columns by the vectors of the
+    // streams 0, 1, ..., and one that is already in its basis would leave nothing.
+    T* y = random.col(j);
+    linalg::fill_random(y, n, seed, ~static_cast<std::uint64_t>(j));
+    const double weight = noise * linalg::norm2(n, x) / linalg::norm2(n, y);
+    for (index_t r = 0; r < n; ++r) x[r] += weight * y[r];
+  }
+  return start;
 }
 
 FactorOptions factor_options_from(const SolverConfig& cfg, double cap_mb) {
@@ -1272,6 +1294,8 @@ std::unique_ptr<SparseFactorization<T>> adaptive_analysis(Ctx& c, const FactorOp
   template void recompute_products<T>(const CsrMatrix<T>&, const CsrMatrix<T>*, Block<T>&);      \
   template Block<T> take_columns<T>(const Block<T>&, const std::vector<index_t>&);               \
   template void append_columns<T>(DenseMatrix<T>&, const DenseMatrix<T>&);                       \
+  template DenseMatrix<T> start_block<T>(const DenseMatrix<T>&, index_t, index_t, std::uint64_t, \
+                                         double);                                                \
   template double factorize_near<T>(Ctx&, SparseFactorization<T>&, double, double, bool&, bool,  \
                                     double);                                                     \
   template void refactorize_at<T>(Ctx&, SparseFactorization<T>&, double, bool);                  \

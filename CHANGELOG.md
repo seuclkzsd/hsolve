@@ -9,6 +9,16 @@
 
 ## [未发布]
 
+### 新增
+
+- 参数扫描 `hsolve.sweep(参数, matrices, ...)` 与 `hsolve.Sweep`（C++：`hs::Sweep`，`include/hsolve/sweep.hpp`）：一串模式
+  相同、数值不同的问题只做一次符号分析，前一点的特征向量混入后一点的起始块；每个点仍有完整的残差检查与自己的证书，失败的点
+  从头完整地重解一次。`sigma` 目标且 k ≤ 12 时还由前一点预测证书的窗口，每点两次分解而不是三次。`processes`、`threads` 可以
+  给定，或由 `processes="auto"` 选择。`report.json` 相应增加对象 `sweep`（仅在扫描中出现）。用法、限制与实测见
+  [docs/SWEEP.md](docs/SWEEP.md)。
+- `track=True`、`SweepResult.bands()` 与 `hsolve.follow_modes`：用 B 内积下的重叠跟踪各个模，回答场型相同、正在交换而分不清或
+  新出现；不影响结果与证书。例子：`examples/bands.py`，光子晶体的能带图。
+
 ### 变更
 
 - `nearest` 的精确证书少做一些分解，证明的内容不变：σ 在谱的最低（最高）几个特征值旁时，一端之外没有特征值，只数另一端；补算缺失

@@ -122,6 +122,7 @@ src/gpu      （P10，不属于 libhsolve，由 hook 使用）运行时加载的
              卸载到 GPU（FP64），模式 off | auto | on，默认 off；无 GPU 时为 CPU 路径（§3.10）
 src/parallel （P10，属于 libhsolve，无 MPI）多进程会话：hs::solve_parallel / serve、消息协议、driver::Helpers 的
              实现（RemoteHelpers）、线程传输（测试用）；位于 driver 之上，driver 只见接口（§3.9）
+src/sweep    （属于 libhsolve）参数扫描 hs::Sweep：同一模式的一串问题共用一次符号分析，位于 driver 之上（§3.11）
 src/mpi      （P10，不属于 libhsolve，HSOLVE_WITH_MPI）hs::Transport 的 MPI 实现；hsolve-mpi 可执行文件
 ```
 
@@ -1773,6 +1774,27 @@ factor（InertiaCounter）、sparse、linalg；不打印；固定种子与线程
   4–30 倍于数据量，且跨调用缓存注册在 MUMPS 释放、重用内存时不安全）；跨调用缓存 B 块（同一原因）；L0 层内的调用
   （单线程 35 GFlop/s 的调用可以卸载，但只有一个调用能用 GPU，收益估计 ≤ 2%）；回代（受带宽限制，因子不在 GPU 上）；
   SPRAL SSIDS 整体上 GPU（G1，`exp-gpu-ssids`：1e5 上 0.9–1.85×、回代更慢、1e6 上显存满）。
+
+### 3.11 sweep（`include/hsolve/sweep.hpp`、`src/sweep/`、`src/driver/sweep_state.*`；用法与实测 `docs/SWEEP.md`）
+- **接口**：`Sweep<T>::solve(A, B, cfg, log)` 解扫描的下一点，与 `hs::solve` 同一条路径（`driver::solve_with_helpers` 多一个参数
+  `SweepState`），报告的字段与 `success` 的含义相同，另有 `report.sweep`。
+- **沿用的只有两样**：MUMPS 的符号分析（主元顺序、内存计划），与前一点的特征向量。A、B 的值就地换到 `SweepState` 自己的矩阵里——
+  分析与 `ShiftedPencil` 引用它们的地址。每点都重新做：厄密检查、范数、B 的正定性、全部数值分解、两端的计数、残差、子空间界。
+- **何时重新分析**：阶数、A 或 B 的模式、问题类型、线程数（MUMPS 的 ICNTL(16) 须与分析时相同，否则 INFO(1) = −58）、排序等分解
+  选项有任何不同；导出证书；非精确因子与核外因子。实嵌入在分析时去掉恒为零的实部与虚部，所以那里还须零的位置相同。
+- **起始块**（`start_block`，仅 nearest 的第一次运行）：前一点的向量按列求和，加 1e-6 的随机部分。新进入窗口的特征向量只从随机部分长出，
+  找没找到由计数判断；所以关掉完备性检查的点不用旧向量，与单次求解一样随机开始。非精确因子被否决后以双精度重解时，也不用被否决的
+  那次留下的向量与窗口。以这些向量直接重启、复用旧因子作预条件，实测都不划算。
+- **两次分解的点**（`sweep_window`，`definite.cpp`；仅 nearest、k ≤ 12、exact 证书、精确因子）：前一点的向量在新矩阵上的 Ritz 值与
+  上次窗口外看到的 Ritz 值预测 k 个最近特征值的窗口 [a, b]。先在 b 计数，再在 a 分解——这一次既计数，又供迭代求 a 上方的
+  ν(b) − ν(a) 个，省下 σ 处的分解；迭代的回代多一些。窗口端点放在第 k 个之外前三个间隙中较宽的一个里，至多远一个平均间距；不跨零、不进零带。
+  窗口内少于 k 个或多于 2k + 10 个、计数须核对或做不成时，照常从 σ 求解；迭代没有找全时完整重解。证书的判断不变：
+  预先数过的窗口须盖住 [σ − r, σ + r]（r 为第 k 近的距离）且恰好找到那么多个合格的对，否则照常重数。
+- **失败**：沿用了内容的点抛错或 `success = false` 时，丢掉全部沿用的内容，完整重解一次，结果（或错误）以这一次为准
+  （`fallback`）。取用 `SweepState` 之前的错误（例如 A 不厄密）直接抛出，下一点仍可用现有的分析。
+- Python 的 `hsolve.sweep` 在其上分配进程：每个进程一段相邻的点，一个 `Sweep`（`python/hsolve/_sweep.py`）。工作进程按主进程的
+  `sys.path` 次序找模块；能导入的 `matrices` 在那里执行，但第一个点两边都组装，矩阵不同（全局变量、同名模块）就改在主进程执行，
+  比较之前不交出任何点。生成器的点在读出时复制。
 
 ## 4. 数值约定
 

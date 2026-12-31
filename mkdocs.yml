@@ -122,6 +122,7 @@ nav:
   - 用户指南:
       - 命令行: guide/cli.md
       - Python 接口: PYTHON.md
+      - 参数扫描: SWEEP.md
       - 配置与输出格式: FORMATS.md
       - 结果解读与诊断: guide/diagnostics.md
       - 从 SLEPc 迁移: guide/from-slepc.md

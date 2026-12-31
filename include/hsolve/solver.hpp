@@ -192,6 +192,9 @@ struct SolverConfig {
   /// (single precision, BLR) is not accepted - its first pair is marked above tol - so that the
   /// solve starts again with double factors (report.precision.fallback), as for a real miss.
   bool inexact_fault_reject = false;
+  /// FAULT INJECTION, for tests only (false = off): a point of a sweep (hs::Sweep) that reused
+  /// something counts as failed there, so that it is solved again in full (report.sweep.fallback).
+  bool sweep_fault_reject = false;
   /// FAULT INJECTION, for tests and measurements only (0 = off): a sum of bits making the
   /// factorizations of the certificate fail, so that every recovery path can be exercised
   /// (src/driver/internal.hpp kFault*): 1 every InertiaCounter gets a 1 MB working-memory cap
@@ -491,6 +494,23 @@ struct CertificateExportReport {
   double seconds = 0.0;        ///< contained in time_certificate_s
 };
 
+/// A point of a parameter sweep (hs::Sweep, include/hsolve/sweep.hpp; report.json: "sweep", present
+/// only then): what it took from the points before. Its result was computed and checked with its own
+/// matrices whatever this says.
+struct SweepReport {
+  bool active = false;           ///< solved by hs::Sweep
+  index_t point = 0;             ///< number of the point in its sweep, from 0
+  bool analysis_reused = false;  ///< the symbolic analysis of an earlier point
+  std::string new_analysis;      ///< why the analysis was made anew; empty if reused
+  bool predicted_window = false;  ///< counted before the run, with two factorizations instead of three
+  index_t start_vectors = 0;     ///< eigenvectors of the last point in the start block; 0: random start
+  bool fallback = false;         ///< failed with what it reused; this is a complete solve after that
+  std::string fallback_reason;   ///< how it had failed
+  double attempt_s = 0.0;        ///< time of the failed attempt, not contained in time_total_s
+
+  bool reused() const { return analysis_reused || start_vectors > 0; }
+};
+
 struct SolveReport {
   // problem
   index_t n = 0;
@@ -536,6 +556,7 @@ struct SolveReport {
   MemoryReport memory;        ///< the memory budget and where it came from
   PrecisionReport precision;  ///< factor arithmetic, its checks and fallback
   ParallelReport parallel;    ///< helper processes of a multi-process solve
+  SweepReport sweep;          ///< a point of a parameter sweep
   // results
   std::vector<PairReport> pairs;
   InertiaCertificate certificate;

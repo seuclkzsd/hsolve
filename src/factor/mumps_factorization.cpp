@@ -500,6 +500,16 @@ Inertia MumpsFactorization<T, U>::count(double alpha, double beta) {
 }
 
 template <class T, class U>
+void MumpsFactorization<T, U>::restart_statistics() {
+  FactorStats fresh;
+  fresh.complex_form = stats_.complex_form;
+  fresh.complex_form_reason = stats_.complex_form_reason;
+  fresh.block_analysis = stats_.block_analysis;
+  fresh.estimate = stats_.estimate;
+  stats_ = std::move(fresh);
+}
+
+template <class T, class U>
 bool MumpsFactorization<T, U>::release_factors() {
   if (pencil_ == nullptr || !holds_factors_) return false;
   const int info1 = mumps_.run(kFreeFactors);

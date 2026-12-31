@@ -34,6 +34,9 @@ scripts/demo.sh --quick    # 只跑 waveguide-50ghz 与 near-singular-shift（�
   在 `env/environment.yml` 的环境中重新生成的字节与入库文件一致；稠密参考谱（LAPACK）在其他 CPU 上末位可能不同。
 - `manifest.json` 列出每个算例的规模、类型、目标与文件。
 
+`bands.py` 不是算例，而是一个可以直接运行的程序：用 `hsolve.sweep` 算光子晶体沿 Γ–X–M–R–Γ 的能带图，每个点都证明窗口内没有漏掉
+特征值（[参数扫描](../docs/SWEEP.md)）。
+
 更大规模的算例（10⁴–10⁶ 阶的三维谐振腔与二维波导）由同一组生成器产生：
 `python3 scripts/resource_tiers.py generate --root DIR`；它们的内存与时间见
 [`docs/INSTALL.md`](../docs/INSTALL.md#5-资源需求) 的资源档位表。

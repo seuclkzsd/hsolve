@@ -43,6 +43,16 @@ __all__ = [
     "NotConvergedError",
     "InternalError",
     "HsolveWarning",
+    "sweep",
+    "Sweep",
+    "SweepResult",
+    "SweepPoint",
+    "Bands",
+    "Link",
+    "follow_modes",
+    "NEW",
+    "SAME",
+    "EXCHANGED",
 ]
 
 # --------------------------------------------------------------------------------- exceptions
@@ -404,30 +414,43 @@ def solve(
     a run that finishes without meeting tol returns with result.success False and issues an
     HsolveWarning.
     """
+    return _solve(_hsolve.solve, A, B, sigma=sigma, k=k, mode=mode, lower=lower, upper=upper, tol=tol,
+                  config=config, threads=threads, verbose=verbose, storage=storage,
+                  export_certificate=export_certificate)
+
+
+def _solve(core, A, B=None, *, sigma=None, k=_Default(6), mode=_Default("nearest"), lower=None, upper=None,
+           tol=_Default(1e-10), config=None, threads=_Default(0), verbose=0, storage="auto",
+           export_certificate=None) -> SolveResult:
+    """solve() with `core` in the place of _hsolve.solve (hsolve.Sweep); warnings name the caller's caller."""
     if storage not in _STORAGES:
         raise InvalidInputError(f"storage = {storage!r} is not one of {_STORAGES}")
     config_json = _merge_config(config, sigma, k, mode, lower, upper, tol, threads, export_certificate)
     verbose = _integer(verbose, "verbose")
     a_arg = _matrix_arg(A, "A")
     b_arg = None if B is None else _matrix_arg(B, "B")
-    w, v, cw, cv, report_json, config_out, complex_dtype = _hsolve.solve(a_arg, b_arg, config_json, verbose,
-                                                                         storage)
-    if complex_dtype and v.dtype != np.complex128:
-        # A complex dtype (array or file) whose imaginary parts are all zero is solved as real;
-        # the eigenvectors still come back complex, whichever way the matrix was passed.
-        v = v.astype(np.complex128, order="F")
-    result = SolveResult(w, v, cw, cv, json.loads(report_json), json.loads(config_out))
+    result = _result(core(a_arg, b_arg, config_json, verbose, storage))
     if not result.success:
         warnings.warn(
             "hsolve: the solve finished without meeting the tolerance (see result.report['pairs'] "
             "and result.report['warnings'])",
             HsolveWarning,
-            stacklevel=2,
+            stacklevel=3,
         )
     export = result.report.get("certificate_export")
     if export and not export["written"]:
-        warnings.warn(f"hsolve: export_certificate: {export['note']}", HsolveWarning, stacklevel=2)
+        warnings.warn(f"hsolve: export_certificate: {export['note']}", HsolveWarning, stacklevel=3)
     return result
+
+
+def _result(out: tuple) -> SolveResult:
+    """SolveResult from what _hsolve.solve returns."""
+    w, v, cw, cv, report_json, config_out, complex_dtype = out
+    if complex_dtype and v.dtype != np.complex128:
+        # A complex dtype (array or file) whose imaginary parts are all zero is solved as real;
+        # the eigenvectors still come back complex, whichever way the matrix was passed.
+        v = v.astype(np.complex128, order="F")
+    return SolveResult(w, v, cw, cv, json.loads(report_json), json.loads(config_out))
 
 
 def load_matrix(path: str | os.PathLike, *, storage: str = "auto", hermitian_tol: float = 1e-10,
@@ -470,3 +493,6 @@ def build_info() -> str:
 
 
 __version__ = version()
+
+from ._sweep import (EXCHANGED, NEW, SAME, Bands, Link, Sweep, SweepPoint, SweepResult,  # noqa: E402
+                     follow_modes, sweep)

@@ -677,6 +677,95 @@ double rayleigh_quotient(index_t n, const T* x, const T* ax, const T* bx) {
   return std::real(linalg::dot(n, x, ax)) / std::real(linalg::dot(n, x, bx));
 }
 
+// Two factorizations instead of three for a point of a sweep. The last point's vectors predict the
+// window of the k nearest eigenvalues; it is counted before the run instead of after it, and the
+// factorization at its lower end a both counts and carries the run, for the eigenvalues just above a.
+// The prediction may be wrong: the certificate below checks the window as if it had counted it last.
+struct SweepWindow {
+  double a = 0.0, b = 0.0;
+  index_t nu_a = 0, nu_b = 0;
+  bool used = false;
+  index_t inside() const { return nu_b - nu_a; }
+};
+/// Only for so few pairs: seen from the window's end the farther ones converge slowly. Whole sweeps,
+/// n = 1e4 to 1.1e5, 16 cores: k = 10 up to 15 % faster, k = 16 from 5 % slower to 8 % faster.
+constexpr index_t kSweepWindowPairs = 12;
+
+template <class T>
+SweepWindow sweep_window(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactorization<T>& fac,
+                         double scale, double zero_tol) {
+  SweepWindow w;
+  const SolverConfig& cfg = c.cfg;
+  const double sigma = cfg.target.sigma;
+  const index_t k = cfg.target.k;
+  const Neighbour<T>* last = neighbour<T>(c);
+  if (!last || last->vectors.cols() == 0 || k > kSweepWindowPairs || c.helpers || c.claim ||
+      cfg.certificate != CertificateMode::Exact || cfg.inertia_check == Toggle::Off ||
+      cfg.inertia_counter == Toggle::On || inexact_factor(fac.options()))
+    return w;
+  // The Ritz values of the old vectors for the new pencil: their error is of second order in the step.
+  std::vector<double> at = last->beyond;
+  {
+    PhaseScope phase(c.clock, Phase::Iterate);
+    Block<T> guess;
+    guess.x = last->vectors;
+    guess.lambda.assign(static_cast<std::size_t>(guess.x.cols()), 0.0);
+    recompute_products(pencil.a(), pencil.b(), guess);
+    rayleigh_ritz_definite(guess.x, guess.ax, guess.bx, guess.lambda, kDependentGram);
+    at.insert(at.end(), guess.lambda.begin(), guess.lambda.end());
+  }
+  if (static_cast<index_t>(at.size()) < k) return w;
+  std::sort(at.begin(), at.end(), [&](double x, double y) { return std::abs(x - sigma) < std::abs(y - sigma); });
+  const double r = std::abs(at[static_cast<std::size_t>(k - 1)] - sigma);
+  const double spacing = 2.0 * r / static_cast<double>(k);
+  if (!(spacing > 1e-8 * std::max(scale, std::abs(sigma)))) return w;
+  const auto [low, high] = std::minmax_element(at.begin(), at.end());
+  // An end beyond the k nearest: in the widest of the first gaps there, at most one mean spacing out.
+  const auto end = [&](double dir) {
+    std::vector<double> d{r};
+    for (double x : at)
+      if (dir * (x - sigma) > r * (1.0 + 1e-9)) d.push_back(dir * (x - sigma));
+    std::sort(d.begin(), d.end());
+    double widest = 0.0, place = r + 0.3 * spacing;
+    for (std::size_t i = 0; i + 1 < d.size() && i < 3 && !(widest > 0.5 * spacing); ++i)
+      if (const double gap = d[i + 1] - d[i]; gap > 1.5 * widest) {
+        widest = gap;
+        place = 0.5 * (d[i] + d[i + 1]);
+      }
+    return sigma + dir * std::min(place, r + spacing);
+  };
+  w.a = end(-1.0);
+  w.b = end(+1.0);
+  // Never across zero from eigenvalues of one sign, nor into the zero band: a curl-curl pencil has a
+  // third of its eigenvalues there.
+  if ((w.a <= 0.0 && *low > 0.0) || (w.b >= 0.0 && *high < 0.0)) return w;
+  if (zero_tol >= 0 && w.a <= zero_tol && w.b >= -zero_tol) return w;
+  const double step = 1e-4 * (w.b - w.a);
+  std::string why;
+  try {
+    CountSource<T> counts(fac, pencil, false, MainFactors::Release);
+    bool off_a = false, off_b = false;
+    w.nu_b = count_below(c, counts, w.b, +1.0, step, &off_b);
+    PhaseScope phase(c.clock, Phase::Factor);
+    w.a = factorize_near(c, fac, w.a, scale, off_a, /*on_eigenvalue=*/true, -step);
+    if (off_a || off_b || !fac.inertia().valid || count_needs_check(c, pencil, w.a, off_a, w.b - w.a) ||
+        count_needs_check(c, pencil, w.b, off_b, w.b - w.a))
+      why = "a count is not certain";
+    else
+      w.nu_a = fac.inertia().neg;
+  } catch (const Error& e) {
+    if (!count_failure(e)) throw;
+    why = e.what();
+  }
+  // Too few, or far more than k: a bad prediction. The point is then solved from its shift.
+  if (why.empty() && w.inside() < k) why = "too few eigenvalues";
+  if (why.empty() && w.inside() > 2 * k + 10) why = "too many eigenvalues";
+  w.used = why.empty();
+  event(c, "sweep_window",
+        {{"lower", w.a}, {"upper", w.b}, {"count", static_cast<std::int64_t>(w.inside())}, {"used", w.used}, {"why", why}});
+  return w;
+}
+
 // Nearest k with one shift at sigma. With a zero band (zero_filter_tol) that reaches the selection
 // or the certificate window, the band's cluster competes for the run's pairs (a null space of
 // dimension d supplies copy after copy) and inertia counts in the window include it: then the
@@ -691,6 +780,7 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
   const index_t k = t.k;
   if (k > n) HS_THROW(InvalidInput, "target.k = " << k << " exceeds the matrix order " << n);
 
+  SweepWindow window;
   bool detection_off = false;
   index_t nu_shift = -1;  // the eigenvalues below sigma by its factorization; -1: not known
   CertificateTimings timings;
@@ -763,7 +853,8 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     // Factorization at the shift (near-singular handling in factorize_near). Its time and the solve
     // calls of the Krylov run are measured for the auto choice of the completeness check.
     const FactorStats before_factor = fac.stats();
-    sigma = factorize_near(c, fac, t.sigma, scale, detection_off);
+    window = sweep_window(c, pencil, fac, scale, zero_tol);
+    sigma = window.used ? window.a : factorize_near(c, fac, t.sigma, scale, detection_off);
     rep.sigma_used = sigma;
     if (!detection_off && !inexact_factor(fac.options()) && fac.inertia().valid) nu_shift = fac.inertia().neg;
     const FactorStats& fs = fac.stats();
@@ -778,9 +869,10 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     // extra pairs only costs iterations: completeness is the certificate's job, not a safety margin.
     // Block width: the blocktune rule on the run's shape, with the entries of the factorization the
     // run's solves use (block_size_for; reserved up to its widest width before the analysis).
+    const index_t wanted = window.used ? window.inside() : nev;
     eigen_detail::ShiftInvertShape shape;
     shape.n = n;
-    shape.nev = nev;
+    shape.nev = wanted;
     shape.factor_entries = static_cast<double>(fs.factor_entries);
     shape.nnz_b = pencil.b() ? static_cast<double>(pencil.b()->nnz()) : 0.0;
     shape.complex_scalars = is_complex_v<T>;
@@ -788,11 +880,11 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     // Candidate block X, AX, BX (3 nev) and the returned vectors (nev) next to the basis. The memory
     // plan reserved the P4 width: an auto width beyond it is halved back to it without a warning.
     const index_t p_rule = block_size_for(c.cfg, shape);
-    p = fit_block_size<T>(c, n, nev, 0, 4 * nev, p_rule,
+    p = fit_block_size<T>(c, n, wanted, 0, 4 * wanted, p_rule,
                                         c.cfg.block_size > 0 ? p_rule : std::min(p_rule, reserved_block_size(c.cfg)));
     rep.block_size = p;
     index_t probe_restarts = 0, probe_applies = 0;
-    if (zero_tol >= 0 && std::abs(t.sigma) <= kNearBand * zero_tol) {
+    if (!window.used && zero_tol >= 0 && std::abs(t.sigma) <= kNearBand * zero_tol) {
       const HermitianEigResult<T> probe =
           rough_run(c, fac, pencil, sigma, Which::LargestMagnitude, 1, p, kNearBandTol, 1);
       // Op has an eigenvalue within estimate[0] of theta[0]: is it in the band wherever it lies?
@@ -813,8 +905,23 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
       }
     }
     const FactorStats before_run = fac.stats();
-    lanczos_run(c, fac, pencil, sigma, Which::LargestMagnitude, nev, p, static_cast<const DenseMatrix<T>*>(nullptr),
-                run, 0, true);
+    DenseMatrix<T> start;  // from the last point of a sweep
+    if (Neighbour<T>* last = neighbour<T>(c)) {
+      const index_t m = last->vectors.cols();
+      if (m > 0) start = start_block(last->vectors, m, std::min(p, m), cfg.seed, kSweepStartNoise);
+      rep.sweep.start_vectors = m;
+      *last = {};
+    }
+    lanczos_run(c, fac, pencil, sigma, window.used ? Which::LargestAlgebraic : Which::LargestMagnitude, wanted, p,
+                static_cast<const DenseMatrix<T>*>(nullptr), run, 0, true, start.cols() > 0 ? &start : nullptr);
+    if (window.used) {
+      rep.sweep.predicted_window = true;
+      const auto found = std::count_if(run.all.lambda.begin(), run.all.lambda.end(),
+                                       [&](double l) { return l > window.a && l < window.b; });
+      if (!run.converged || found != window.inside())
+        HS_THROW(NotConverged, "the predicted window [" << window.a << ", " << window.b << "] holds " << window.inside()
+                                   << " eigenvalues, " << found << " found");  // hs::Sweep solves the point in full
+    }
     run.restarts += probe_restarts;
     run.applies += probe_applies;
     if (fac.stats().solves > before_run.solves) {
@@ -1020,6 +1127,11 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
     index_t nu_a = 0, nu_b = 0;
     bool open_below = false, open_above = false;
   } counted;
+  if (window.used) {
+    at_a = {true, window.nu_a, 0.0};
+    at_b = {true, window.nu_b, 0.0};
+    counted = {true, window.a, window.b, window.nu_a, window.nu_b, false, false};
+  }
   for (int round = 0; want_cert && round < 3; ++round) {
     placed = true;
     cleared = {0.0, 0.0};
@@ -1511,6 +1623,15 @@ Solution<T> solve_nearest(Ctx& c, const ShiftedPencil<T>& pencil, SparseFactoriz
   // The certified window of the subspace bound (DESIGN §3.6-8c): counted, or the radius the
   // randomized check cleared (every eigenvalue in it is among the found pairs).
   const index_t returned = std::min(sel.size(), k);
+  if (Neighbour<T>* next = neighbour<T>(c)) {  // all of the window, and what was seen outside
+    std::vector<index_t> inside;
+    for (index_t j = 0; j < run.all.size(); ++j)
+      if (run.all.lambda[j] >= cert.lower && run.all.lambda[j] <= cert.upper) inside.push_back(j);
+    if (cert.performed && !inside.empty()) next->vectors = take_columns(run.all, inside).x;
+    const double width = cert.upper - cert.lower;
+    for (double l : run.ritz_hints)
+      if ((l < cert.lower && l > cert.lower - width) || (l > cert.upper && l < cert.upper + width)) next->beyond.push_back(l);
+  }
   if (cert.performed && cert.passed) {
     c.certified = {CertifiedWindow{cert.lower, cert.upper,
                                    cert.count_inertia >= 0 ? cert.count_inertia : cert.count_found}};
@@ -3472,29 +3593,6 @@ index_t outside_band(const CountPoint& lo, const CountPoint& hi, const CountPoin
   return hi.nu - lo.nu - (bh.s > bl.s ? bh.nu - bl.nu : 0);
 }
 
-// Start block of q columns from the first nev vectors of a rough run: sums of them, each with a
-// random part of kStartNoise times its norm.
-template <class T>
-DenseMatrix<T> start_block(const DenseMatrix<T>& vectors, index_t nev, index_t q,
-                           std::uint64_t seed) {
-  const index_t n = vectors.rows();
-  DenseMatrix<T> start(n, q), random(n, q);  // allocated here: nothing may throw in the loop
-#pragma omp parallel for schedule(static)
-  for (index_t j = 0; j < q; ++j) {
-    T* x = start.col(j);
-    std::fill(x, x + n, T(0));
-    for (index_t i = j; i < nev; i += q)
-      for (index_t r = 0; r < n; ++r) x[r] += vectors(r, i);
-    // From the far end of the streams: a run replaces dependent columns by the vectors of the
-    // streams 0, 1, ..., and one that is already in its basis would leave nothing.
-    T* y = random.col(j);
-    linalg::fill_random(y, n, seed, ~static_cast<std::uint64_t>(j));
-    const double weight = kStartNoise * linalg::norm2(n, x) / linalg::norm2(n, y);
-    for (index_t r = 0; r < n; ++r) x[r] += weight * y[r];
-  }
-  return start;
-}
-
 // Ritz values and vectors of the eigenvalues beyond an edge of the band (dir = -1: below it, +1:
 // above), from a short run on the factorization the edge's count left. In exact arithmetic the j-th
 // nearest Ritz value beyond the edge is no nearer than the j-th nearest eigenvalue. The null space
@@ -3518,7 +3616,7 @@ void WindowSolver<T>::edge_run(const CountPoint& edge, double dir, index_t beyon
                     dir < 0 ? Which::SmallestAlgebraic : Which::LargestAlgebraic, nev, p,
                     kEdgeRunTol, kEdgeRunRestarts);
     PhaseScope phase(c_.clock, Phase::Iterate);
-    run.start = start_block(res.vectors, nev, std::min(p, nev), c_.cfg.seed);
+    run.start = start_block(res.vectors, nev, std::min(p, nev), c_.cfg.seed, kStartNoise);
   } catch (const Error& e) {
     why = e.what();
   } catch (const std::bad_alloc&) {

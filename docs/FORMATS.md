@@ -96,6 +96,8 @@ data/refs/<name>/ref.json        {"kind","note","count","complete","window"}
 - `inexact_fault_reject`（P7 评审修正）：**故障注入，仅供测试**，默认 false。为 true 时非精确因子
   （单精度 / BLR）的尝试结果被判为不接受（第一对标为超 tol），求解以双精度重解（`precision.fallback`），
   与真实未达标同一路径；对双精度因子无作用（`certificate_fault_drop` 见下）。
+- `sweep_fault_reject`：**故障注入，仅供测试**，默认 false。为 true 时，参数扫描中沿用了前面内容的点按失败处理，
+  完整地重解一次（§3 `sweep.fallback`）；单次求解中无作用。
 - `block_size`（P4）：整数 ≥ 0，位移反演 Krylov 运行的块宽 p；0（默认）= 自动，1 = 单向量。
   HEP/GHEP：配置 > 0 时直接使用；自动时 nearest 的运行用块宽规则（P5c，`recommended_block_size`：由 n、
   需求对数、σ 处主分解的因子条目、nnz(B) 与标量类型在 {1, 2, 4, 8} 中选，需求 ≥ 8 对时至少 4，8 须比 4 有
@@ -218,8 +220,8 @@ time_certificate_s, peak_rss_bytes, memory{...}, precision{...}, parallel{...}, 
 backward_error, accepted, subspace_sin_bound}], certificate{performed, lower, upper, count_inertia, count_found,
 endpoint_moves, passed, note, method, rigorous, failure_probability, solves, seconds, statement},
 subspace{performed, max_sin_bound, rigorous, failure_probability, residual_norm, b_min, b_min_source, groups[...], note,
-seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[]`；设了 `export_certificate` 时另有 `certificate_export{...}`
-（见下）；命令行另可写入 `gpu`（见下）与 `input`（只在 `secure` 时，§5）。
+seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[]`；设了 `export_certificate` 时另有 `certificate_export{...}`，
+参数扫描的点另有 `sweep{...}`（均见下）；命令行另可写入 `gpu`（见下）与 `input`（只在 `secure` 时，§5）。
 `pairs` 先列实特征对（与 `eigenvalues.npy` 同序），再列复特征对。
 
 - `solver`（P4）：恒为 `"hsolve"`（评测在调用方未指名时用它作求解器名，§4）；`version`：`hs::version()`。
@@ -352,6 +354,12 @@ seconds}, slices[...], zero_cluster_dim, zero_modes_filtered, success, warnings[
   没有包含的内容）、`windows[{lower, upper, count}]`（每个声明一个窗口，开放的一端为 null；端点可能比 `certificate` 的略靠外，
   §6）、`returned` 与 `unreturned`（npy 文件中求解返回的对数与其后未返回的对数）、`bytes`（各分解文件的总大小）、
   `factorizations`（为导出另做的分解次数）、`seconds`（导出的时间，计入 `time_certificate_s`）。
+- `sweep`（可选，只在参数扫描 `hs::Sweep`、`hsolve.Sweep`、`hsolve.sweep` 的点中，[SWEEP](SWEEP.md)）：这个点从前面的点沿用了什么。
+  其余字段的含义与单次求解完全相同，本对象不影响 `success` 与证书。
+  `point`：在本进程的扫描中的序号，从 0 起；`analysis_reused`：沿用了符号分析；`new_analysis`：重新分析的原因，沿用时为空串；
+  `start_vectors`：起始块由前一点的几个特征向量组成，0 为随机起始块（关掉完备性检查时总是 0）；`predicted_window`：证书的窗口由前一点预测、在迭代之前数过
+  （两次分解代替三次，这时 `sigma_used` 是窗口的下端）；`fallback`：用沿用的内容求解失败，本报告来自其后的完整
+  求解；`fallback_reason`：失败的原因；`attempt_s`：失败的那次用的时间，不计入 `time_total_s`。
 - `gpu`（P10，可选，只在 GPU 模式不是 off——`--gpu` 或 `HS_GPU`——时由命令行写入，`docs/DESIGN.md` §3.10、
   `docs/BLAS.md` §10）：GPU 卸载的报告——`mode`、`available`（true / false / null = auto 低于阈值、未加载 CUDA）、
   `device`、分解数与卸载的分解数、GPU 上的 GFlop 与占估计的份额、`init_s`；不能卸载时 `reason` 说明为何走 CPU 路径
