@@ -29,6 +29,7 @@
 #include "hsolve/sparse.hpp"
 #include "hsolve/util.hpp"
 #include "support/fixtures.hpp"
+#include "support/temp_path.hpp"
 
 namespace {
 
@@ -356,7 +357,8 @@ void ghep_without_factorizing_b() {
   cfg.deterministic = true;
   // One file per scalar type: ctest runs the typed variants in parallel.
   const std::string path =
-      ::testing::TempDir() + "/anaint_bproof_ghep_" + (hs::is_complex_v<T> ? "complex" : "real") + ".jsonl";
+      hs::test::temp_dir() + "/anaint_bproof_ghep_" +
+      (hs::is_complex_v<T> ? "complex" : "real") + ".jsonl";
   hs::Solution<T> sol;
   {
     hs::Logger log(0, path);

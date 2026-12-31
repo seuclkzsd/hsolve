@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "driver/evidence.hpp"
 #include "driver/projection.hpp"
 #include "hsolve/error.hpp"
 #include "hsolve/operator.hpp"
@@ -384,8 +385,10 @@ CheckOutcome NearestCertifier<T>::check(const NearestWindow& w, const RoundPairs
   const CertificateChoice ch = choose(w, pairs);
   const double choice_s = choice_timer.seconds();
   CertificateMethod method = ch.method;
-  if (cfg.certificate == CertificateMode::Randomized)
+  if (cfg.certificate == CertificateMode::Randomized) {
     method = randomized_failed_ ? CertificateMethod::Exact : CertificateMethod::Randomized;
+    if (randomized_failed_) fallback_note_ = randomized_note_;
+  }
   const CertificateCostEstimate& e = ch.estimate;
   if (cfg.certificate == CertificateMode::Auto) {
     std::ostringstream os;
@@ -424,13 +427,15 @@ CheckOutcome NearestCertifier<T>::check(const NearestWindow& w, const RoundPairs
          {"choice_s", choice_s}});
   if (method == CertificateMethod::Randomized) {
     const CheckOutcome out = randomized(w, pairs, e.block_size, round);
-    if (out.verdict == CheckOutcome::Verdict::Passed && !c_.rep.certificate.rigorous) {
+    const bool proven = c_.evidence.cleared && c_.evidence.cleared->proven;
+    if (out.verdict == CheckOutcome::Verdict::Passed && !proven) {
       // Not reached with a proven kappa (above); a screening pass never becomes the verdict.
       randomized_failed_ = true;
       fallback_note_ = c_.rep.certificate.statement.substr(prefix().size());
       return {};
     }
     if (out.verdict != CheckOutcome::Verdict::Undecided) return out;
+    randomized_note_ = fallback_note_;
     // auto: the next cheapest method that certifies
     if (cfg.certificate == CertificateMode::Auto && e.exact_single_s < e.exact_s) method = CertificateMethod::ExactSingle;
   }
@@ -469,6 +474,18 @@ CheckOutcome NearestCertifier<T>::randomized(const NearestWindow& w, const Round
     else
       os << "randomized check: no plan within the resource budget (eps = " << rad.epsilon
          << ", delta = " << cfg.certificate_delta << ", " << check_budget_bytes() << " bytes)";
+    fallback_note_ = os.str();
+    return {};
+  }
+  // The check is about K(sigma) as it is factorized: what it clears is smaller by the error of a
+  // count there.
+  const double error = proofs(c_, pencil_.a(), pencil_.b()).errors(sigma_), cleared = rad.claim - error;
+  if (!(cleared > rad.edge)) {
+    std::ostringstream os;
+    os.precision(6);
+    os << "randomized check of no use: the rounding of the factorization at sigma = " << sigma_
+       << " can move eigenvalues by " << error << ", which leaves nothing of the radius " << rad.claim
+       << " beyond the wanted " << rad.edge;
     fallback_note_ = os.str();
     return {};
   }
@@ -534,17 +551,15 @@ CheckOutcome NearestCertifier<T>::randomized(const NearestWindow& w, const Round
                          : "randomized check inconclusive: " + res.statement;
     return {};
   }
+  c_.evidence.cleared.reset();
   randomized_failed_ = false;
   cert.performed = true;
   cert.method = certificate_method_name(CertificateMethod::Randomized);
-  cert.lower = sigma_ - rad.claim;
-  cert.upper = sigma_ + rad.claim;
+  cert.lower = sigma_ - cleared;
+  cert.upper = sigma_ + cleared;
   cert.count_inertia = -1;
   cert.count_found = res.found_inside;
   if (res.status == ExclusionStatus::Detected) {
-    cert.passed = false;
-    cert.rigorous = false;
-    cert.failure_probability = 1.0;
     cert.statement = prefix() + "randomized check: " + res.statement;
     fallback_note_ = "randomized check: " + res.statement;  // in case the counts decide after all
     CheckOutcome out;
@@ -552,12 +567,12 @@ CheckOutcome NearestCertifier<T>::randomized(const NearestWindow& w, const Round
     out.missing = std::max<index_t>(1, res.new_count);
     return out;
   }
-  cert.passed = true;
-  cert.rigorous = res.rigorous;
-  cert.failure_probability = res.failure_probability;
-  cert.statement = prefix() + "randomized check: " + res.statement + "; " + std::to_string(res.found_inside) +
-                   " found pairs lie within that radius, so the selected pairs are the nearest ones" +
-                   (res.rigorous ? std::string(" with this probability") : std::string(" (SCREENING only)"));
+  c_.evidence.cleared = ClearedRadius{sigma_,       rad.claim,        res.failure_probability,
+                                      res.rigorous, res.found_inside, error};
+  cert.statement = prefix() + "randomized check: " + res.statement + "; " +
+                   std::to_string(res.found_inside) + " found pairs lie within that radius, which the rounding of the "
+                   "factorization makes " + fmt(error) + " smaller" +
+                   (res.rigorous ? std::string() : std::string(" (SCREENING only)"));
   if (!res.rigorous)
     warn(c_, "certificate: the randomized check passed as a SCREENING result, not a certificate (kappa of B is "
              "only estimated: " +
@@ -655,6 +670,8 @@ CheckOutcome NearestCertifier<T>::single(const NearestWindow& w, const Block<T>&
     return {};
   }
   if (s.certified && sides_ok) {
+    note_count(c_, w.lower, s.lower.neg, CountMaker::Single, true, v.eta_lower);
+    note_count(c_, w.upper, s.upper.neg, CountMaker::Single, true, v.eta_upper);
     single_failed_ = false;
     cert.performed = true;
     cert.method = certificate_method_name(CertificateMethod::ExactSingle);
@@ -662,9 +679,6 @@ CheckOutcome NearestCertifier<T>::single(const NearestWindow& w, const Block<T>&
     cert.upper = w.upper;
     cert.count_inertia = s.count;
     cert.count_found = found;
-    cert.passed = true;
-    cert.rigorous = true;
-    cert.failure_probability = 0.0;
     os << prefix() << "single-precision Sylvester counts nu(b) - nu(a) = " << s.count << " at [" << w.lower << ", "
        << w.upper << "] equal the " << found << " found pairs there"
        << (nu_sigma_ >= 0 ? " (on either side of sigma, with the exact count at sigma)" : "")
@@ -713,9 +727,6 @@ CheckOutcome NearestCertifier<T>::single(const NearestWindow& w, const Block<T>&
   cert.upper = w.upper;
   cert.count_inertia = s.count;
   cert.count_found = found;
-  cert.passed = false;
-  cert.rigorous = false;
-  cert.failure_probability = 1.0;
   os << "single-precision Sylvester counts nu(b) - nu(a) = " << s.count << " at [" << w.lower << ", " << w.upper
      << "] exceed the " << found << " found pairs there, and the double counts on the same InertiaCounter agree: "
      << s.count - found << " eigenvalue(s) in the window are not found";
@@ -757,6 +768,8 @@ bool NearestCertifier<T>::exact_counts(double a, double b, index_t& nu_a, index_
       return false;
     }
     kept_ = KeptCounts{a, b, counts.first.neg, counts.second.neg, true, counts.first.valid && counts.second.valid};
+    if (counts.first.valid) note_count(c_, a, counts.first.neg, CountMaker::Counter, true);
+    if (counts.second.valid) note_count(c_, b, counts.second.neg, CountMaker::Counter, true);
     event(c_, "certifier_double_counts", {{"lower", a}, {"upper", b}, {"valid", kept_.valid},
                                           {"nu_lower", static_cast<std::int64_t>(kept_.nu_a)},
                                           {"nu_upper", static_cast<std::int64_t>(kept_.nu_b)}});
@@ -771,8 +784,6 @@ template <class T>
 void NearestCertifier<T>::record_exact(const std::string& source) {
   InertiaCertificate& cert = c_.rep.certificate;
   cert.method = certificate_method_name(CertificateMethod::Exact);
-  cert.rigorous = cert.passed;
-  cert.failure_probability = cert.passed ? 0.0 : 1.0;
   std::ostringstream os;
   os.precision(6);
   os << prefix();
@@ -780,7 +791,6 @@ void NearestCertifier<T>::record_exact(const std::string& source) {
   os << "double-precision Sylvester counts (" << source << "): nu(b) - nu(a) = " << cert.count_inertia
      << " eigenvalue(s) in [" << cert.lower << ", " << cert.upper << "], " << cert.count_found
      << " distinct found pair(s) there";
-  if (cert.passed) os << ": every eigenvalue in the window is found";
   cert.statement = os.str();
   fallback_note_.clear();
 }
@@ -804,9 +814,6 @@ void NearestCertifier<T>::record_not_completed(double a, double b, index_t found
   cert.upper = b;
   cert.count_inertia = -1;
   cert.count_found = found;
-  cert.passed = false;
-  cert.rigorous = false;
-  cert.failure_probability = 1.0;
   cert.note = "not completed: no inertia count possible";
   std::ostringstream os;
   os.precision(6);

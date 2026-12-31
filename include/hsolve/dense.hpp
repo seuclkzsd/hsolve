@@ -87,6 +87,21 @@ class DenseMatrix {
   DenseMatrix() = default;
   /// Zero-initialised rows x cols matrix.
   DenseMatrix(index_t rows, index_t cols) { resize(rows, cols); }
+  DenseMatrix(const DenseMatrix&) = default;
+  DenseMatrix& operator=(const DenseMatrix&) = default;
+  /// A matrix that was moved from is empty, 0 x 0, as its storage is.
+  DenseMatrix(DenseMatrix&& other) noexcept
+      : rows_(std::exchange(other.rows_, 0)),
+        cols_(std::exchange(other.cols_, 0)),
+        buf_(std::move(other.buf_)) {}
+  DenseMatrix& operator=(DenseMatrix&& other) noexcept {
+    if (this == &other) return *this;
+    rows_ = std::exchange(other.rows_, 0);
+    cols_ = std::exchange(other.cols_, 0);
+    buf_ = std::move(other.buf_);
+    return *this;
+  }
+  ~DenseMatrix() = default;
 
   index_t rows() const noexcept { return rows_; }
   index_t cols() const noexcept { return cols_; }

@@ -20,6 +20,7 @@
 #include "hsolve/solver.hpp"
 #include "hsolve/sparse.hpp"
 #include "support/fixtures.hpp"
+#include "support/temp_path.hpp"
 
 namespace {
 
@@ -278,7 +279,7 @@ template <class T>
 Analysed run_adaptive(const hs::CsrMatrix<T>& a, const hs::SolverConfig& cfg, const hs::driver::PlannedWork& work,
                       const std::string& tag, double cap_mb = 0.0) {
   const hs::ShiftedPencil<T> pencil(a, nullptr);
-  const std::string path = ::testing::TempDir() + "/anaint_ordering_" + tag + ".jsonl";
+  const std::string path = hs::test::temp_dir() + "/anaint_ordering_" + tag + ".jsonl";
   Analysed out;
   {
     hs::Logger log(0, path);

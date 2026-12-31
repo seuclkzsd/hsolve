@@ -79,7 +79,7 @@ python3 <hsolve 目录>/python/hsolve/mcp_server.py --root . call solve '{"A": "
 - `remarks` 写明实际解的问题与所问的不同之处（去掉零模、取 Hermitian 部分、区间放宽），要一并转告。
 - `eigenvalue_errors` 是每个特征值的误差界，比所要的精度大时不要当作准确值。名字带 `_estimate` 时它是估计，没有证明；
   没有这一项时，后向误差很小不等于数值很准。
-- 命令行得到的结果目录不记录所求的目标：用 `explain_report` 时把目标写上。它只证明那次求解的窗口能回答的，答不了就按目标再解。
+- 命令行得到的结果：用 `explain_report` 时把目标写上。它只证明那次求解的窗口能回答的，答不了就按目标再解。
 - `check_certificate` 用 `check_claim` 检查只能发现文件损坏，不是证明；用 `hscheck` 通过才是独立的证明。
 
 ## 被拒绝之后

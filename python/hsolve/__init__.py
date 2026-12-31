@@ -123,7 +123,7 @@ class InternalError(HsolveError, RuntimeError):
 
 
 class HsolveWarning(UserWarning):
-    """Issued when a solve finishes without meeting the tolerance (report['success'] is False)."""
+    """Issued when a solve finishes without success (report['success'] is False)."""
 
 
 _ERROR_CLASSES = (
@@ -156,7 +156,10 @@ class SolveResult:
     report               dict, the SolveReport (same keys as report.json of the CLI), e.g.
                          report["certificate"] (the completeness certificate) and
                          report["subspace"] / report["pairs"][i]["subspace_sin_bound"] (bounds on
-                         the eigenvector subspace angles, docs/FORMATS.md section 3).
+                         the eigenvector subspace angles, docs/FORMATS.md section 3);
+                         report["pairs"][i]["value_error"] (how far the exact eigenvalue can be
+                         from the i-th value) and report["verdict"] (what is proven and why not
+                         more).
     config               dict, the complete effective configuration (a valid config.json).
     """
 
@@ -398,6 +401,8 @@ def solve(
              in result.report["subspace"]), "on" (the same, with lambda_min(B) also proven by an
              inertia count where no cheaper proof applies; when the count does not prove it,
              result.report["subspace"]["note"] says why) or "off".
+             config["value_tol"]: how large the proven error of a value may be in units of its
+             own size for the result to be a success (default 1e-6).
              config["structure_candidates"]: "off" (default) or "auto" (the optional
              structure-recognition path, docs/FORMATS.md section 2).
     threads  OpenMP threads (0 = OMP_NUM_THREADS; without it all available cores, at most 8
@@ -411,8 +416,8 @@ def solve(
              must be exactly Hermitian. result.report["certificate_export"] says what was written.
 
     The GIL is released during conversion and solve. Raises an HsolveError subclass on failure;
-    a run that finishes without meeting tol returns with result.success False and issues an
-    HsolveWarning.
+    a run that finishes with a pair that misses tol, or without a proof that the result is right
+    and complete, returns with result.success False and issues an HsolveWarning.
     """
     return _solve(_hsolve.solve, A, B, sigma=sigma, k=k, mode=mode, lower=lower, upper=upper, tol=tol,
                   config=config, threads=threads, verbose=verbose, storage=storage,
@@ -432,8 +437,8 @@ def _solve(core, A, B=None, *, sigma=None, k=_Default(6), mode=_Default("nearest
     result = _result(core(a_arg, b_arg, config_json, verbose, storage))
     if not result.success:
         warnings.warn(
-            "hsolve: the solve finished without meeting the tolerance (see result.report['pairs'] "
-            "and result.report['warnings'])",
+            "hsolve: the solve finished without success: a pair misses the tolerance, or the result "
+            "is not proven (see result.report['warnings'], ['verdict'] and ['pairs'])",
             HsolveWarning,
             stacklevel=3,
         )

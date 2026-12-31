@@ -35,7 +35,9 @@
 // Ritz hints, as for the counts), and the claim radius r_c lies between: 1/r_c = 1/r_edge -
 // kClaimFraction (1/r_edge - 1/r'), which keeps every found eigenvalue within r_edge more than
 // the coupling e = ||Op X - X H11||_B inside the claim (Kahan: certified_inside) as long as e is
-// below that fraction of the theta gap, at a 1% cost in eps. The check certifies when it passes
+// below that fraction of the theta gap, at a 1% cost in eps. All of it is about the matrix that was
+// factorized: the error of a count at sigma (driver/evidence.hpp) makes r_c smaller, and where less
+// than r_edge is left the check decides nothing. The check certifies when it passes
 // AND found_inside == certified_inside: then, with probability >= 1 - delta(s), the pencil has
 // exactly found_inside eigenvalues within r_c of sigma, all approximated by found pairs, so the
 // selected pairs (all within r_edge < r_c) are the nearest ones. X = the converged found pairs
@@ -209,16 +211,17 @@ class NearestCertifier {
   /// ExactSingle; Exact returns Undecided. Fills the report on a verdict.
   CheckOutcome run(CertificateMethod method, const NearestWindow& w, const RoundPairs<T>& pairs, int round);
 
-  /// Report fields after the exact counts of this round (cert.passed etc. already set by the
-  /// caller); source: where the counts were made, for the statement ("InertiaCounter", "main
-  /// factorization", or one per count in a multi-process solve: count_sources, driver/helpers.hpp).
+  /// Report fields after the exact counts of this round (window and numbers already set by the
+  /// caller; what they prove is for the verdict to say); source: where the counts were made, for
+  /// the statement ("InertiaCounter", "main factorization", or one per count in a multi-process
+  /// solve: count_sources, driver/helpers.hpp).
   void record_exact(const std::string& source);
 
   /// Report fields when no count could be made at this round's window [a, b] (CountFailure: every
-  /// count source failed, `why`): the certificate was performed but not completed - passed =
-  /// false, rigorous = false, failure_probability = 1, count_inertia = -1 (nothing counted),
-  /// count_found = `found`, method "exact" (the counts that failed), and a statement and note that
-  /// say the found pairs are returned uncertified (docs/FORMATS.md §3).
+  /// count source failed, `why`): the certificate was performed but not completed -
+  /// count_inertia = -1 (nothing counted), count_found = `found`, method "exact" (the counts that
+  /// failed), and a statement and note that say the found pairs are returned uncertified
+  /// (docs/FORMATS.md §3).
   void record_not_completed(double a, double b, index_t found, const std::string& why);
 
   /// Why this certifier's InertiaCounter could not count (its single or double counts failed, or
@@ -323,6 +326,7 @@ class NearestCertifier {
   bool single_failed_ = false;      ///< single counts could not decide (invalid / below found /
                                     ///< contradicted by double counts): not again
   std::string auto_note_;           ///< auto: the last prediction, prefixed to the statement
+  std::string randomized_note_;     ///< why the randomized check could not decide, for later rounds
   std::string fallback_note_;       ///< why this round's fast check left the verdict to the counts
 };
 

@@ -124,6 +124,7 @@ nav:
       - Python 接口: PYTHON.md
       - 参数扫描: SWEEP.md
       - 配置与输出格式: FORMATS.md
+      - passed 与 success 说明什么: VERDICT.md
       - 结果解读与诊断: guide/diagnostics.md
       - 让 AI 智能体使用 hsolve: guide/agents.md
       - 从 SLEPc 迁移: guide/from-slepc.md

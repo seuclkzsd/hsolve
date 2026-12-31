@@ -95,6 +95,8 @@ _RESOLVED, _USEFUL = 1e-6, 1e-4
 # By how much an eigenvalue that is not listed may be nearer than the last listed one, if the answer says so: a part of the
 # distances. A part of sigma can be more than all the distances (levels 1e-5 apart at 1e4), and then excuses any choice.
 _SHARP = 1e-3
+# Up to this part of the distances (and a few times the errors) the answer does not say so.
+_SAME = 1e-9
 # Above this ratio of the spectrum's scale to the distances in question, nearest is known to swap the k-th
 # eigenvalue with one slightly farther away and still report success (README, "局限与后续工作").
 _PENALTY = 1e11
@@ -215,8 +217,9 @@ class _Verdict:
 class _Count:
     """What a passed certificate counted: its window, the number of eigenvalues there, and how many are not listed."""
 
-    def __init__(self, report: dict, listed: int):
+    def __init__(self, report: dict, values: list, errors: list, options: dict | None):
         cert = report["certificate"]
+        listed = len(values)
         note = str(cert.get("note") or "")
         self.lo = -math.inf if cert.get("lower") is None else float(cert["lower"])
         self.hi = math.inf if cert.get("upper") is None else float(cert["upper"])
@@ -232,6 +235,14 @@ class _Count:
             self.total += self.cut[0] - self.cut[1]
         elif cuts:
             self.unknown += [m.group(0) for m in cuts]
+        self.ends_decide = True  # a listed value that lies on an end, within its error, is one of those counted
+        if "verdict" in report:
+            # The window of a verdict can end beside a listed value, or before it. Then one found in the window is not
+            # listed, although the numbers agree. Only a run for an interval has its own ends where values may lie.
+            mode = _own_mode(self, report, options)[0]
+            self.ends_decide = mode == "interval"
+            depth = [(min(x - self.lo, self.hi - x), e or 0.0) for x, e in zip(values, errors)]
+            listed = sum(d >= -e if mode == "interval" else d > e for d, e in depth)
         self.unlisted = self.total - listed
         band = re.search(_BAND, note)
         # Every eigenvalue of the matrix was counted: then the window has no outside.
@@ -379,7 +390,8 @@ def assess(report: dict, target: dict | None = None, options: dict | None = None
             any(cert[e] is not None and not _finite(cert[e]) for e in ("lower", "upper")):
         v.lower("not_proved", "Completeness: the report is incomplete, or its certificate is of an unknown kind.")
     else:
-        count = _Count(report, len(values))
+        slack = [e if e is None or not estimated else _ESTIMATE * e for e in errors]
+        count = _Count(report, values, slack, options)
         if count.unknown:
             v.lower("not_proved", "Completeness: the certificate has a note that is not known here: "
                                   f"\"{count.unknown[0][:200]}\". It may restrict the count.")
@@ -402,8 +414,10 @@ def assess(report: dict, target: dict | None = None, options: dict | None = None
     # ---- The count holds for its window. Does it answer the target?
     listed = list(range(len(values)))
     if count and not target:
-        v.lower("window_only", "That the listed values answer your target: the report does not record the target. "
-                               "Compare the window and the number of values with what was asked.")
+        own = report.get("target")
+        v.lower("window_only", "That the listed values answer your target: " + (
+            "no target was named with the question" if isinstance(own, dict) and own.get("mode") else
+            "the report does not record the target") + ". Compare the window and the number of values with what was asked.")
     elif count:
         listed = _answers_target(v, report, count, target, options, values, errors, estimated)
     elif target and target["mode"] == "interval" and all(_finite(x) for x in values):
@@ -441,7 +455,12 @@ def assess(report: dict, target: dict | None = None, options: dict | None = None
             v.lower("window_only", f"The values: they are known only to within {_up(error)}, not small against their size "
                                    f"(at most {num(size)}). Only their number is certain.")
     if definite and all(_finite(x) for x in values):
-        _digits(v, [(abs(values[i]), errors[i]) for i in listed if _finite(errors[i])], scale if _finite(scale) else 0.0)
+        # hsolve's own largest relative error leaves out the values that it calls zeros.
+        verdict = report.get("verdict") or {}
+        of_others = verdict.get("accuracy") if verdict.get("zero_values") else None
+        _digits(v, [(abs(values[i]), errors[i]) for i in listed if _finite(errors[i])], scale if _finite(scale) else 0.0,
+                of_others if _finite(of_others) else None,
+                abs(target["sigma"]) if target and target["mode"] == "nearest" else 0.0)
 
     # ---- Sentences.
     whose = f" (with the Hermitian part of {' and of '.join(others)} in place of the matrix in the file)" if others else ""
@@ -453,7 +472,7 @@ def assess(report: dict, target: dict | None = None, options: dict | None = None
                         f"contains exactly {_count(count.total, 'eigenvalue')}{' outside the zero band' if band else ''}, "
                         "counted with multiplicity" + (
                             "" if not count.total else "; the run lists all of them" if not count.unlisted else
-                            f"; the run lists {len(values)} of them") + ".")
+                            f"; the run lists {count.total - count.unlisted} of them") + ".")
     if definite and error is not None and estimated:
         v.remarks.append(f"The error of the values, {_up(error)}, is an estimate, not a proved bound: it rests on an estimate "
                          "of the smallest eigenvalue of B. config {\"subspace_bound\": \"on\"} tries to prove it.")
@@ -507,7 +526,8 @@ def _inside(target: dict, values: list, errors: list, count: _Count | None) -> t
     """The values that belong to an interval, and those of them that lie closer to an end than their error. Where the
     count was made at that very end, it has decided the side."""
     lo, hi = target["lower"], target["upper"]
-    checks = [(e, sign) for e, sign, decided in ((lo, 1, count and lo == count.lo), (hi, -1, count and hi == count.hi))
+    counted = (count.lo, count.hi) if count and count.ends_decide else (None, None)
+    checks = [(e, sign) for e, sign, decided in ((lo, 1, lo == counted[0]), (hi, -1, hi == counted[1]))
               if e is not None and not decided]
     inside, edge = [], []
     for i, x in enumerate(values):
@@ -520,12 +540,15 @@ def _inside(target: dict, values: list, errors: list, count: _Count | None) -> t
 
 
 def _own_mode(count: _Count, report: dict, options: dict | None) -> tuple[str | None, float]:
-    """The target mode of the run itself, and its sigma. A folder of the command line does not record it, but the
-    window tells: smallest counts from -infinity on, largest up to infinity, and only nearest, whose window is finite,
-    leaves counted eigenvalues out (an interval lists all of them)."""
+    """The target mode of the run itself, and its sigma. Reports before the field ``verdict`` do not record it, but
+    their window tells: smallest counts from -infinity on, largest up to infinity, and only nearest, whose window is
+    finite, leaves counted eigenvalues out (an interval lists all of them). Later ones have the field ``target``; their
+    window does not tell, because the verdict can state a half-infinite one for any target."""
     sigma = report.get("sigma_requested")
-    own = (options or {}).get("target")
+    own = (options or {}).get("target") or report.get("target")
     mode = own.get("mode") if isinstance(own, dict) else None
+    if mode is None and "verdict" in report:
+        return None, sigma
     if mode is None and math.isinf(count.lo) != math.isinf(count.hi):
         mode = "smallest" if math.isinf(count.lo) else "largest"
     elif mode is None and not math.isinf(count.lo):
@@ -636,6 +659,15 @@ def _answers_target(v: _Verdict, report: dict, count: _Count, target: dict, opti
         where = "" if middle is None else f", all in {full(middle)} +- {_up(half)}"
         v.remarks.append(f"The last {_count(required, 'value')} of the run {'is' if required == 1 else 'are'} any {required} of "
                          f"{many} eigenvalues that the arithmetic cannot tell apart{where}.")
+    silent = min(_RESOLVED * far, 6 * (error or 0.0) + _SAME * far)
+    if v.covers and not unlisted and short > silent:  # one behind the end of the count, which is that much too near
+        if mode == "nearest" and _SHARP * far < short and far > rounding:
+            v.lower("not_proved", f"Which eigenvalues are nearest: the counted window {_range(count.lo, count.hi)} ends "
+                                  f"{_up(short)} before the last listed one. That is not small against the distances (at most "
+                                  f"{num(far)}).")
+            v.next.append("Solve again with this target.")
+        else:
+            v.ties = short
     if unlisted and v.covers:
         plain, nearer = math.inf if error is None else max(error, width), spread + short
         which = "nearest" if mode == "nearest" else "the " + mode
@@ -665,7 +697,7 @@ def _answers_target(v: _Verdict, report: dict, count: _Count, target: dict, opti
                                      f"than the error of the values ({_up(error)})."))
             v.next.append(f"Solve again with k = {k + unlisted}, which lists the close neighbours too.")
             _huge(v, scale, size, error, neighbours=False)
-        elif nearer > (_RESOLVED * far if mode == "nearest" else min(_RESOLVED * far, 6 * error + rounding)):
+        elif nearer > silent:
             v.ties = nearer
     # k in the middle of a multiple eigenvalue: right, but the caller sees only some of the copies.
     named = bool(count.cut)
@@ -687,10 +719,17 @@ def _answers_target(v: _Verdict, report: dict, count: _Count, target: dict, opti
     return everyone
 
 
-def _digits(v: _Verdict, known: list[tuple[float, float]], scale: float) -> None:
-    """Remarks for values with few correct digits; ``known``: (size, error) of each."""
+def _digits(v: _Verdict, known: list[tuple[float, float]], scale: float, accuracy: float | None, sigma: float) -> None:
+    """Remarks for values with few correct digits; ``known``: (size, error) of each. ``accuracy``: the largest relative
+    error (in units of |sigma| at least) of the values that hsolve does not call zeros, None if it calls none a zero."""
     zeros = [e for x, e in known if x <= e]
     vague = [(x, e) for x, e in known if x > e > _USEFUL * x]
+    modes = [x for x, e in vague if accuracy is not None and e > accuracy * max(x, sigma) * (1 + 1e-9)]
+    vague = [(x, e) for x, e in vague if x not in modes]
+    if modes:
+        v.remarks.append(f"{_count(len(modes), 'listed value')} {'is a zero' if len(modes) == 1 else 'are zeros'} for this "
+                         f"matrix: a change in the last digits of its entries can make {'it' if len(modes) == 1 else 'them'} "
+                         f"zero. {'Its' if len(modes) == 1 else 'Their'} size, at most {_up(max(modes))}, means nothing.")
     if zeros:
         v.remarks.append(f"{_count(len(zeros), 'listed value')} cannot be told from zero: "
                          f"{'its' if len(zeros) == 1 else 'their'} size is not above the error, at most {_up(max(zeros))}.")

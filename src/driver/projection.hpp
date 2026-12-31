@@ -36,6 +36,11 @@ template <class T>
 double residual_reach(index_t n, const T* x, const T* ax, const T* bx, double l,
                       const std::vector<double>& b_diag);
 
+/// Columns of x reordered in place so that new column j = old column perm[j] (perm a permutation
+/// of 0..m-1), using one n-vector of workspace (cycle following).
+template <class T>
+void permute_columns(DenseMatrix<T>& x, const std::vector<index_t>& perm);
+
 /// Euclidean orthonormalization of the columns of W in place (CGS2); columns whose norm drops
 /// below drop_tol * (original norm) are removed. Returns the number of kept columns (W resized).
 template <class T>

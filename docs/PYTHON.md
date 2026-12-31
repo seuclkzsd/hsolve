@@ -51,7 +51,7 @@ import numpy as np, scipy.sparse as sp, hsolve
 res = hsolve.solve(A, sigma=0.3, k=6)
 res.eigenvalues            # float64 (m,)，按离 σ 由近到远
 res.eigenvectors           # (n, m) Fortran 序；A 复数时 complex128
-res.report["success"]      # 每对后向误差 ≤ tol 且（HEP/GHEP）惯性证书通过
+res.report["success"]      # 每对合格，且（HEP/GHEP）证明了所求的都已返回（docs/VERDICT.md）
 
 # GHEP / GHIEP（B 不定）：同一个调用，问题类型由 B 的惯性自动判定
 res = hsolve.solve(A, B, sigma=-2.5e5, k=10)
@@ -97,7 +97,11 @@ A = hsolve.load_matrix("case/A.npz")           # scipy.sparse.csr_array，值与
 | `config` | dict，本次生效的**完整**配置——存成 `config.json` 即可用 CLI 或 `solve(config=...)` 复现 |
 | `success` | 属性，等于 `report["success"]` |
 
-未达标（`success == False`）时发出 `hsolve.HsolveWarning`，并照常返回结果（与 CLI 退出码 1 对应）。
+`success == False` 时发出 `hsolve.HsolveWarning`，并照常返回结果（与 CLI 退出码 1 对应）：有对没有达标，或不能证明结果又对又全。理由在
+`report["verdict"]["reasons"]` 与 `report["warnings"]`（以 `no success:` 开头的一条），含义见 `docs/VERDICT.md`。
+`report["pairs"][i]["value_error"]` 是第 i 个值的已证明误差；配置键 `value_tol`（默认 1e-6）是它允许的大小，以值自己的大小为单位；
+与零分不开的值（零模；`report["verdict"]["zero_values"]` 个）只要求误差不超过 `report["verdict"]["zero_unit"]`
+（A 的元素的末位就能使它变成零的：连同值不超过它的 100 倍），它们的数字不可靠。
 
 ### 参数扫描
 

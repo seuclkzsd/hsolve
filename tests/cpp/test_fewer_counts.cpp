@@ -19,6 +19,7 @@
 #include "hsolve/sparse.hpp"
 #include "hsolve/util.hpp"
 #include "support/fixtures.hpp"
+#include "support/temp_path.hpp"
 
 namespace {
 
@@ -55,7 +56,7 @@ Run solve(const hs::CsrMatrix<T>& a, const hs::CsrMatrix<T>* b, const hs::Solver
   const auto* test = ::testing::UnitTest::GetInstance()->current_test_info();
   std::string name = std::string(test->test_suite_name()) + "_" + test->name();
   std::replace(name.begin(), name.end(), '/', '_');
-  const std::string path = ::testing::TempDir() + "/fewer_counts_" + name + ".jsonl";
+  const std::string path = hs::test::temp_dir() + "/fewer_counts_" + name + ".jsonl";
   hs::Solution<T> sol;
   {
     hs::Logger log(0, path);

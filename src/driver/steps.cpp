@@ -55,6 +55,10 @@ void warn(Ctx& c, const std::string& msg) {
   if (c.log) c.log->warn(msg);
 }
 
+void doubt(Ctx& c, const std::string& msg) {
+  c.search.doubts.push_back(msg);
+}
+
 void event(Ctx& c, const std::string& name, std::initializer_list<LogField> fields) {
   if (c.log) c.log->event(name, fields);
 }
@@ -288,9 +292,25 @@ index_t near_null_eigenvalues(index_t null_pivots, bool real_embedding) {
 // 1.86e-8): a certificate rerun on every seed, 10..11 factorizations instead of 6 (P5c fix).
 // Exactly zero pivots at sigma0 with detection off (factorize() false): the perturbed shift after
 // all.
+void note_count(Ctx& c, double s, index_t nu, CountMaker maker, bool detection, double error) {
+  for (const CountRecord& r : c.evidence.counts)
+    if (r.s == s && r.nu == nu && r.maker == maker && r.error == error) return;
+  c.evidence.counts.push_back({s, nu, maker, detection, error});
+}
+
+namespace {
+
+// A factorization at a working shift counts the eigenvalues below it.
 template <class T>
-double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double scale,
-                      bool& detection_off, bool on_eigenvalue, double room) {
+void note_shift(Ctx& c, const SparseFactorization<T>& fac) {
+  const Inertia in = fac.inertia();
+  if (in.valid && in.zero == 0 && !inexact_factor(fac.options()))
+    note_count(c, c.held.shift, in.neg, CountMaker::Shift, !c.held.detection_off);
+}
+
+template <class T>
+double factorized_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double scale,
+                       bool& detection_off, bool on_eigenvalue, double room) {
   PhaseScope phase(c.clock, Phase::Factor);
   detection_off = false;
   if (c.held.shift == sigma0 && !c.held.detection_off) return sigma0;  // e.g. right after counting there
@@ -371,6 +391,17 @@ double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double
   HS_THROW(Singular, "A - sigma B is exactly singular at and near sigma = " << sigma0);
 }
 
+}  // namespace
+
+template <class T>
+double factorize_near(Ctx& c, SparseFactorization<T>& fac, double sigma0, double scale,
+                      bool& detection_off, bool on_eigenvalue, double room) {
+  const double sigma =
+      factorized_near(c, fac, sigma0, scale, detection_off, on_eigenvalue, room);
+  note_shift(c, fac);
+  return sigma;
+}
+
 // Refactorize K(sigma) the way factorize_near() did (needed after certificate factorizations).
 template <class T>
 bool try_refactorize_at(Ctx& c, SparseFactorization<T>& fac, double sigma, bool detection_off) {
@@ -380,7 +411,10 @@ bool try_refactorize_at(Ctx& c, SparseFactorization<T>& fac, double sigma, bool 
   fac.set_null_pivot_detection(!detection_off);
   const bool ok = fac.factorize(1.0, -sigma);
   fac.set_null_pivot_detection(true);
-  if (ok) c.held = FactorHeld{sigma, detection_off};
+  if (ok) {
+    c.held = FactorHeld{sigma, detection_off};
+    note_shift(c, fac);
+  }
   return ok;
 }
 
@@ -446,6 +480,8 @@ Inertia CountSource<T>::count(Ctx& c, double s, bool detection) {
     try {
       const Inertia in = on_counter ? count_on_counter(c, s, detection) : count_on_main(c, s, detection);
       last_on_counter_ = on_counter;
+      if (in.valid && in.zero == 0)
+        note_count(c, s, in.neg, on_counter ? CountMaker::Counter : CountMaker::Main, detection);
       return in;
     } catch (const Error& e) {
       if (!count_failure(e)) throw;

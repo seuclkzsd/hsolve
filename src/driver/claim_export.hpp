@@ -67,11 +67,13 @@ class ClaimExport {
   void keep(Ctx& c, const SparseFactorization<T>& fac, double s);
   /// Drops what was kept: the windows start anew (a further round, other factors).
   void restart();
-  /// The windows of the passed certificate; `pairs`: how many eigenpairs lie in them, all of them
-  /// among the solution's and Ctx::unreturned_*. `note`: what they leave out ("": nothing). No
-  /// window: everything that the certificate covers lies in the zero band.
+  /// The windows of the passed certificate; `pairs`: how many eigenpairs at least are there, the
+  /// solution's and Ctx::unreturned_*, all those in the windows among them. `note`: what they leave
+  /// out ("": nothing). No window: everything that the certificate covers lies in the zero band.
   void set_windows(std::vector<ClaimWindow> windows, index_t pairs, std::string note = {});
   const std::vector<ClaimWindow>& windows() const { return windows_; }
+  /// The certificate passed, but nothing can be claimed, and why.
+  void set_obstacle(std::string why) { obstacle_ = std::move(why); }
   /// Completes the directory and report.certificate_export. `fac` may be replaced.
   template <class T>
   void finish(Ctx& c, const ShiftedPencil<T>& pencil, std::unique_ptr<SparseFactorization<T>>& fac,
@@ -106,7 +108,7 @@ class ClaimExport {
   std::vector<ClaimWindow> windows_;
   bool passed_ = false;  ///< set_windows() was called: the certificate passed
   index_t pairs_ = 0;
-  std::string note_, failure_;
+  std::string note_, failure_, obstacle_;
   int files_ = 0;
   double seconds_ = 0.0;
 };

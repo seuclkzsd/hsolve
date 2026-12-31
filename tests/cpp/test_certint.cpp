@@ -444,6 +444,15 @@ struct CertifierRig {
   }
 };
 
+/// The counts in single precision that the check has left for the verdict (driver/verdict.hpp),
+/// which alone says in the report whether anything passed.
+index_t single_counts(const hs::driver::Ctx& c) {
+  const auto& counts = c.evidence.counts;
+  return std::count_if(counts.begin(), counts.end(), [](const hs::driver::CountRecord& r) {
+    return r.maker == hs::driver::CountMaker::Single && r.error > 0.0;
+  });
+}
+
 // A general B without diagonal dominance: kappa is only estimated. The randomized check then
 // gives a SCREENING result (rigorous = false, warning, statement) - here on a window with the
 // known gap of the spectrum (nothing within 0.98 of sigma beyond the 10 wanted): end to end, an
@@ -463,9 +472,9 @@ TYPED_TEST(DriverCertificateTyped, EstimatedKappaIsScreeningOnly) {
     EXPECT_EQ(out.verdict, hs::driver::CheckOutcome::Verdict::Passed) << rig.rep.certificate.statement;
     const auto& c = rig.rep.certificate;
     EXPECT_EQ(c.method, "randomized");
-    EXPECT_TRUE(c.passed);
-    EXPECT_FALSE(c.rigorous);
-    EXPECT_LE(c.failure_probability, 1e-12);  // the bound under the assumed kappa
+    ASSERT_TRUE(rig.ctx.evidence.cleared);
+    EXPECT_FALSE(rig.ctx.evidence.cleared->proven);
+    EXPECT_LE(rig.ctx.evidence.cleared->failure_probability, 1e-12);  // under the assumed kappa
     EXPECT_NE(c.statement.find("NOT RIGOROUS"), std::string::npos) << c.statement;
     EXPECT_NE(c.statement.find("SCREENING only"), std::string::npos) << c.statement;
     EXPECT_TRUE(has_warning(rig.rep, "SCREENING"));
@@ -505,11 +514,9 @@ TYPED_TEST(DriverCertificateTyped, SingleCountsCertifyTheWindowOrDeferToExactCou
     EXPECT_EQ(out.verdict, hs::driver::CheckOutcome::Verdict::Passed);
     const auto& c = rig.rep.certificate;
     EXPECT_EQ(c.method, "exact_single");
-    EXPECT_TRUE(c.passed);
-    EXPECT_TRUE(c.rigorous);
+    EXPECT_EQ(single_counts(rig.ctx), 2);
     EXPECT_EQ(c.count_inertia, 8);
     EXPECT_EQ(c.count_found, 8);
-    EXPECT_EQ(c.failure_probability, 0.0);
     EXPECT_NE(c.statement.find("single-precision Sylvester counts"), std::string::npos);
     EXPECT_GT(rig.clock.seconds(hs::driver::Phase::Certificate), 0.0);
     EXPECT_FALSE(s->fac->inertia().valid);  // the main factors were released for the counts
@@ -528,15 +535,13 @@ TYPED_TEST(DriverCertificateTyped, SingleCountsCertifyTheWindowOrDeferToExactCou
     EXPECT_EQ(out.missing, 1);
     const auto& c = rig.rep.certificate;
     EXPECT_EQ(c.method, "exact_single");
-    EXPECT_FALSE(c.passed);
-    EXPECT_FALSE(c.rigorous);
     EXPECT_EQ(c.count_inertia, 8);
     EXPECT_EQ(c.count_found, 7);
     EXPECT_NE(c.statement.find("exceed the 7 found pairs"), std::string::npos) << c.statement;
     // the full set certifies on the same certifier (and its counter) in the next round
     EXPECT_EQ(rig.certifier.run(hs::CertificateMethod::ExactSingle, s->window, {s->all}, 1).verdict,
               hs::driver::CheckOutcome::Verdict::Passed);
-    EXPECT_TRUE(rig.rep.certificate.passed);
+    EXPECT_EQ(single_counts(rig.ctx), 2);
   }
   // One pair twice: 9 found against 8 counted - the exact counts decide (and report duplicates).
   ASSERT_EQ(s->all.size(), 8);
@@ -550,7 +555,6 @@ TYPED_TEST(DriverCertificateTyped, SingleCountsCertifyTheWindowOrDeferToExactCou
   CertifierRig<T> rig(*s, {});
   const auto out = rig.certifier.run(hs::CertificateMethod::ExactSingle, s->window, {doubled}, 0);
   EXPECT_EQ(out.verdict, hs::driver::CheckOutcome::Verdict::Undecided);
-  rig.rep.certificate.passed = false;
   rig.certifier.record_exact("InertiaCounter");
   EXPECT_NE(rig.rep.certificate.statement.find("single counts did not certify (valid 1, count 8 vs found 9)"),
             std::string::npos)
@@ -574,8 +578,15 @@ TYPED_TEST(DriverCertificateTyped, AutoChoiceFollowsTheMeasuredTimes) {
     const auto out = rig.certifier.check(s->window, {s->all}, 0);
     EXPECT_EQ(out.verdict, hs::driver::CheckOutcome::Verdict::Passed);
     EXPECT_EQ(rig.rep.certificate.method, "randomized");
-    EXPECT_TRUE(rig.rep.certificate.rigorous);
-    EXPECT_LE(rig.rep.certificate.failure_probability, s->cfg.certificate_delta);
+    ASSERT_TRUE(rig.ctx.evidence.cleared);
+    EXPECT_TRUE(rig.ctx.evidence.cleared->proven);
+    EXPECT_LE(rig.ctx.evidence.cleared->failure_probability, s->cfg.certificate_delta);
+    EXPECT_EQ(rig.ctx.evidence.cleared->inside, 8);
+    EXPECT_GT(rig.ctx.evidence.cleared->error, 0.0);  // of a count at sigma
+    EXPECT_LT(rig.ctx.evidence.cleared->error, 1e-9);
+    // The report states what that error leaves of the radius.
+    EXPECT_NEAR(rig.rep.certificate.upper - rig.rep.certificate.lower,
+                2.0 * (rig.ctx.evidence.cleared->radius - rig.ctx.evidence.cleared->error), 1e-14);
     EXPECT_GT(rig.rep.certificate.solves, 0);
     EXPECT_EQ(rig.rep.certificate.statement.rfind("auto (round 0)", 0), 0u);
     EXPECT_TRUE(s->fac->inertia().valid);  // the factorization at sigma stays
@@ -590,6 +601,38 @@ TYPED_TEST(DriverCertificateTyped, AutoChoiceFollowsTheMeasuredTimes) {
     EXPECT_FALSE(ch.inputs.single_valid);
     EXPECT_EQ(rig.certifier.check(s->window, {s->all}, 0).verdict, hs::driver::CheckOutcome::Verdict::Undecided);
     EXPECT_FALSE(rig.rep.certificate.performed);  // left to the exact counts
+  }
+}
+
+// One huge entry: the factorization at sigma has an error of the size of the wanted distances. The
+// check is about the matrix that was factorized, so that it says nothing about this one, and the
+// counts decide with a method that has no such error.
+TYPED_TEST(DriverCertificateTyped, NoRandomizedCheckOnAnInexactFactorization) {
+  using T = TypeParam;
+  const index_t n = 60;
+  std::vector<index_t> rows, cols;
+  std::vector<T> vals;
+  const auto entry = [&](index_t i, index_t j, double v) {
+    rows.push_back(i);
+    cols.push_back(j);
+    vals.push_back(T(v));
+  };
+  for (index_t i = 0; i < n; ++i) {
+    entry(i, i, i == 0 ? 1e17 : static_cast<double>(i));
+    if (i == 0) continue;
+    entry(0, i, 3e7);
+    entry(i, 0, 3e7);
+  }
+  const auto a = hs::csr_from_coo<T>(n, n, rows, cols, vals);
+  for (const auto mode : {hs::CertificateMode::Randomized, hs::CertificateMode::Auto}) {
+    const auto sol = hs::solve(a, nullptr, nearest_cfg(10.2, 4, mode));
+    const auto& c = sol.report.certificate;
+    EXPECT_TRUE(sol.report.success) << sol.report.verdict.statement;
+    EXPECT_EQ(c.method, "exact") << c.statement;
+    EXPECT_EQ(c.failure_probability, 0.0);
+    if (mode == hs::CertificateMode::Randomized) {
+      EXPECT_NE(c.statement.find("of no use"), std::string::npos) << c.statement;
+    }
   }
 }
 

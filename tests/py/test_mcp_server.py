@@ -745,6 +745,31 @@ def test_error_that_rests_on_an_estimate():
     assert "estimate" not in a["answer"] and any("is within" in x for x in a["proved"])
 
 
+def test_a_large_spectrum_does_not_hide_a_nearer_one():
+    """The rounding of the shift grows with the spectrum. What the count leaves open within it is said, however small a part
+    of the distances it is: a random test found the second copy of a double eigenvalue nearer by 2e-9 of them, unsaid."""
+    large = lambda r: r.update(scale=1e10, norm2_a=1e10)  # noqa: E731
+    for d, level in ((1e-9, "proved"), (4e-6, "proved"), (1e-4, "not_proved")):  # a copy of 0.52 is not listed
+        a = said(both(of_the_smallest, large), target={"mode": "nearest", "sigma": 0.485 + d, "k": 3})
+        assert a["completeness"] == level and ("count as equal" in a["answer"]) == (level == "proved"), d
+        assert level != "proved" or 2 * d <= a["ties_within"] <= 2.1 * d + 1e-11, (d, a["ties_within"])
+    a = said(both(of_the_smallest, large), target={"mode": "nearest", "sigma": 0.485 + 1e-12, "k": 3})
+    assert a["completeness"] == "proved" and a["ties_within"] is None
+
+    # Nothing in the window is unlisted, but it ends before it is as far from sigma as the last listed value.
+    def ends(upper):
+        return both(large, lambda r: r["certificate"].update(upper=upper))
+    a = said(ends(0.55 - 1e-7))
+    assert a["completeness"] == "proved" and 1e-7 <= a["ties_within"] <= 1.1e-7 and "count as equal" in a["answer"]
+    assert said(ends(0.55 - 1e-12))["ties_within"] is None and said(ends(0.56))["ties_within"] is None
+
+    def one(r):
+        r["pairs"], r["subspace"]["groups"] = r["pairs"][:1], r["subspace"]["groups"][:1]
+        r["certificate"].update(count_inertia=1, count_found=1)
+    a = said(both(ends(0.492 - 5e-6), one), target={"mode": "nearest", "sigma": 0.491, "k": 1})
+    assert a["completeness"] == "not_proved" and "before the last listed one" in a["not_proved"][0]
+
+
 def test_ties_next_to_sigma():
     """What counts as equal is a part of the distances, not of sigma. Until the second review an allowance of 1e-6 sigma was
     accepted here at any distance; with levels 1e-5 apart at 1e4 it excused every choice."""
@@ -960,6 +985,58 @@ def test_only_the_region_of_the_run_is_proved(run, target, level, word):
     assert word in " ".join(a["not_proved"]) and a["covers"] == (level == "proved")
 
 
+def test_the_window_of_a_verdict_does_not_tell_the_target_of_the_run():
+    """After a retry a nearest run can state a half-infinite window with eigenvalues that it does not list (1.2.0 states
+    one only for smallest and largest). The report then says what the run was for; without that nothing is guessed."""
+    own = {"mode": "nearest", "sigma": 0.5, "k": 3}
+
+    def run(end, target=own):
+        def change(r):
+            r["certificate"].update(count_inertia=5, count_found=5, **{end: None})
+            r.update(verdict={"passed": True}, **({"target": target} if target else {}))
+        return change
+    for end, mode, asked in (("lower", "smallest", {"lower": None, "upper": 0.51}),
+                             ("upper", "largest", {"lower": 0.46, "upper": None})):
+        for target in ({"mode": mode, "k": 3}, {"mode": "interval", **asked}):
+            assert said(run(end), target=target, options=None)["completeness"] == "not_proved"
+            assert said(run(end, None), target=target, options=None)["completeness"] == "not_proved"
+            assert said(run(end, {"mode": mode, "k": 3}), target=target, options=None)["completeness"] == "proved"
+        assert said(run(end), target=own, options=None)["completeness"] == "proved"
+        assert said(run(end, None), target=own, options=None)["completeness"] == "not_proved"
+        a = said(run(end), target=None, options=None)
+        assert a["completeness"] == "window_only" and "no target was named" in a["not_proved"][0]
+
+
+def test_a_listed_value_outside_of_the_window_is_not_one_of_those_counted():
+    """The window of a verdict can end just before the last listed value (one of several equal ones). As many are counted
+    as listed, but one of the counted ones is not listed: here one below 0.44."""
+    own = {"mode": "nearest", "sigma": 0.48, "k": 3}
+
+    def run(r, upper=0.52 - 1e-9, size=1e-8):
+        r["certificate"].update(lower=None, upper=upper)
+        r.update(verdict={"passed": True}, target=own, sigma_requested=0.48)
+        width(size)(r)
+        for p in r["pairs"]:
+            p["abs_residual"] = size
+    asked = {"mode": "interval", "lower": None, "upper": 0.51}
+    for upper in (0.52 - 1e-9, 0.52 + 1e-9, 0.52 - 1e-3):
+        a = said(lambda r: run(r, upper), target=asked, options=None)  # noqa: B023
+        assert a["completeness"] == "not_proved" and "1 counted eigenvalue is not listed" in a["not_proved"][0]
+    assert said(run, target=own, options=None)["completeness"] == "proved"
+    assert said(lambda r: run(r, 0.53), target=asked, options=None)["completeness"] == "proved"
+    # An interval that ends where the window ends: 0.52 is not part of the answer.
+    for upper in (0.52 - 1e-3, 0.52 - 1e-7):
+        def four(r):
+            run(r, upper)  # noqa: B023
+            r["certificate"].update(lower=0.44, count_inertia=2, count_found=2)
+        a = said(four, target={"mode": "interval", "lower": 0.44, "upper": upper}, options=None)
+        assert a["completeness"] == "proved" and len(a["listed"]) == 2, a
+    # The ends of an interval are the run's own: what lies on one belongs to the window as counted.
+    own = {"mode": "interval", "lower": 0.45, "upper": 0.52}
+    a = said(lambda r: (run(r, 0.52), r["certificate"].update(lower=0.45)), target=own, options=None)
+    assert a["completeness"] == "proved", a
+
+
 def test_a_run_for_everything_answers_every_target():
     for n, level in ((3, "proved"), (4, "window_only")):
         for t in ({"mode": "smallest", "k": 3}, {"mode": "largest", "k": 3}, {"mode": "nearest", "sigma": 9.0, "k": 3},
@@ -1159,6 +1236,13 @@ def test_values_with_few_digits():
     assert a["completeness"] == "proved" and "1 listed value is known to fewer than 4 digits" in a["remarks"][0]
     a = said(small(1e-6, 1.1e-6), target=asked)
     assert "1 listed value cannot be told from zero" in a["remarks"][0]
+    # The solver calls it a zero of the matrix: its own accuracy is that of the other values.
+    zero = lambda r: r.update(verdict={"success": True, "accuracy": 1e-9, "zero_values": 1},
+                              target={"mode": "interval", "lower": -1.0, "upper": 0.56})
+    a = said(both(small(1e-15, 1e-16), zero), target=asked)
+    assert "1 listed value is a zero for this matrix" in a["remarks"][0] and "fewer than 4" not in str(a["remarks"])
+    a = said(both(small(1e-15, 1e-16), zero, lambda r: r["verdict"].update(accuracy=0.2)), target=asked)
+    assert "1 listed value is known to fewer than 4 digits" in a["remarks"][0]
     a = said(both(small(1e-6, 1.1e-10), lambda r: r.update(scale=1e6)), target=asked)
     assert any("B x = mu A x" in x for x in a["next"])
 
@@ -1693,7 +1777,7 @@ def test_explain_a_folder_of_the_command_line(data, tmp_path):
     subprocess.run([str(_EXE), "--A", str(data / "A.npz"), "--sigma", "1", "--k", "3", "--out", str(out), "-q"], check=True)
     root = ("--root", str(tmp_path))
     status, r = call("explain_report", {"folder": "cli"}, *root)
-    assert status == 0 and r["completeness"] == "window_only" and "does not record" in " ".join(r["not_proved"])
+    assert status == 0 and r["completeness"] == "window_only" and "no target was named" in " ".join(r["not_proved"])
     status, r = call("explain_report", {"folder": "cli", "sigma": 1, "k": 3}, *root)
     assert status == 0 and r["completeness"] == "proved" and "not checked again" in r["source"]
     subprocess.run([str(_EXE), "--A", str(data / "A.npz"), "--B", str(data / "B.npz"), "--smallest", "2", "--out",

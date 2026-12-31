@@ -73,6 +73,9 @@ struct SolverConfig {
   ProblemType problem = ProblemType::Auto;
   Method method = Method::Auto;
   double tol = 1e-10;               ///< acceptance: backward error eta <= tol (DESIGN §4.5)
+  /// A value may be wrong by this part of its size (nearest: at least |sigma|); the verdict of a
+  /// definite problem says ACC where more than that cannot be excluded (DESIGN §3.6-8e).
+  double value_tol = 1e-6;
   double hermitian_tol = 1e-10;     ///< reject input with ||A-A^H||_F/||A||_F above this;
                                     ///< below it the driver replaces A by (A+A^H)/2
   double inner_tol_factor = 0.1;    ///< Krylov tolerance = tol * inner_tol_factor
@@ -337,6 +340,45 @@ struct PairReport {
   /// the span of its group, SubspaceGroup - and the exact eigenspace it approximates; NaN (JSON
   /// null) when SubspaceReport has no bound for it.
   double subspace_sin_bound = std::numeric_limits<double>::quiet_NaN();
+  /// An eigenvalue lies this near to the value, for every pair another one; NaN (JSON null) where
+  /// that is not proven, and for an indefinite B.
+  double value_error = std::numeric_limits<double>::quiet_NaN();
+};
+
+/// The verdict of one function on a finished solve with a definite B, from the pairs, bounds of
+/// their residuals and the counts as the factorizations gave them (src/driver/verdict.hpp; DESIGN
+/// §3.6-8e). `success` and the certificate's passed, rigorous, failure_probability and statement
+/// are its conclusions.
+struct VerdictReport {
+  bool performed = false;
+  std::string status;  ///< "proven" (success), "narrower" (a true statement, but not the one asked
+                       ///< for), "refused", "not_counted" (certificate = off)
+  bool success = false, passed = false, rigorous = false;
+  std::vector<std::string> reasons;  ///< codes (docs/FORMATS.md §3); empty for a success
+  std::string statement;             ///< what is proven, in words
+  /// Every eigenvalue in [lower, upper] outside of the zero band is one of `pairs` found there.
+  double lower = std::numeric_limits<double>::infinity();
+  double upper = -std::numeric_limits<double>::infinity();
+  index_t pairs = 0;
+  /// Eigenvalues in (zero_lower, zero_upper) are left out: zero_count were counted there. One
+  /// that lies within 2 zero_error of an end may belong to the other side.
+  bool zero_band = false;
+  double zero_lower = 0.0, zero_upper = 0.0, zero_error = 0.0;
+  index_t zero_count = 0;
+  double count_error = 0.0;  ///< by which the counts at the ends can be wrong, as a shift
+  /// By how much an eigenvalue that is not returned may lie nearer (an interval: deeper inside).
+  double doubt = std::numeric_limits<double>::quiet_NaN();
+  /// The largest value_error in units of the value's size, over the returned values that do not
+  /// count as zeros; NaN: the errors are not proven. zero_values: how many do: |value| <=
+  /// value_error, accepted within zero_unit, 1e-12 of the size that most rows of A have in units of
+  /// diag(B); or a change in the last places of the entries of A makes it zero, accepted within 100
+  /// zero_unit.
+  double accuracy = std::numeric_limits<double>::quiet_NaN();
+  index_t zero_values = 0;
+  double zero_unit = std::numeric_limits<double>::quiet_NaN();
+  double b_bound = 0.0;   ///< B >= b_bound diag(B)
+  std::string b_bound_source;
+  double seconds = 0.0;  ///< contained in time_verify_s
 };
 
 /// The returned pairs of one SubspaceReport group and the bound on their subspace (DESIGN §3.6-8c).
@@ -517,6 +559,7 @@ struct SolveReport {
   index_t nnz_a = 0;
   index_t nnz_b = 0;
   bool complex_scalars = false;
+  Target target;                 ///< what was asked for (SolverConfig::target)
   ProblemType problem = ProblemType::Auto;  ///< resolved type
   double norm2_a = 0.0;          ///< Lanczos lower bound of ||A||_2 (conservative eta)
   double norm2_b = 1.0;          ///< idem for B (1 when B = I)
@@ -560,6 +603,7 @@ struct SolveReport {
   // results
   std::vector<PairReport> pairs;
   InertiaCertificate certificate;
+  VerdictReport verdict;
   CertificateExportReport certificate_export;
   SubspaceReport subspace;          ///< eigenvector subspace-angle bounds (HEP/GHEP, passed certificate)
   std::vector<SliceReport> slices;  ///< per-run records of sliced / one-sided solves

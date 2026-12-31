@@ -21,6 +21,7 @@
 #include "hsolve/sparse.hpp"
 #include "hsolve/util.hpp"
 #include "support/fixtures.hpp"
+#include "support/temp_path.hpp"
 
 namespace {
 
@@ -233,7 +234,7 @@ TEST(DriverCounter, NearestCertificateReleasesTheMainFactors) {
   cfg.block_size = 1;        // the first run misses copies of the multiplet: one rerun
   cfg.deterministic = true;  // bitwise reproducible: the same misses in every run
   cfg.inertia_counter = hs::Toggle::On;
-  const std::string path = ::testing::TempDir() + "/drvint_fix_nearest_release.jsonl";
+  const std::string path = hs::test::temp_dir() + "/drvint_fix_nearest_release.jsonl";
   hs::Solution<double> on;
   {
     hs::Logger log(0, path);

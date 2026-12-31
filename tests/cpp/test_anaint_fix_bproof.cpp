@@ -20,6 +20,7 @@
 #include "hsolve/solver.hpp"
 #include "hsolve/sparse.hpp"
 #include "support/fixtures.hpp"
+#include "support/temp_path.hpp"
 
 namespace {
 
@@ -188,7 +189,7 @@ TEST(AnaintFixBProof, SolveWithArrowheadBDoesNotBuildThePattern) {
   cfg.target.k = 6;
   cfg.threads = 2;
   cfg.memory_budget_gb = 1.0;
-  const std::string path = ::testing::TempDir() + "/anaint_fix_bproof_arrow.jsonl";
+  const std::string path = hs::test::temp_dir() + "/anaint_fix_bproof_arrow.jsonl";
   hs::Solution<double> sol;
   {
     hs::Logger log(0, path);

@@ -17,6 +17,7 @@
 #include "driver/subspace.hpp"
 #include "eigen/block_rule.hpp"
 #include "hsolve/dense.hpp"
+#include "driver/verdict.hpp"
 #include "hsolve/eigen.hpp"
 #include "hsolve/error.hpp"
 #include "hsolve/factor.hpp"
@@ -89,6 +90,29 @@ struct FactorHeld {
 
 class ClaimExport;
 class Helpers;
+struct Proofs;
+
+/// What a search says of its own result. It steers what is tried next and words the report; whether
+/// the result is right is for the verdict alone (DESIGN §3.6-8e).
+struct SearchNote {
+  bool complete = false;  ///< its counts and its pairs agree
+  bool gave_up = false;   ///< a count or a factorization it needed is not possible
+  /// Its windows, with the eigenvalues counted in them; partial: of a cluster there only some
+  /// copies are wanted.
+  struct Window {
+    CertifiedWindow window;
+    bool partial = false;
+  };
+  std::vector<Window> windows;
+  /// -1, 1: the lower, upper end of its window, as nothing seems to lie beyond.
+  int not_counted = 0;
+  std::vector<std::string> doubts;  ///< warnings, if the verdict refuses
+  std::vector<std::string> steps;   ///< what was done after a refusal
+  std::function<void()> claim;      ///< hands its windows to the export, if the verdict accepts
+};
+
+/// After as many factorizations for retries a refusal stands (Ctx::retry_work).
+inline constexpr index_t kRetryWork = 80;
 
 /// What a point of a sweep leaves for the next one: vectors for its start block, and the eigenvalues
 /// it saw beyond them (Ritz values; with the vectors they predict where the next ones are).
@@ -104,6 +128,8 @@ struct Ctx {
   SolveReport& rep;
   PhaseClock& clock;
   FactorHeld held{};
+  /// Factorizations made after refusals of the verdict (Settlement), in all searches of this solve.
+  index_t retry_work = 0;
   /// Helper processes of a multi-process solve (driver/helpers.hpp; DESIGN §3.9), a HelpersOf<T>
   /// of the solve's scalar type; nullptr: a single-process solve (hs::solve).
   Helpers* helpers = nullptr;
@@ -129,8 +155,19 @@ struct Ctx {
   /// budget (nearly_singular, breakdown, gershgorin) - so the subspace bound does not repeat it, and
   /// its Lanczos estimate of lambda_min of the Jacobi-scaled B (0: none).
   bool b_proof_settled = false;
+  /// Predicted seconds of a factorization on the main analysis; 0 before it.
+  double factorization_s = 0.0;
   double b_theta_min = 0.0;
+  /// The facts the verdict on the result rests on (driver/verdict.hpp, DESIGN §3.6-8e), and what it
+  /// needs of the matrices (driver/evidence.hpp, proofs()).
+  EvidenceLog evidence{};
+  std::shared_ptr<const Proofs> proofs{};
+  SearchNote search{};
 };
+
+/// Notes a count exactly as a factorization gave it: nu eigenvalues below s. error: a bound of its
+/// error as a shift, where the maker has a rule of its own.
+void note_count(Ctx& c, double s, index_t nu, CountMaker maker, bool detection, double error = -1.0);
 
 template <class T>
 DenseMatrix<T>& unreturned_vectors(Ctx& c) {
@@ -149,6 +186,8 @@ Neighbour<T>*& neighbour(Ctx& c) {
 }
 
 void warn(Ctx& c, const std::string& msg);
+/// A warning that only holds if the verdict refuses the result (SearchNote::doubts).
+void doubt(Ctx& c, const std::string& msg);
 void event(Ctx& c, const std::string& name, std::initializer_list<LogField> fields);
 std::string fmt(double x);
 /// With every digit, for a number that a proven statement is about (fmt gives 6 digits).
@@ -367,7 +406,8 @@ constexpr index_t kFaultMainCounts = 2;
 ///   predicted not to fit and is not tried;
 constexpr index_t kFaultCountAllowance = 4;
 ///   the refactorization of the main object at the working shift sigma (refactorize_at) before a
-///   deflated rerun and before a randomized check throws (whether or not it would refactorize).
+///   deflated rerun and before a randomized check, and every factorization for the search after a
+///   refusal of the verdict (Settlement::factors_at), throws (whether or not it would refactorize).
 constexpr index_t kFaultRefactorization = 8;
 /// The kind of the injected failures (bits 1, 2, 8; at most one of these two): default
 /// OutOfMemoryBudget (bit 1: the genuine MUMPS -19); 16 another MUMPS error (FactorizationFailed,

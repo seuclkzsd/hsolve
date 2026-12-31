@@ -243,7 +243,14 @@ TYPED_TEST(DriverConditionBoundTyped, RandomizedAndSingleCountsCertifyOnAGeneral
   const auto out = certifier.run(hs::CertificateMethod::ExactSingle, win, {all}, 0);
   EXPECT_EQ(out.verdict, hs::driver::CheckOutcome::Verdict::Passed) << rep.certificate.statement;
   EXPECT_EQ(rep.certificate.method, "exact_single");
-  EXPECT_TRUE(rep.certificate.rigorous);
+  // Two counts with a proven error are left for the verdict, which alone writes the report's
+  // `passed` and `rigorous`.
+  const auto& counts = ctx.evidence.counts;
+  EXPECT_EQ(std::count_if(counts.begin(), counts.end(),
+                          [](const hs::driver::CountRecord& c) {
+                            return c.maker == hs::driver::CountMaker::Single && c.error > 0.0;
+                          }),
+            2);
   EXPECT_NE(rep.certificate.statement.find("general B with lambda_min(B) >= "), std::string::npos)
       << rep.certificate.statement;
   // ... and the randomized check through the certifier is rigorous with a finite proven kappa.

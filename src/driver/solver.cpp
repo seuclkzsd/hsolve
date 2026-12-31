@@ -22,6 +22,7 @@
 #endif
 
 #include "driver/claim_export.hpp"
+#include "driver/evidence.hpp"
 #include "driver/helpers.hpp"
 #include "driver/internal.hpp"
 #include "driver/norms.hpp"
@@ -286,6 +287,10 @@ driver::BDefiniteness driver::test_b_definiteness(const CsrMatrix<T>& b, const N
 
 namespace {
 
+/// A negative eigenvalue of D^-1/2 B D^-1/2 this far below zero is none that rounding can cause
+/// (or twice the error of a factorization, where that is more).
+constexpr double kSurelyNegative = 1e-11;
+
 /// What the diagnosis (steps 1-2) found; every attempt of steps 3-11 starts from it.
 struct Diagnosis {
   driver::NormEstimate na, nb;
@@ -402,17 +407,19 @@ Solution<T> solve_with_factors(Ctx& c, const ShiftedPencil<T>& pencil, const Dia
   //    Otherwise B's inertia: B is HPD iff its exact LDL^T has no negative or zero pivots
   //    (Sylvester), counted on the main analysis.
   const bool b_diagonal = b && is_diagonal(*b);
+  if (b && !b_diagonal) {
+    const FactorEstimate est = fac->estimate();
+    c.factorization_s =
+        driver::factorization_s(driver::mumps_input_size(pencil, fac->stats().complex_form),
+                                est.flops, static_cast<double>(est.factor_entries), fopts.threads);
+  }
   const bool one_end = cfg.target.mode == TargetMode::Smallest || cfg.target.mode == TargetMode::Largest;
   Timer tb;
   if (b && type == ProblemType::Auto && !(one_end && !b_diagonal)) {
     driver::PhaseScope phase(clock, driver::Phase::Factor);
     tb.reset();
-    const FactorEstimate est = fac->estimate();
     driver::HpdProofOptions po;
-    po.max_seconds =
-        driver::kBProofBudget *
-        driver::factorization_s(driver::mumps_input_size(pencil, fac->stats().complex_form),
-                                est.flops, static_cast<double>(est.factor_entries), fopts.threads);
+    po.max_seconds = driver::kBProofBudget * c.factorization_s;
     // Its memory: what the budget leaves beside the process now (the proof's arrays are freed
     // before anything else is allocated), and at most the factorization cap.
     po.max_bytes = std::max(0.0, driver::budget_left(c));
@@ -445,6 +452,22 @@ Solution<T> solve_with_factors(Ctx& c, const ShiftedPencil<T>& pencil, const Dia
       b_inertia_event(c, Inertia{}, "lanczos_scaled", d.nb, tb.seconds());
     }
   }
+  // Where B itself need not be factorized, B - mu diag(B) is counted instead: without a negative
+  // pivot it proves more, a lower bound of B that the verdict needs (driver/evidence.hpp).
+  if (b && type == ProblemType::Auto && !one_end) {
+    driver::PhaseScope phase(clock, driver::Phase::Factor);
+    tb.reset();
+    c.evidence.b_weight = driver::prove_b_weight(c, *b, fac->pivot_order(), fac->options());
+    if (c.evidence.b_weight > 0.0) {
+      c.evidence.b_sign = driver::BSign::Definite;
+      type = ProblemType::GeneralizedDefinite;
+      Inertia ib;
+      ib.neg = ib.zero = 0;
+      ib.pos = n;
+      ib.valid = true;
+      b_inertia_event(c, ib, "shifted_factorization", d.nb, tb.seconds());
+    }
+  }
   bool b_factorized = false;  // the main object holds the factorization of B
   if (b && type == ProblemType::Auto) {
     tb.reset();
@@ -463,6 +486,18 @@ Solution<T> solve_with_factors(Ctx& c, const ShiftedPencil<T>& pencil, const Dia
     type = (ib.valid && ib.neg == 0 && ib.zero == 0) ? ProblemType::GeneralizedDefinite
                                                      : ProblemType::GeneralizedIndefinite;
     b_inertia_event(c, ib, how, d.nb, tb.seconds());
+    if (type == ProblemType::GeneralizedIndefinite) {
+      // Neither definite nor, by more than rounding, indefinite?
+      driver::PhaseScope phase(clock, driver::Phase::Factor);
+      const double depth = std::max(kSurelyNegative, 2.0 * driver::pivot_error(n));
+      const driver::BShiftCount below = driver::count_shifted_b(
+          *b, -depth, fac->pivot_order(), fac->options());
+      const bool negative = below.valid && below.below > 0 && below.error < depth;
+      c.evidence.b_sign = negative ? driver::BSign::Indefinite : driver::BSign::Undecided;
+    } else if (!one_end) {
+      c.evidence.b_sign = driver::BSign::Undecided;
+    }
+    event(c, "b_sign", {{"sign", std::string(driver::b_sign_name(c.evidence.b_sign))}});
   }
   rep.problem = type;
   Method method = cfg.method;
@@ -472,6 +507,15 @@ Solution<T> solve_with_factors(Ctx& c, const ShiftedPencil<T>& pencil, const Dia
     HS_THROW(InvalidInput, "shift_invert_lanczos needs B positive definite; B is indefinite");
   rep.method = method;
   if (c.claim) driver::ClaimExport::require_definite(type, method);
+
+  // The verdict needs a proven lower bound of B, which a declared type or a factorization of B do
+  // not give. Counted where nothing cheaper proves one (driver/evidence.hpp).
+  if (b && type == ProblemType::GeneralizedDefinite && method == Method::ShiftInvertLanczos &&
+      !driver::proofs(c, a, b).weight.proven) {
+    driver::PhaseScope phase(clock, driver::Phase::Factor);
+    c.evidence.b_weight = driver::prove_b_weight(c, *b, fac->pivot_order(), fac->options());
+    c.proofs.reset();
+  }
 
   // Smallest / largest: Ritz estimates of the ends of the spectrum seed the inertia search
   // (A alone, or B^{-1}A in the B inner product with B's factorization on the main analysis).
@@ -604,6 +648,7 @@ Solution<T> driver::solve_with_helpers(const CsrMatrix<T>& a_in, const CsrMatrix
   rep.norm2_a = d.na.norm2;
   rep.norm2_b = b ? d.nb.norm2 : 1.0;
   rep.scale = rep.norm2_b > 0 ? rep.norm2_a / rep.norm2_b : rep.norm2_a;
+  rep.target = cfg.target;
   d.scale = std::max(rep.scale, 1e-300);
   event(c, "problem", {{"n", static_cast<std::int64_t>(n)}, {"nnz_a", static_cast<std::int64_t>(rep.nnz_a)},
                        {"nnz_b", static_cast<std::int64_t>(rep.nnz_b)}, {"complex", rep.complex_scalars},
@@ -716,6 +761,8 @@ Solution<T> driver::solve_with_helpers(const CsrMatrix<T>& a_in, const CsrMatrix
     c.held = driver::FactorHeld{};
     if (claim) claim->restart();
     c.certified.clear();
+    c.evidence.band.reset();
+    c.evidence.cleared.reset();
     c.unreturned_lambda.clear();
     driver::unreturned_vectors<T>(c) = DenseMatrix<T>{};
     if (driver::Neighbour<T>* left = driver::neighbour<T>(c)) *left = {};  // by the abandoned attempt
@@ -739,6 +786,7 @@ Solution<T> driver::solve_with_helpers(const CsrMatrix<T>& a_in, const CsrMatrix
     fac.reset();
   else if (fac)
     fac->release_factors();  // its analysis stays for the next point
+  if (rep.method == Method::ShiftInvertKrylovSchur) driver::record_indefinite(c);
   driver::attach_subspace_bound(c, *a, b, sol);
   // Last: a point that is not a success leaves nothing.
   if (sweep) sweep->finish(rep, sol.eigenvectors);

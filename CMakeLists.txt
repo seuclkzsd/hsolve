@@ -103,7 +103,9 @@ list(FILTER HSOLVE_SOURCES EXCLUDE REGEX "/src/mpi/")
 add_library(hsolve ${HSOLVE_SOURCES})
 # Error-free sums and products of doubles (src/linalg/double_double.hpp): no fused operations.
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/driver/count_check.cpp"
+                            "${CMAKE_CURRENT_SOURCE_DIR}/src/driver/evidence.cpp"
                             "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_driver_counts.cpp"
+                            "${CMAKE_CURRENT_SOURCE_DIR}/tests/cpp/test_driver_evidence.cpp"
   PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 target_include_directories(hsolve
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"

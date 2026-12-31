@@ -12,6 +12,7 @@
 | [Python 接口](PYTHON.md) | `hsolve.solve`：SciPy / NumPy 进出，异常、线程与拷贝策略 | 用户 |
 | [参数扫描](SWEEP.md) | `hsolve.sweep`：能带、尺寸扫描——共用符号分析、分配进程与线程、跟踪模 | 用户 |
 | [配置与输出格式](FORMATS.md) | `config.json` 的全部键，结果目录与 `report.json` 的全部字段，评测输出 | 用户、集成者 |
+| [`passed` 与 `success` 说明什么](VERDICT.md) | 各种目标下这两个字段证明了什么、根据什么、假定什么，不能证明时求解器做什么 | 用户 |
 | [结果解读与诊断](guide/diagnostics.md) | 先看什么、证书的各种状态、时间与内存、常见现象的处置、事件日志 | 用户 |
 | [让 AI 智能体使用 hsolve](guide/agents.md) | MCP 服务器与技能文件：四个工具，本机与 ssh 的设置，每种答案说明什么 | 使用智能体的用户 |
 | [从 SLEPc 迁移](guide/from-slepc.md) | 适用范围，求解目标、选项与矩阵文件的对应，两者行为上的差异，代码对照 | SLEPc 用户 |

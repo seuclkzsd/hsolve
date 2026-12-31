@@ -29,6 +29,7 @@
 #include "hsolve/solver.hpp"
 #include "hsolve/sparse.hpp"
 #include "linalg/dense_ops.hpp"
+#include "support/temp_path.hpp"
 
 namespace {
 
@@ -256,7 +257,7 @@ TYPED_TEST(DriverGhiepFix, ComplexPairsOfBlockRunsSatisfyThePencil) {
   sp.pairs = {cplx(-0.51, 0.002), cplx(-0.5, 0.004)};
   const auto p = make_pencil<T>(sp);
   const std::string path =
-      ::testing::TempDir() + "/ghiep_fix_complex_" + (hs::is_complex_v<T> ? "z" : "d") + ".jsonl";
+      hs::test::temp_dir() + "/ghiep_fix_complex_" + (hs::is_complex_v<T> ? "z" : "d") + ".jsonl";
   hs::Solution<T> sol;
   {
     hs::Logger log(0, path);

@@ -232,18 +232,20 @@ hsolve won the First Prize at the 2026 Shanghai Open Source Software Application
 - The certificate rests on counts in double precision. Where a spectrum has huge eigenvalues (1e8 times the wanted ones
   and more, from penalty terms or coefficients of very different size) and B is ill-conditioned as well, rounding can
   change a count; hsolve detects this and corrects the count, or reports `passed = false` where it cannot be sure
-  ([DESIGN](docs/DESIGN.md) §3.6-8b). It measures the rounding errors it judges by; they are not a rigorous bound. A
+  ([DESIGN](docs/DESIGN.md) §3.6-8b, 8e). It measures the rounding errors it judges by; they are not a rigorous bound. A
   proof that does not depend on them needs the exported certificate ([FORMATS](docs/FORMATS.md) §6) and a checker written
   for that format; this repository only has `tools.eval.check_claim`, which tests the files for consistency and proves nothing. With a condition number of
-  the diagonally scaled B above about 1e8, a positive definite B can be taken for indefinite; there is no certificate then.
+  the diagonally scaled B above about 1e10, a positive definite B can be taken for indefinite; there is no certificate
+  then, and `success = false`. Naming the type with `problem` avoids it.
 - Versions up to 1.1.0 could return wrong eigenvalues with a passed certificate on spectra with huge eigenvalues (penalty
   terms, coefficients of very different size). If your problems have them, upgrade and check earlier results again
   ([CHANGELOG](CHANGELOG.md), in Chinese).
-- Beside huge eigenvalues the wanted ones are only as accurate as about `tol` times the scale of the spectrum, whatever their
-  own size. Where a penalty term reaches about 1e14 |σ|, its own rounding is as large as the distances from σ, and `nearest`
-  can exchange the k-th nearest eigenvalue for one a little farther away and still report success (68 of 4500 small random
-  problems, 1.1.0: 84; n = 35–89, penalties of 6e11 to 1e18 |σ|, median 2e14). Eliminating the constrained unknowns
-  avoids it altogether. Where a warning or the certificate's `note` says that the eigenvalues in a range are numerically
+- Beside huge eigenvalues (penalty terms of about 1e14 |σ| and more) the rounding of a factorization is as large as the
+  distances of the eigenvalues from σ. hsolve corrects the values and makes some more factorizations; where it still cannot
+  prove that every value is right to `value_tol` and that none of the k nearest is missing, it reports `success = false`
+  ([what this means](docs/VERDICT.md), in Chinese). It solves all of 4500 small random problems (n = 35–89, penalties of
+  6e11 to 1e18 |σ|, median 2e14); 1.2.0 gave a wrong result and reported success in 68 of them. Eliminating the
+  constrained unknowns avoids it altogether. Where a warning or the certificate's `note` says that the eigenvalues in a range are numerically
   equal, any of them may be returned.
 - Only Hermitian problems are solved; non-Hermitian input (e.g. complex symmetric PML) is rejected.
 - The native LDLᴴ of complex Hermitian matrices covers full-rank factorizations in double precision on the CPU; single
